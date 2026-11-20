@@ -89,6 +89,7 @@
 #include <godot_cpp/classes/performance.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/scene_tree_timer.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/viewport_texture.hpp>
@@ -3650,6 +3651,21 @@ void FestivalGame::defend_test_step(float dt) {
 	finish();
 }
 
+// flowshots' last shot: the title screen with the Defend card's night setup open.
+void FestivalGame::defend_test_card_shot() {
+	if (!defend_test_) {
+		return;
+	}
+	DefendTest &T = *defend_test_;
+	Ref<Image> img = get_viewport()->get_texture()->get_image();
+	const String path = T.shots_dir.path_join("flow_menu_card.png");
+	const bool ok = img.is_valid() && img->save_png(path) == OK;
+	++T.checks;
+	T.failures += ok ? 0 : 1;
+	UtilityFunctions::print("DEFEND_TEST check ", ok ? "OK   " : "FAIL ", "saved ", path);
+	defend_test_done();
+}
+
 // ---------------------------------------------------------------- flow (phase 6)
 //   flow       a scripted night from wave 4 (as --defend-wave=4): the difficulty multipliers and the stars rules as
 //              numbers; a build (three defenses, one at tier 3, one in the kit, two helpers with roles, Reinforce,
@@ -3746,7 +3762,7 @@ void FestivalGame::defend_test_flow(float dt) {
 				D.hall_hp = D.hall_max * 0.2f; // below a quarter: red, every shutter loose, smoke, the flicker
 				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
 				// The kid pinned in the forecourt, off to the east side, looking back at the hall's east end.
-				const Vector3 k = D.hall + D.fwd * 13.0f + right * 13.0f;
+				const Vector3 k = D.hall + D.fwd * 21.0f + right * 19.0f;
 				const Vector3 to = D.hall - k;
 				player_->teleport(Vector3(k.x, streamer_->ground(k.x, k.z) + 0.3f, k.z), std::atan2(to.x, to.z));
 				player_->set_input_enabled(false);
@@ -3760,7 +3776,7 @@ void FestivalGame::defend_test_flow(float dt) {
 			case 1: {
 				Defend &D = *defend_;
 				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
-				const Vector3 k = D.hall + D.fwd * 13.0f + right * 13.0f;
+				const Vector3 k = D.hall + D.fwd * 21.0f + right * 19.0f;
 				camera_->face_direction(Vector3(D.hall.x - k.x, 0, D.hall.z - k.z).normalized());
 				D.invulnerable = true;
 				Engine::get_singleton()->set_time_scale(D.since_hit < 3.0f ? 1.0f : 3.0f); // (quickly until they reach it)
@@ -3788,6 +3804,9 @@ void FestivalGame::defend_test_flow(float dt) {
 					D.stars_by[1] = 2;
 					defend_save_profile();
 					on_defend_choice("main_menu");
+					// (the frame loop does not step tests under the title screen: timers open the card and shoot it)
+					get_tree()->create_timer(1.5)->connect("timeout", Callable(hud_, "_defend_menu"));
+					get_tree()->create_timer(3.0)->connect("timeout", callable_mp(this, &FestivalGame::defend_test_card_shot));
 					T.phase = 3;
 					T.phase_t = 0.0f;
 				} else if (T.phase_t > 60.0f) {
@@ -3797,14 +3816,7 @@ void FestivalGame::defend_test_flow(float dt) {
 				return;
 			}
 			case 3:
-				if (T.phase_t > 1.5f && T.phase_t - dt <= 1.5f) {
-					hud_->call("_defend_menu");
-				}
-				if (T.phase_t > 3.0f) {
-					shoot("flow_menu_card.png");
-					defend_test_done();
-				}
-				return;
+				return; // (defend_test_card_shot)
 		}
 		return;
 	}

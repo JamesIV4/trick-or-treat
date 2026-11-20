@@ -348,6 +348,7 @@ private:
 	void defend_test_bot(float dt);
 	void defend_test_done(); // the summary, the test's files gone, quit
 	void defend_test_flow(float dt); // flow and flowshots (phase 6)
+	void defend_test_card_shot(); // flowshots' last shot (a timer: the title screen does not step tests)
 	// Defend Town Hall phase 5 (festival_defend_monsters.cpp): tiers, bosses, roles and the next-wave preview.
 	// One spawn path for every monster of a night (groups, bosses, slime splits, brood packs): it holds the
 	// alive cap (null when the night is full) and keeps the tallies.
