@@ -140,6 +140,9 @@ void FestivalGame::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_on_travel", "index"), &FestivalGame::on_travel);
 	ClassDB::bind_method(D_METHOD("_on_menu_closed"), &FestivalGame::on_menu_closed);
 	ClassDB::bind_method(D_METHOD("_on_helper_pick", "id"), &FestivalGame::on_helper_pick); // Defend Town Hall's Helpers panel
+	ClassDB::bind_method(D_METHOD("_on_defend_start", "choice", "difficulty"), &FestivalGame::on_defend_start); // its menu card
+	ClassDB::bind_method(D_METHOD("_on_defend_choice", "id"), &FestivalGame::on_defend_choice); // its results screen
+	ClassDB::bind_method(D_METHOD("defend_menu_info"), &FestivalGame::defend_menu_info);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "seed"), "set_seed", "get_seed");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lightning"), "set_lightning", "get_lightning");
 	ADD_SIGNAL(MethodInfo("world_started", PropertyInfo(Variant::INT, "seed")));
@@ -247,6 +250,14 @@ void FestivalGame::parse_cmdline() {
 			defend_candy_ = Math::max(0, int(a.substr(15).to_int()));
 		} else if (a.begins_with("--defend-profile=")) {
 			defend_profile_path_ = a.substr(17);
+		} else if (a.begins_with("--defend-difficulty=")) {
+			// cozy, spooky, nightmare (or 0, 1, 2)
+			defend_flag_ = true;
+			const String v = a.substr(20).to_lower();
+			defend_difficulty_ = v == "cozy" ? 0 : v == "spooky" ? 1 : v == "nightmare" ? 2 : Math::clamp(int(v.to_int()), 0, 2);
+		} else if (a == "--defend-endless") {
+			defend_flag_ = true;
+			defend_endless_ = true;
 		} else if (a.begins_with("--defend-test=")) {
 			defend_flag_ = true;
 			defend_test_start(a.substr(14));
@@ -525,6 +536,12 @@ void FestivalGame::_ready() {
 		if (hud_->has_signal("helper_pick")) {
 			hud_->connect("helper_pick", Callable(this, "_on_helper_pick"));
 		}
+		if (hud_->has_signal("defend_start")) {
+			hud_->connect("defend_start", Callable(this, "_on_defend_start"));
+		}
+		if (hud_->has_signal("defend_choice")) {
+			hud_->connect("defend_choice", Callable(this, "_on_defend_choice"));
+		}
 	}
 	if (sky_) {
 		sky_->connect("lightning", Callable(this, "_on_lightning"));
@@ -590,6 +607,10 @@ void FestivalGame::start_world(int64_t seed) {
 	seed_ = seed;
 	defend_stop(); // (a Defend night's monsters, flag and director; every mode change comes through here)
 	defend_restart_ = false;
+	defend_restart_seed_ = 0;
+	if (!defend()) {
+		defend_restore_ = Dictionary(); // (a waiting night state is only for a Defend night)
+	}
 	infest_.clear();
 	freed_.clear();
 	costume_pickups_.clear(); // their nodes go with the areas
@@ -2910,7 +2931,9 @@ void FestivalGame::_process(double delta) {
 	if (defend_) {
 		defend_step(dt);
 		if (defend_restart_) {
-			start_world(int64_t(Time::get_singleton()->get_ticks_usec() % 1000000) + 1); // a lost night starts over
+			// The results' New night or Retry night (a fresh seed), or Try this wave again (the night's own seed, its
+			// snapshot waiting in defend_restore_).
+			start_world(defend_restart_seed_ != 0 ? defend_restart_seed_ : int64_t(Time::get_singleton()->get_ticks_usec() % 1000000) + 1);
 			return;
 		}
 	}

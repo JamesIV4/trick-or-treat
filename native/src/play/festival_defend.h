@@ -3,6 +3,7 @@
 // festival_defend.cpp (the mode) and festival_defend_test.cpp (its headless checks). Private to the game.
 
 #include <godot_cpp/classes/label3d.hpp>
+#include <godot_cpp/core/object_id.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
@@ -187,9 +188,9 @@ struct FestivalGame::Defend {
 	godot::Label3D *flag_prompt = nullptr;
 	float flag_t = 0.0f;
 	// The director.
-	enum Phase { SETUP, WAVE, CLEAR, LOST } phase = SETUP;
+	enum Phase { SETUP, WAVE, CLEAR, LOST, WON } phase = SETUP;
 	int wave = 1;
-	float timer = -1.0f; // SETUP: seconds left (-1: waits for the flag); WAVE: seconds in; CLEAR: left; LOST: since
+	float timer = -1.0f; // SETUP: seconds left (-1: waits for the flag); WAVE: seconds in; CLEAR: left; LOST, WON: since
 	DefendWavePlan plan;
 	size_t next_group = 0;
 	std::vector<Monster *> alive;
@@ -250,9 +251,13 @@ struct FestivalGame::Defend {
 	std::vector<std::pair<Monster *, float>> thorns; // barricade thorn damage, applied at the next step
 	// Ledgers (the build check's arithmetic).
 	int spent_total = 0, refunded = 0, picked = 0, def_pops = 0, shots_fired = 0, trap_springs = 0, trap_resets = 0, barricade_hits = 0, puddles_made = 0;
-	// The Defend profile (kept between nights, apart from any saved game).
+	// The Defend profile (kept between nights, apart from any saved game). best_wave and stars are the best of any
+	// difficulty; best_by and stars_by per difficulty (Cozy, Spooky, Nightmare); won: a night has been won (Endless
+	// from the menu and Nightmare unlocked).
 	godot::String profile_path;
 	int waves_total = 0, best_wave = 0, stars = 0;
+	int best_by[DEFEND_DIFFICULTIES] = {}, stars_by[DEFEND_DIFFICULTIES] = {};
+	bool profile_won = false;
 	godot::PackedStringArray costumes;
 	bool profile_ok = false;
 	DefendItem *item(int id) {
@@ -288,6 +293,8 @@ struct FestivalGame::Defend {
 	godot::String roster_sent; // the HUD roster as last sent
 	// Hiring (section 7). why: the reason it was refused (for the HUD and the tests).
 	bool hire(const godot::String &costume, godot::String *why = nullptr);
+	// The hired kid itself (no checks, no price: hire() and a restored night use it), in the doorway, coming out.
+	DefendHelper &add_helper(const HelperCostume &c, const godot::String &costume);
 	bool unlock(const godot::String &costume, godot::String *why = nullptr);
 	bool unlocked(const godot::String &costume) const { return costumes.has(costume); }
 	bool hired(const godot::String &costume) const;
@@ -350,6 +357,56 @@ struct FestivalGame::Defend {
 	void on_boss_shockwave(const godot::Vector3 &pos, float radius); // King Pumpkin landed: spring every trap within radius
 	void on_wrap_turrets(const godot::Vector3 &pos, float radius, float secs); // The Wrapped One: wrap every turret within radius
 	void on_boss_trample(const godot::Vector3 &pos, float radius); // a boss's footprint: flatten barricades (and decoys) within radius
+
+	// ---- Phase 6 (festival_defend_flow.cpp): the night's flow, its warnings, results, retry and saving.
+	int difficulty = DEFEND_SPOOKY;
+	bool endless = false; // the night goes on past wave 15 (Endless from the menu, or Keep going after the win)
+	bool won = false; // wave 15 cleared tonight
+	bool retried = false; // "Try this wave again" used tonight (or Continue after a loss): at most 2 stars
+	float min_frac = 1.0f; // the hall's lowest share of its hit points tonight (the third star)
+	int candy_base = 0; // candy banked before the last restore (the results' total)
+	bool restored = false; // this night came back from a snapshot (retry, Continue)
+	godot::Dictionary restore; // that snapshot, until the arena has loaded and the defenses and helpers are back
+	godot::Dictionary snapshot; // the night as it stood at the start of the current setup phase
+	int snapshots = 0, saves = 0; // (tests)
+	// The results screen (after the loss sequence, or the sunrise).
+	bool results = false;
+	godot::Dictionary results_data;
+	int reached = 0; // the night's highest wave reached (the first star)
+	// The sunrise when wave 15 falls: the sky warms (sun eases toward sun_want); the sky's and the moon's own
+	// colours kept to put back.
+	float sun = 0.0f, sun_want = 0.0f;
+	bool sky_kept = false;
+	godot::Variant sky_orig[4]; // zenith, horizon, cloud_dark, cloud_light as they were set (nil: the shader's own)
+	godot::Color sky_base[4], moon_color;
+	float moon_energy = 1.0f;
+	// Section 9's warnings.
+	float since_hit = 99.0f; // seconds since the hall was last hit
+	float first_flash = 0.0f; // the first hit of a wave: the bar and the hall's windows flash
+	float near_t = 0.0f; // the kid is within 25 m of a hit: the bar shakes
+	bool arrow_on = false; // the hall is being hit off screen: the edge arrow points to it
+	float arrow_angle = 0.0f; // screen space, radians (0 right, +y down)
+	int warn = 0; // 0 fine, 1 below half (orange, loose shutters, smoke), 2 below a quarter (red, flicker), 3 lights out
+	float smoke_t = 0.0f, flicker_t = 0.0f, flicker_v = 1.0f;
+	// The hall's own lights (its porch lanterns and belfry: the area's OmniLights over the porch, found again on
+	// every attach) and the mode's overlay on it: dark panes over the windows (lights out, flicker), bright panes
+	// (the first hit's flash), the side windows' shutters.
+	std::vector<godot::ObjectID> hall_lights;
+	std::vector<float> hall_light_energy;
+	godot::Node3D *hall_fx = nullptr;
+	godot::MeshInstance3D *dark_panes = nullptr, *flash_panes = nullptr;
+	struct Shutter {
+		godot::Node3D *pivot = nullptr; // at the leaf's top hinge
+		godot::Transform3D rest; // the pivot's transform hanging true
+		float side = 1.0f; // the leaf opens toward +x (1) or -x (-1) of its wall frame
+		float loose = 0.0f; // 0 hanging true .. 1 hanging loose
+		float phase = 0.0f;
+		int order = 0; // which go first
+	};
+	std::vector<Shutter> shutters;
+	// (tests) what the warnings did
+	int arrow_seen = 0, near_hits = 0, far_hits = 0, smoke_puffs = 0, flickers = 0, first_flashes = 0, loose_most = 0, unlock_toasts = 0;
+	int candy_banked() const;
 };
 
 // Metres walked from p to the flow field's goal ring, following its waypoints (FlowField::next) as a marcher

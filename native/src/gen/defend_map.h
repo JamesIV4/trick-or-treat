@@ -14,6 +14,7 @@
 // placement phase. defend_layout() is settlement-local; defend_layout_at() moves it into the world.
 
 #include <godot_cpp/variant/rect2.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
 #include <godot_cpp/variant/vector2.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
@@ -24,6 +25,7 @@
 namespace tot {
 
 struct GenContext;
+class MeshBuilder;
 using godot::Rect2;
 using godot::Vector2;
 
@@ -98,5 +100,19 @@ void plan_defend_map(GenContext &ctx);
 void build_defend_map(GenContext &ctx);
 // After scatter_dressing: no grass tufts on the plaza, the paths or the hall's porch.
 void trim_defend_scatter(GenContext &ctx);
+
+// The mode's overlay on the hall (festival_defend_flow.cpp), settlement-local with the hall at the origin and its
+// door facing +z, from the same bays build_hall lays out (nothing here changes the map itself): a pane a hair in
+// front of every glowing window (the arched heads and the door's fanlight too) and a sleeve over each door
+// lantern, all in one cell (a dark one: lights out; a bright one: the first hit's flash).
+void defend_hall_panes(MeshBuilder &m, int cell);
+// The shutter leaves on the end walls' windows (the long walls' bays stand too close to their pilasters for
+// any): each leaf's top hinge on the wall (+x along the wall away from its window when side is 1, toward -x when
+// it is -1; +y up; +z out of the wall), its width and height.
+struct DefendShutterSpot {
+	godot::Transform3D hinge;
+	float side = 1.0f, width = 0.6f, height = 2.0f;
+};
+std::vector<DefendShutterSpot> defend_hall_shutters();
 
 } // namespace tot

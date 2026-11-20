@@ -299,7 +299,7 @@ private:
 	// Section 6's checks for `kind` wanted at `want` facing `yaw`: the zone, slope, overlap (and the slide), the
 	// count limit and (route) the route check. `at` is where it would go; `why` the reason when refused.
 	bool defend_validate(int kind, const godot::Vector3 &want, float yaw, bool route, godot::Vector3 &at, godot::String &why, bool &slid);
-	DefendItem *defend_place(const DefendKitItem &k, const godot::Vector3 &at, float yaw);
+	DefendItem *defend_place(const DefendKitItem &k, const godot::Vector3 &at, float yaw, bool quiet = false); // quiet: a restore (no poof, no nav rebuild)
 	bool defend_place_kit(int kit_index, const godot::Vector3 &want, float yaw, godot::String *why = nullptr);
 	void defend_remove(int id);
 	bool defend_upgrade(int id);
@@ -346,6 +346,8 @@ private:
 	void defend_test_start(const godot::String &name);
 	void defend_test_step(float dt);
 	void defend_test_bot(float dt);
+	void defend_test_done(); // the summary, the test's files gone, quit
+	void defend_test_flow(float dt); // flow and flowshots (phase 6)
 	// Defend Town Hall phase 5 (festival_defend_monsters.cpp): tiers, bosses, roles and the next-wave preview.
 	// One spawn path for every monster of a night (groups, bosses, slime splits, brood packs): it holds the
 	// alive cap (null when the night is full) and keeps the tallies.
@@ -357,6 +359,35 @@ private:
 	void defend_monsters_step(float dt); // the boss bar, tallies
 	void defend_hud_extra(godot::Dictionary &d); // the HUD's next-wave line and boss bar
 	void defend_tally(float took); // at a wave's clear: one DEFEND_WAVE line (time, spawns by type and tier, leaks, hall, candy)
+	// Defend Town Hall phase 6 (festival_defend_flow.cpp): the night's flow. The difficulty and Endless (the menu
+	// card, --defend-difficulty=, --defend-endless) live here, since a Defend is made afresh for every night; a
+	// night state waiting to come back (retry, Continue) waits in defend_restore_ until the next defend_begin.
+	int defend_difficulty_ = 1; // Cozy 0, Spooky 1, Nightmare 2
+	bool defend_endless_ = false;
+	godot::Dictionary defend_restore_;
+	int64_t defend_restart_seed_ = 0; // the next restart's seed (0: a fresh one)
+	void defend_flow_begin(); // (defend_begin) the difficulty, a restored night's numbers, the sky's colours
+	void defend_flow_loaded(Area &a); // (defend_area_loaded) the hall's lights and overlay; a restored night's defenses and helpers
+	void defend_flow_stop(); // (defend_stop) the sky as it was
+	void defend_flow_step(float dt); // the warnings, the sunrise, the results' timing
+	void defend_flow_hit(const godot::Vector3 &from); // (defend_hall_hit) the warnings' triggers
+	void defend_flow_cleared(); // (defend_wave_cleared) the win, the profile's bests
+	void defend_flow_lost(); // (defend_lost) lights out, the profile, the save marked
+	void defend_flow_hud(godot::Dictionary &d);
+	void defend_next_setup(); // a cleared wave's clear phase ends: the next wave's setup
+	void defend_setup_began(); // the snapshot, the save, "New at the hall"
+	void defend_show_results();
+	void defend_record_night(); // the profile's best wave and stars for this difficulty
+	godot::Dictionary defend_state() const; // the night as plain data (the snapshot, the save)
+	godot::String defend_profile_file() const;
+	godot::String defend_night_path() const; // the night's own save, beside the profile (never a game slot)
+	bool defend_save_night(const godot::Dictionary &state);
+	bool defend_load_night(godot::Dictionary &state) const;
+	void defend_build_hall_fx();
+	void defend_find_hall_lights(Area &a);
+	godot::Dictionary defend_menu_info(); // hud.gd's Defend card: the profile, a saved night
+	void on_defend_start(godot::String choice, int difficulty); // hud.gd's Defend card: "new", "endless", "continue"
+	void on_defend_choice(godot::String id); // hud.gd's results: endless, retry_wave, retry_night, new_night, main_menu
 	void parse_cmdline();
 	void capture_and_maybe_quit();
 

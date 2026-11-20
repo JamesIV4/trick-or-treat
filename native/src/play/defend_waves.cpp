@@ -149,10 +149,35 @@ int peak_alive(const DefendWavePlan &p) {
 }
 } // namespace
 
-DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues) {
+const char *defend_difficulty_name(int difficulty) {
+	static const char *NAMES[DEFEND_DIFFICULTIES] = { "Cozy", "Spooky", "Nightmare" };
+	return NAMES[std::clamp(difficulty, 0, DEFEND_DIFFICULTIES - 1)];
+}
+
+float defend_difficulty_hall(int difficulty) {
+	return difficulty == 0 ? 2.0f : 1.0f;
+}
+
+float defend_difficulty_budget(int difficulty) {
+	return difficulty == 0 ? 0.75f : difficulty >= 2 ? 1.3f : 1.0f;
+}
+
+int defend_stars(int reached_wave, bool won, float lowest_hall_fraction, bool retried) {
+	int stars = 0;
+	if (reached_wave >= 5) {
+		stars = 1;
+	}
+	if (won) {
+		stars = lowest_hall_fraction >= 0.5f ? 3 : 2;
+	}
+	return retried ? std::min(stars, 2) : stars;
+}
+
+DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues, float budget_scale) {
 	DefendWavePlan p;
 	p.wave = wave;
-	const int budget = int(std::floor(defend_wave_budget(wave))); // (section 4's table: wave 2 is 14, wave 4 is 30)
+	// (section 4's table: wave 2 is 14, wave 4 is 30; the difficulty scales it)
+	const int budget = std::max(1, int(std::floor(defend_wave_budget(wave) * budget_scale)));
 	const DefendWaveRow row = defend_wave_row(wave);
 	Rng rng(sub_seed(seed, 0xDEF3D, uint64_t(wave)), 41);
 	// The spawn points in use: a fresh few each wave.

@@ -1243,4 +1243,66 @@ void trim_defend_scatter(GenContext &ctx) {
 	ctx.scatter.swap(keep);
 }
 
+// ---------------------------------------------------------------- the mode's overlay on the hall
+// (build_hall's bays: five on each long wall, the door in the north one's middle; two on each end wall.)
+void defend_hall_panes(MeshBuilder &m, int cell) {
+	struct Bay {
+		int face;
+		float along;
+		bool door;
+	};
+	std::vector<Bay> bays;
+	for (int face : { 0, 1 }) {
+		for (float x : { -6.3f, -3.7f, 0.0f, 3.7f, 6.3f }) {
+			bays.push_back({ face, x, face == 0 && x == 0.0f });
+		}
+	}
+	for (int face : { 2, 3 }) {
+		for (float z : { -2.4f, 2.4f }) {
+			bays.push_back({ face, z, false });
+		}
+	}
+	constexpr float Z = 0.072f, T = 0.006f; // in front of the glass (its face at 0.065), behind the glazing bars' faces
+	for (const Bay &b : bays) {
+		if (b.door) {
+			continue;
+		}
+		m.set_transform(wall_frame(b.face, b.along, 0.0f));
+		m.box(Vector3(0, 2.62f, Z), Vector3(0.64f, 0.98f, T), cell); // the ground storey's window
+		m.box(Vector3(0, 7.1f, Z), Vector3(0.58f, 1.02f, T), cell); // the upper storey's
+		m.set_transform(wall_frame(b.face, b.along, 3.6f));
+		m.prism_xy(arch(0.64f, 0.0f), Z, 2.0f * T, cell); // the round head
+	}
+	// The door's fanlight, and a sleeve over each of its lanterns.
+	m.set_transform(wall_frame(0, 0.0f, DECK_H + 3.05f));
+	m.prism_xy(arch(1.02f, 0.0f, 10), 0.072f, 0.012f, cell);
+	for (float sx : { -1.0f, 1.0f }) {
+		m.set_transform(wall_frame(0, sx * 1.95f, DECK_H + 2.7f));
+		m.cylinder(Vector3(0, -0.27f, 0.45f), 0.128f, 0.37f, 6, cell, 0.148f);
+	}
+	m.set_transform(Transform3D());
+}
+
+std::vector<DefendShutterSpot> defend_hall_shutters() {
+	std::vector<DefendShutterSpot> out;
+	for (int face : { 2, 3 }) {
+		for (float along : { -2.4f, 2.4f }) {
+			for (int storey = 0; storey < 2; ++storey) {
+				const float edge = storey == 0 ? 0.86f : 0.78f; // just outside the window's stone surround
+				const float top = storey == 0 ? 3.92f : 8.12f, h = storey == 0 ? 2.3f : 2.04f;
+				for (float s : { -1.0f, 1.0f }) {
+					DefendShutterSpot sp;
+					sp.hinge = wall_frame(face, along + s * edge, top);
+					sp.hinge.origin += sp.hinge.basis.get_column(2) * 0.06f; // (off the wall's face, clear of the pilasters' plinths)
+					sp.side = s;
+					sp.width = 0.6f;
+					sp.height = h;
+					out.push_back(sp);
+				}
+			}
+		}
+	}
+	return out;
+}
+
 } // namespace tot

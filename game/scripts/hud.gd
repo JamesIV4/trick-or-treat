@@ -10,6 +10,8 @@ signal shop_tab(dir: int)
 signal travel(index: int)
 signal menu_closed
 signal helper_pick(id: String) # Defend Town Hall's Helpers panel: hire (or unlock) this costume kid
+signal defend_start(choice: String, difficulty: int) # Defend Town Hall's menu card: "new", "endless" or "continue"
+signal defend_choice(id: String) # Defend Town Hall's results: endless, retry_wave, retry_night, new_night, main_menu
 
 const NAVY := Color(0.07, 0.08, 0.2, 0.78)
 const ORANGE := Color(1.0, 0.62, 0.25)
@@ -63,6 +65,18 @@ var _defend_template := ""
 var _defend_kit: Label
 var _defend_build := false # build mode is on: H turns the ghost, not the HUD
 var _defend_hp := -1.0
+var _shop_hint: Label
+# The controls line and the candy counter's shop hint: Defend Town Hall has its own buttons (no car, no shop).
+const MAIN_HINT := "Move {move}   Jump {jump} (again: flap, hold: glide)   Fire {attack}   Spin {spin}   Roll, pound {roll}   Ledge: push in or {jump} to climb, pull away or {drop} to drop   Shop {shop}   Car {summon_car}   Costume {next_costume}   Pause {pause}   Camera {camera}"
+const DEFEND_HINT := "Move {move}   Jump {jump} (again: flap, hold: glide)   Fire {attack}   Spin {spin}   Roll, pound {roll}   Interact {interact}   Build {build_mode}   Whistle {whistle}   Hall menu {shop}   Costume {next_costume}   Pause {pause}   Camera {camera}"
+# Defend Town Hall's warnings (section 9): the edge arrow to the hall while it is hit off screen.
+var _arrow: Control
+var _arrow_tri: Polygon2D
+var _arrow_label: Label
+var _arrow_on := false
+var _arrow_angle := 0.0
+var _arrow_a := 0.0
+var _defend_diff := -1 # the menu card's difficulty (0 Cozy, 1 Spooky, 2 Nightmare)
 # Defend Town Hall's helpers: the roster (set_helpers). (Their role radial is the build loop's, in the world.)
 var _roster_panel: PanelContainer
 var _roster_list: VBoxContainer
@@ -101,9 +115,9 @@ func _ready() -> void:
 	_candy = _display_label(32, CREAM)
 	_candy.text = "0"
 	ccol.add_child(_candy)
-	var shop_hint := _label(15, Color(1.0, 0.8, 0.55, 0.85))
-	_prompt(shop_hint, "Shop: {shop}")
-	ccol.add_child(shop_hint)
+	_shop_hint = _label(15, Color(1.0, 0.8, 0.55, 0.85))
+	_prompt(_shop_hint, func() -> String: return Settings.prompts("Hall menu: {shop}" if _defend_on else "Shop: {shop}"))
+	ccol.add_child(_shop_hint)
 	# Combo meter: candy collected in quick succession (x13), beside the counter.
 	_combo = _display_label(40, Color(1.0, 0.86, 0.35))
 	_combo.add_theme_constant_override("outline_size", 10)
@@ -188,7 +202,8 @@ func _ready() -> void:
 	_hint.offset_top = -64
 	_hint.offset_bottom = -24
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_prompt(_hint, "Move {move}   Jump {jump} (again: flap, hold: glide)   Fire {attack}   Spin {spin}   Roll, pound {roll}   Ledge: push in or {jump} to climb, pull away or {drop} to drop   Shop {shop}   Car {summon_car}   Costume {next_costume}   Pause {pause}   Camera {camera}")
+	_prompt(_hint, func() -> String: return Settings.prompts(DEFEND_HINT if _defend_on else MAIN_HINT))
+	_build_arrow()
 
 	_debug = _label(16, Color(0.8, 1.0, 0.8))
 	_root.add_child(_debug)
@@ -332,6 +347,8 @@ func world_started(seed: int) -> void:
 		if _boss_panel:
 			_boss_panel.visible = false
 			_boss_hp = -1.0
+		_arrow_on = false
+		_refresh_mode_prompts()
 	if _roster_on:
 		_roster_on = false
 		_roster_panel.visible = false
@@ -474,17 +491,28 @@ func set_defend(d: Dictionary) -> void:
 		_defend_on = true
 		_area_panel.visible = false
 		_defend_panel.visible = _candy_panel.visible
+		_refresh_mode_prompts() # (the controls line: Interact, Build, Whistle, Hall menu)
 	var phase := str(d.get("phase", "setup"))
-	_defend_wave.text = "Wave %d" % int(d.get("wave", 1))
+	var wave := int(d.get("wave", 1))
+	if bool(d.get("endless", false)):
+		_defend_wave.text = "Wave %d (Endless)" % wave
+	else:
+		_defend_wave.text = "Wave %d of %d" % [wave, int(d.get("night_waves", 15))]
 	match phase:
 		"setup":
-			_defend_left.text = "Setup"
+			# (how many are coming: the next wave's plan)
+			_defend_left.text = "Monsters left: %d" % int(d.get("left", 0)) if int(d.get("left", 0)) > 0 else "Setup"
 		"wave":
 			_defend_left.text = "Monsters left: %d" % int(d.get("left", 0))
 		"clear":
 			_defend_left.text = "Cleared!"
+		"won":
+			_defend_left.text = "Sunrise!"
 		_:
 			_defend_left.text = "The hall fell"
+	# Section 9: the edge arrow while the hall is hit off screen (placed every frame in _process).
+	_arrow_on = bool(d.get("arrow", false)) and phase != "lost"
+	_arrow_angle = float(d.get("arrow_angle", 0.0))
 	var hp := float(d.get("hall", 0.0))
 	var mx := maxf(1.0, float(d.get("hall_max", 300.0)))
 	var f := clampf(hp / mx, 0.0, 1.0)
@@ -498,9 +526,11 @@ func set_defend(d: Dictionary) -> void:
 		c = ORANGE
 	if bool(d.get("hit", false)):
 		c = c.lerp(Color(1, 1, 1), 0.55)
+	if bool(d.get("first", false)) and int(Time.get_ticks_msec() / 130) % 2 == 0:
+		c = c.lerp(Color(1.0, 0.95, 0.8), 0.8) # the first hit of a wave: the bar flashes
 	_defend_fill.color = c
-	if _defend_hp >= 0.0 and hp < _defend_hp:
-		# A small shake of the bar as the hall is hit.
+	if _defend_hp >= 0.0 and hp < _defend_hp and bool(d.get("near", true)):
+		# A small shake of the bar as the hall is hit (the kid within 25 m of it).
 		_defend_bar.position.x = 3.0 if int(Time.get_ticks_msec() / 40) % 2 == 0 else -3.0
 		create_tween().tween_property(_defend_bar, "position:x", 0.0, 0.12)
 	_defend_hp = hp
@@ -635,6 +665,287 @@ func _defend_extra(d: Dictionary) -> void:
 	_boss_trail.offset_right = -3.0 if _boss_trail_f > 0.01 else 0.0
 	_boss_fill.color = Color(0.86, 0.38, 1.0).lerp(Color(1, 1, 1), 0.5) if _boss_hp >= 0.0 and hp < _boss_hp else Color(0.86, 0.38, 1.0)
 	_boss_hp = hp
+
+
+## The controls line and the shop hint follow the mode (Defend Town Hall: Interact, Build, Whistle, Hall menu).
+func _refresh_mode_prompts() -> void:
+	if _hint:
+		_hint.text = Settings.prompts(DEFEND_HINT if _defend_on else MAIN_HINT)
+	if _shop_hint:
+		_shop_hint.text = Settings.prompts("Hall menu: {shop}" if _defend_on else "Shop: {shop}")
+
+
+# ---- Defend Town Hall phase 6: the edge arrow, the results screen, the menu card's night setup.
+func _build_arrow() -> void:
+	_arrow = Control.new()
+	_arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_arrow)
+	var shape := PackedVector2Array([Vector2(36, 0), Vector2(-14, -24), Vector2(-3, 0), Vector2(-14, 24)])
+	var ink := Polygon2D.new()
+	var big := PackedVector2Array()
+	for p in shape:
+		big.append(p * 1.25 + Vector2(-2, 0))
+	ink.polygon = big
+	ink.color = Color(0.12, 0.04, 0.16, 0.9)
+	_arrow_tri = Polygon2D.new()
+	_arrow_tri.polygon = shape
+	_arrow_tri.color = Color(1.0, 0.42, 0.34)
+	var holder := Node2D.new()
+	holder.name = "Point"
+	holder.add_child(ink)
+	holder.add_child(_arrow_tri)
+	_arrow.add_child(holder)
+	_arrow_label = _display_label(22, Color(1.0, 0.9, 0.75))
+	_arrow_label.text = "Town Hall!"
+	_arrow.add_child(_arrow_label)
+	_arrow.modulate.a = 0.0
+
+
+## Places the edge arrow on the screen's edge toward the hall (from set_defend's angle), pulsing.
+func _update_arrow(delta: float) -> void:
+	if _arrow == null:
+		return
+	var want := 1.0 if _arrow_on and _defend_on and _candy_panel.visible and _menu == null else 0.0
+	_arrow_a = move_toward(_arrow_a, want, delta * 5.0)
+	_arrow.modulate.a = _arrow_a
+	_arrow.visible = _arrow_a > 0.01
+	if not _arrow.visible:
+		return
+	var vs := get_viewport().get_visible_rect().size
+	var c := vs * 0.5
+	var dir := Vector2.from_angle(_arrow_angle)
+	var half := c - Vector2(80, 80)
+	var tx := absf(half.x / dir.x) if absf(dir.x) > 0.0001 else 1e9
+	var ty := absf(half.y / dir.y) if absf(dir.y) > 0.0001 else 1e9
+	_arrow.position = c + dir * minf(tx, ty)
+	var point: Node2D = _arrow.get_node("Point")
+	point.rotation = _arrow_angle
+	var pulse := 1.0 + 0.14 * sin(Time.get_ticks_msec() * 0.012)
+	point.scale = Vector2(pulse, pulse)
+	_arrow_label.position = -dir * 62.0 - _arrow_label.size * 0.5
+
+
+## A star for the results (filled gold, or an empty plum one), outlined like the other HUD icons.
+func _star_image(filled: bool) -> Image:
+	var s := 64
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var inner := PackedVector2Array()
+	var outer := PackedVector2Array()
+	for i in 10:
+		var a := -PI * 0.5 + float(i) * PI / 5.0
+		var r := 27.0 if i % 2 == 0 else 11.5
+		inner.append(Vector2(32, 34) + Vector2(cos(a), sin(a)) * r)
+		outer.append(Vector2(32, 34) + Vector2(cos(a), sin(a)) * (r + 3.5))
+	for y in s:
+		for x in s:
+			var p := Vector2(x + 0.5, y + 0.5)
+			if Geometry2D.is_point_in_polygon(p, inner):
+				var c := Color(1.0, 0.8, 0.28) if filled else Color(0.24, 0.2, 0.4)
+				if p.y < 30.0:
+					c = c.lightened(0.3 if filled else 0.12) # (the painterly sheen on the upper half)
+				img.set_pixel(x, y, c)
+			elif Geometry2D.is_point_in_polygon(p, outer):
+				img.set_pixel(x, y, Color(0.18, 0.07, 0.2) if filled else Color(0.55, 0.5, 0.75, 0.8))
+	return img
+
+
+## The night's results (FestivalGame.defend_show_results): the title, the stars, the numbers and the choices. It
+## fades up over the world (the monsters' party, or the sunrise) and only a choice closes it.
+func show_defend_results(d: Dictionary) -> void:
+	var won := bool(d.get("won", false))
+	var accent := DEFEND_GOLD if won else Color(1.0, 0.58, 0.52)
+	var list := _open_menu(str(d.get("title", "")), str(d.get("sub", "")), accent)
+	_menu_kind = "results"
+	_menu.offset_left = -450
+	_menu.offset_right = 450
+	var title: Label = list.get_child(0)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.custom_minimum_size = Vector2(820, 0)
+	var stars := int(d.get("stars", 0))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 18)
+	list.add_child(row)
+	for i in 3:
+		var st := _icon(_star_image(i < stars), 72)
+		st.pivot_offset = Vector2(36, 36)
+		st.scale = Vector2.ZERO
+		row.add_child(st)
+		var tw := st.create_tween()
+		tw.tween_interval(0.9 + 0.25 * i)
+		tw.tween_property(st, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if bool(d.get("retried", false)):
+		var note := _label(17, Color(0.9, 0.85, 1.0, 0.85))
+		note.text = "A wave was tried again tonight: two stars at most."
+		note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		list.add_child(note)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 40)
+	grid.add_theme_constant_override("v_separation", 4)
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	list.add_child(grid)
+	var rows := [
+		["Waves cleared", "%d" % int(d.get("waves", 0))],
+		["Town Hall", "%d / %d" % [int(d.get("hall", 0)), int(d.get("hall_max", 300))]],
+		["Candy banked", "%d" % int(d.get("candy", 0))],
+		["Monsters popped", "%d" % int(d.get("popped", 0))],
+		["Difficulty", "%s   (best: wave %d)" % [str(d.get("difficulty", "Spooky")), int(d.get("best", 0))]],
+	]
+	for r in rows:
+		var k := _label(22, Color(0.85, 0.82, 1.0))
+		k.text = r[0]
+		grid.add_child(k)
+		var v := _display_label(26, CREAM)
+		v.text = r[1]
+		grid.add_child(v)
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0, 8)
+	list.add_child(gap)
+	var first: Button = null
+	for o in d.get("options", []):
+		var id := str(o[0])
+		var b := _menu_button()
+		b.text = str(o[1])
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.custom_minimum_size = Vector2(380, 0)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		b.mouse_entered.connect(b.grab_focus)
+		b.pressed.connect(func():
+			_close_menu(false)
+			_menu_kind = ""
+			defend_choice.emit(id))
+		list.add_child(b)
+		if first == null:
+			first = b
+	if first:
+		first.grab_focus()
+	_menu_opened_frame = Engine.get_process_frames()
+	# The screen fades to the results (section 9): the world dims, then the panel comes up.
+	_menu_dim.color.a = 0.0
+	create_tween().tween_property(_menu_dim, "color:a", 0.5 if won else 0.72, 1.2)
+	_menu.modulate.a = 0.0
+	create_tween().tween_property(_menu, "modulate:a", 1.0, 0.8).set_delay(0.35)
+
+
+## The game's summary for the Defend card: {won, waves_total, difficulty, names, best[], stars[], save {wave, ...}}.
+func _defend_info() -> Dictionary:
+	var g := get_tree().current_scene
+	return g.defend_menu_info() if g and g.has_method("defend_menu_info") else {}
+
+
+## The Defend card's night setup: Continue (a saved night), the difficulty, a new night or Endless (after a win).
+func _defend_menu() -> void:
+	var info := _defend_info()
+	var won := bool(info.get("won", false))
+	var names: Array = info.get("names", ["Cozy", "Spooky", "Nightmare"])
+	var best: Array = info.get("best", [0, 0, 0])
+	var stars: Array = info.get("stars", [0, 0, 0])
+	if _defend_diff < 0:
+		_defend_diff = int(info.get("difficulty", 1))
+	if _defend_diff == 2 and not won:
+		_defend_diff = 1
+	var list := _open_menu("Defend Town Hall", "Monsters are marching on the Town Hall. Hold it through the night!", DEFEND_GOLD)
+	_menu_kind = "sub"
+	_menu_back = func():
+		_menu_back = Callable()
+		show_main_menu("defend")
+	_menu.offset_left = -440
+	_menu.offset_right = 440
+	var focus: Button = null
+	var save: Dictionary = info.get("save", {})
+	if not save.is_empty():
+		var c := _menu_button()
+		var sd := int(save.get("difficulty", 1))
+		c.text = "Continue: wave %d  (%s%s)" % [int(save.get("wave", 1)), str(names[clampi(sd, 0, 2)]), ", Endless" if bool(save.get("endless", false)) else ""]
+		c.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		c.custom_minimum_size = Vector2(460, 0)
+		c.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		c.mouse_entered.connect(c.grab_focus)
+		c.pressed.connect(func(): _defend_go("continue"))
+		list.add_child(c)
+		focus = c
+	var head := _display_label(26, DEFEND_GOLD)
+	head.text = "Difficulty"
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	list.add_child(head)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 14)
+	list.add_child(row)
+	var desc := _label(19, Color(0.92, 0.88, 1.0))
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	desc.custom_minimum_size = Vector2(780, 0)
+	var picks: Array[Button] = []
+	for i in 3:
+		var b := _menu_button()
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.custom_minimum_size = Vector2(250, 0)
+		var locked := i == 2 and not won
+		b.disabled = locked
+		b.focus_mode = Control.FOCUS_NONE if locked else Control.FOCUS_ALL
+		b.mouse_entered.connect(_hover_focus.bind(b))
+		b.pressed.connect(func():
+			_defend_diff = i
+			_defend_diff_refresh(picks, names, desc, best, stars, won))
+		row.add_child(b)
+		picks.append(b)
+	list.add_child(desc)
+	_defend_diff_refresh(picks, names, desc, best, stars, won)
+	var start := _menu_button()
+	start.text = "Start a new night"
+	start.pressed.connect(func(): _defend_go("new"))
+	var endless := _menu_button()
+	endless.text = "Endless" if won else "Endless  (win a night first)"
+	endless.disabled = not won
+	endless.focus_mode = Control.FOCUS_ALL if won else Control.FOCUS_NONE
+	endless.pressed.connect(func(): _defend_go("endless"))
+	var back := _menu_button()
+	back.text = "Back"
+	back.pressed.connect(func(): _menu_back.call())
+	for b: Button in [start, endless, back]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.custom_minimum_size = Vector2(460, 0)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		b.mouse_entered.connect(_hover_focus.bind(b))
+		list.add_child(b)
+	(focus if focus else start).grab_focus()
+	_menu_opened_frame = Engine.get_process_frames()
+
+
+func _defend_diff_refresh(picks: Array[Button], names: Array, desc: Label, best: Array, stars: Array, won: bool) -> void:
+	const BLURB := [
+		"The hall is twice as strong and the waves are smaller. A gentle night.",
+		"The night as it was meant to be.",
+		"Every wave is bigger (x1.3). For heroes who have already won a night.",
+	]
+	for i in picks.size():
+		var b := picks[i]
+		var label := str(names[i])
+		if i == 2 and not won:
+			b.text = "%s  (win a night)" % label
+		else:
+			b.text = ("> %s <" % label) if i == _defend_diff else label
+		var on := i == _defend_diff
+		b.add_theme_stylebox_override("normal", _box(DEFEND_GOLD if on else Color(0.4, 0.4, 0.7), 14, Color(0.24, 0.17, 0.3, 0.95) if on else Color(0.12, 0.12, 0.26, 0.95)))
+	var d := clampi(_defend_diff, 0, 2)
+	var best_line := "Best on %s: wave %d, %d of 3 stars" % [str(names[d]), int(best[d]), int(stars[d])] if int(best[d]) > 0 else "No waves cleared on %s yet." % str(names[d])
+	desc.text = "%s\n%s" % [BLURB[d], best_line]
+
+
+func _hover_focus(b: Button) -> void:
+	if not b.disabled:
+		b.grab_focus()
+
+
+func _defend_go(choice: String) -> void:
+	_close_menu(false)
+	_menu_kind = ""
+	_menu_back = Callable()
+	_set_play_hud(true)
+	Saves.new_game()
+	defend_start.emit(choice, clampi(_defend_diff, 0, 2))
 
 
 ## The Town Hall: a little columned hall with a pediment and steps (the mode card and the HUD).
@@ -1298,7 +1609,18 @@ func show_main_menu(focus_id := "") -> void:
 	col.add_child(cards)
 	var treat := _mode_card("Trick or Treat", "A cozy candy hunt. No monsters, no thorns:\njust doorbells, treats and trampolines.", _candy_image(), ORANGE, 0)
 	var save := _mode_card("Save the Town", "Monsters have overrun the neighborhoods.\nDestroy their nests and free every town!", _moon_image(), Color(0.7, 0.55, 1.0), 1)
-	var defend := _mode_card("Defend Town Hall", "Monsters are marching on the Town Hall.\nBuild traps, hire friends, hold the line!", _hall_image(), DEFEND_GOLD, 2)
+	# The Defend card's own line: a night waiting to be continued, or the best wave so far.
+	var dinfo := _defend_info()
+	var dline := ""
+	var dsave: Dictionary = dinfo.get("save", {})
+	var dbest := 0
+	for b in dinfo.get("best", []):
+		dbest = maxi(dbest, int(b))
+	if not dsave.is_empty():
+		dline = "A night is waiting: wave %d" % int(dsave.get("wave", 1))
+	elif dbest > 0:
+		dline = "Best: wave %d%s" % [dbest, "   Endless unlocked!" if bool(dinfo.get("won", false)) else ""]
+	var defend := _mode_card("Defend Town Hall", "Monsters are marching on the Town Hall.\nBuild traps, hire friends, hold the line!", _hall_image(), DEFEND_GOLD, 2, dline)
 	cards.add_child(treat)
 	cards.add_child(save)
 	cards.add_child(defend)
@@ -1366,6 +1688,8 @@ func show_main_menu(focus_id := "") -> void:
 	for b: Button in nav:
 		if b.get_meta("id", "") == focus_id:
 			focus = b
+	if focus_id == "defend":
+		focus = defend # (back from the Defend card's night setup)
 	focus.grab_focus()
 	_menu_opened_frame = Engine.get_process_frames()
 	# Ease in, then let the title float gently.
@@ -1378,7 +1702,7 @@ func show_main_menu(focus_id := "") -> void:
 
 
 ## A big mode card: icon, name and a short pitch; it lifts and glows while focused.
-func _mode_card(title: String, pitch: String, icon: Image, accent: Color, mode: int) -> Button:
+func _mode_card(title: String, pitch: String, icon: Image, accent: Color, mode: int, extra := "") -> Button:
 	var b := Button.new()
 	b.custom_minimum_size = Vector2(470, 300)
 	b.add_theme_stylebox_override("normal", _box(Color(accent, 0.55), 30, Color(0.07, 0.06, 0.18, 0.88)))
@@ -1404,11 +1728,19 @@ func _mode_card(title: String, pitch: String, icon: Image, accent: Color, mode: 
 	p.text = pitch
 	p.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(p)
+	if extra != "":
+		var e := _label(18, accent)
+		e.text = extra
+		e.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(e)
 	b.pivot_offset = b.custom_minimum_size * 0.5
 	b.focus_entered.connect(func():
 		create_tween().tween_property(b, "scale", Vector2(1.06, 1.06), 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT))
 	b.focus_exited.connect(func(): create_tween().tween_property(b, "scale", Vector2.ONE, 0.15))
 	b.mouse_entered.connect(b.grab_focus)
+	if mode == 2:
+		b.pressed.connect(_defend_menu) # Defend Town Hall: the night's setup first (Continue, difficulty, Endless)
+		return b
 	b.pressed.connect(func():
 		_close_menu(false)
 		_set_play_hud(true)
@@ -2296,8 +2628,8 @@ func _process(delta: float) -> void:
 		if _menu_kind == "sub":
 			if (Input.is_action_just_pressed("ui_cancel") or Input.is_action_just_pressed("pause")) and _menu_back.is_valid():
 				_menu_back.call()
-		elif _menu_kind == "main":
-			pass # the title screen only closes by picking a mode
+		elif _menu_kind == "main" or _menu_kind == "results":
+			pass # the title screen only closes by picking a mode; Defend Town Hall's results by a choice
 		elif Input.is_action_just_pressed("shop") or Input.is_action_just_pressed("ui_cancel") or (_menu_kind == "pause" and Input.is_action_just_pressed("pause")):
 			_close_menu(true)
 		elif _menu_kind == "shop" and Input.is_action_just_pressed("shop_tab_prev"):
@@ -2306,6 +2638,7 @@ func _process(delta: float) -> void:
 			shop_tab.emit(1)
 	if _preview_pivot and is_instance_valid(_preview_pivot):
 		_preview_pivot.rotate_y(delta * 0.8)
+	_update_arrow(delta)
 	if _toast_t > 0.0:
 		_toast_t -= delta
 		_toast_panel.modulate.a = clampf(_toast_t / 0.6, 0.0, 1.0)
