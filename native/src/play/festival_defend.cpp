@@ -275,7 +275,7 @@ void FestivalGame::defend_sound_step(float dt) {
 	Defend &D = *defend_;
 	// The loops, set when their state changes (audio.gd's set_loop is idempotent; a repair stops the alarm). None
 	// once the hall has fallen: the night is over (defend_lost stopped them).
-	const bool over = D.phase == Defend::LOST;
+	const bool over = D.phase == Defend::LOST || (D.phase == Defend::CLEAR && D.wave == DEFEND_NIGHT_WAVES); // (lost, or won)
 	const bool alarm = !over && D.hall_hp < 0.25f * D.hall_max;
 	if (alarm != D.alarm_on) {
 		D.alarm_on = alarm;

@@ -158,8 +158,8 @@ Ref<ArrayMesh> beam_tube() {
 			}
 		}
 	};
-	tube(1.0f, Color(0.15f, 0.21f, 0.4f));
-	tube(0.35f, Color(0.5f, 0.6f, 0.82f)); // (moonlight blue: with the halo added it reads pale, never pure white)
+	tube(1.0f, Color(0.22f, 0.3f, 0.55f));
+	tube(0.35f, Color(0.85f, 0.92f, 1.0f));
 	return colour_mesh(v, c);
 }
 

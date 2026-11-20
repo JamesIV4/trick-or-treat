@@ -1035,6 +1035,30 @@ bool FestivalGame::defend_catalogue_test(const String &name, float dt, const std
 				check(it && !it->wrapped && it->beam && it->beam->is_visible() && it->beam_dealt > S.val0 + 0.5f,
 						vformat("fixed, its beam comes back on (%.2f dealt since)", it ? it->beam_dealt - S.val0 : -1.0f));
 				clear_all();
+				next(0.1f);
+				return false;
+			}
+			// ---- the boss hooks on the new traps and devices: King Pumpkin's ring, a boss's feet
+			case 61: {
+				const int decoy = put(DefenseKind::Decoy, 1, S.lane + S.side * 4.0f, lane_yaw);
+				S.item = put(DefenseKind::Mine, 1, S.lane, lane_yaw);
+				S.item2 = put(DefenseKind::Boing, 1, S.lane - S.dir * 4.0f, lane_yaw);
+				const int taffy = put(DefenseKind::Taffy, 1, S.lane + S.dir * 4.0f, lane_yaw);
+				S.count0 = D.shock_springs;
+				S.count1 = D.mine_bursts;
+				D.on_boss_shockwave(S.lane, BOSS_SHOCKWAVE_RADIUS); // (a landing on the path)
+				const DefendItem *mine = it_of(S.item), *pad = it_of(S.item2), *tf = it_of(taffy);
+				check(mine && mine->trap == DefendItem::CLICK && pad && pad->cd > 0.0f && tf && D.shock_springs == S.count0 + 2,
+						"King Pumpkin's ring lights the Pumpkin Mine's fuse and empties the Boing Pad (it recharges); the Taffy Patch stays");
+				const int flat0 = D.flattened;
+				D.on_boss_trample(it_of(decoy)->pos + S.dir * 1.0f, 1.0f); // (a boss's foot at its base)
+				check(D.flattened == flat0 + 1 && (!it_of(decoy) || it_of(decoy)->dead), "a boss's feet flatten a Scarecrow Decoy");
+				next(0.8f);
+				return false;
+			}
+			case 62: {
+				check(!it_of(S.item) && D.mine_bursts == S.count1 + 1, "the lit mine goes off and is gone");
+				clear_all();
 				return true;
 			}
 		}
