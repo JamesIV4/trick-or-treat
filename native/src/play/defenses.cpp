@@ -432,6 +432,21 @@ void build_goop(DefenseModel &d, int tier, const Ref<Material> &toon, const std:
 	d.muzzle = memnew(Node3D);
 	d.muzzle->set_position(Vector3(0, 0.3f, 0.2f));
 	d.head->add_child(d.muzzle);
+	// The gunner's stool behind the pot (it swings round with the spoon), as on the Blaster.
+	const float down = -rim; // (head-local y of the ground)
+	M stool;
+	stool.set_ground_ao(true);
+	for (float sx : { -0.16f, 0.16f }) {
+		for (float sz : { -0.12f, 0.12f }) {
+			stool.beam(Vector3(sx, down, -1.05f + sz), Vector3(sx * 0.8f, down + 0.42f, -1.05f + sz * 0.8f), 0.05f, 0.05f, mat_cell(pal::WOOD_DARK, mat::WOOD));
+		}
+	}
+	stool.set_ground_ao(false);
+	stool.cylinder(Vector3(0, down + 0.4f, -1.05f), 0.22f, 0.07f, 10, mat_cell(pal::WOOD, mat::WOOD), 0.22f, mat_cell(pal::BANNER_GREEN, mat::FABRIC));
+	add_mesh(d.head, stool, toon, d);
+	d.seat = memnew(Node3D);
+	d.seat->set_position(Vector3(0, down + 0.45f, -1.05f));
+	d.head->add_child(d.seat);
 }
 
 void build_barricade(DefenseModel &d, int tier, const Ref<Material> &toon, const std::function<Node3D *(const String &)> &asset) {

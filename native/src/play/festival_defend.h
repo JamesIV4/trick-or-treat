@@ -121,6 +121,7 @@ struct FestivalGame::Defend {
 	float hud_t = 0.0f;
 	// ---- Phase 3: the build loop.
 	godot::Vector3 door; // the hall's front door (the menu opens here)
+	float hall_r = 3.2f, goal_out = 5.0f; // the hall's footprint and the flow field's goal ring (the route check floods the same ring)
 	// The stock town's map, copied out for the build-zone and footpath stubs (build_zone_ok, path_dir_at).
 	RoadNet roads;
 	struct LotBox {

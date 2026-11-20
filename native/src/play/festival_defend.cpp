@@ -204,7 +204,9 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	D.siege.hall = D.hall;
 	// The walk grid (as an Infestation builds it) and the field from the ring round the gazebo's deck (blocked).
 	D.nav.build(ctx, a.plan);
-	D.flow.build(D.nav, D.hall, HALL_R, HALL_R + 1.8f);
+	D.hall_r = HALL_R;
+	D.goal_out = HALL_R + 1.8f;
+	D.flow.build(D.nav, D.hall, D.hall_r, D.goal_out);
 	D.flow_cost.assign(size_t(D.nav.cell_count()), 0.0f); // (barricades add to it: defend_rebuild_nav)
 	// Spawn points: the town's road ends (ports, dead ends, turning circles), walked in along their road until
 	// they are no more than MAX_MARCH from the hall.
@@ -521,7 +523,7 @@ void FestivalGame::defend_gather(std::vector<Damageable *> &out) {
 
 void FestivalGame::defend_shop() {
 	// Section 10: the shop button opens the hall menu within 6 m of the door; elsewhere it says where it is.
-	if (defend_ && defend_->arena && defend_->manning < 0 && flat_distance(player_->get_global_position(), defend_->door) < 6.0f) {
+	if (defend_ && defend_->arena && defend_->manning < 0 && !defend_->radial && flat_distance(player_->get_global_position(), defend_->door) < 6.0f) {
 		if (defend_->build) {
 			defend_build_enter(false);
 		}

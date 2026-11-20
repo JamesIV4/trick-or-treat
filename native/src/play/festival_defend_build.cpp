@@ -49,8 +49,6 @@ using namespace godot;
 namespace tot {
 
 namespace {
-constexpr float HALL_R = 3.2f; // (festival_defend.cpp: the gazebo's deck)
-constexpr float GOAL_OUT = HALL_R + 1.8f; // the flow field's goal ring
 constexpr float PAD = 0.45f; // a monster's radius on the walk grid
 constexpr float BARRICADE_COST = 6.0f; // flow-field cost per barricade cell (cells): chewing through beats a long way round
 constexpr float SHOT_SPEED = 18.0f;
@@ -497,7 +495,7 @@ bool FestivalGame::defend_validate(int kind_i, const Vector3 &want, float yaw, b
 	if (route && solid && !D.nav.empty()) {
 		std::vector<int> cells;
 		D.nav.disc_cells(at, DEFENSE_BASE_R + PAD, cells);
-		if (!FlowField::all_reach(D.nav, D.hall, HALL_R, GOAL_OUT, cells, D.spawns)) {
+		if (!FlowField::all_reach(D.nav, D.hall, D.hall_r, D.goal_out, cells, D.spawns)) {
 			why = "Blocks every path";
 			return false;
 		}
@@ -536,7 +534,7 @@ void FestivalGame::defend_rebuild_nav() {
 			}
 		}
 	}
-	D.flow.build(D.nav, D.hall, HALL_R, GOAL_OUT, &D.flow_cost);
+	D.flow.build(D.nav, D.hall, D.hall_r, D.goal_out, &D.flow_cost);
 	D.flow_ms = float(Time::get_singleton()->get_ticks_usec() - t0) / 1000.0f;
 	D.flow_builds++;
 	D.ghost_cell = -1; // (the route check reruns)
@@ -636,7 +634,7 @@ void FestivalGame::defend_remove(int id) {
 		}
 		if (D.hl_item == id) {
 			D.hl_item = -1;
-			D.highlight = Defend::HL_NONE;
+			D.highlight = -1; // (the bubble and the glow are redone next frame)
 		}
 		const bool walls = it.solid() || it.kind == DefenseKind::Barricade;
 		if (it.model.root) {
@@ -915,7 +913,7 @@ void FestivalGame::defend_build_step(float dt) {
 			D.ghost_cell = cell;
 			std::vector<int> cells;
 			D.nav.disc_cells(at, DEFENSE_BASE_R + PAD, cells);
-			D.ghost_route = FlowField::all_reach(D.nav, D.hall, HALL_R, GOAL_OUT, cells, D.spawns);
+			D.ghost_route = FlowField::all_reach(D.nav, D.hall, D.hall_r, D.goal_out, cells, D.spawns);
 		}
 		if (!D.ghost_route) {
 			ok = false;
@@ -1130,7 +1128,7 @@ void FestivalGame::defend_items_step(float dt) {
 		if (D.items[i].dead) {
 			if (D.hl_item == D.items[i].id) {
 				D.hl_item = -1;
-				D.highlight = Defend::HL_NONE;
+				D.highlight = -1; // (the bubble and the glow are redone next frame)
 			}
 			if (D.items[i].model.root) {
 				D.items[i].model.root->queue_free();
@@ -1444,7 +1442,7 @@ void FestivalGame::defend_man(int id, bool on) {
 	Defend &D = *defend_;
 	DefendItem *it = D.item(id);
 	if (on) {
-		if (!it || !it->turret() || D.manning >= 0) {
+		if (!it || !it->turret() || !it->model.seat || D.manning >= 0) {
 			return;
 		}
 		D.manning = id;

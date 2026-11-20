@@ -803,11 +803,78 @@ void FestivalGame::defend_test_step(float dt) {
 				T.phase = 7;
 				return;
 			}
-			case 10: { // wave 2's setup: sell checks, then wall everything in
+			case 10: { // wave 2's setup: man the Blaster (E on, fire held, Space off)
 				Defend &D = *defend_;
 				if (D.phase != Defend::SETUP) {
 					return;
 				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				if (!bl) {
+					check(false, "the Blaster is still there to man");
+					T.phase = 14;
+					return;
+				}
+				Vector3 away = bl->pos - D.hall;
+				away.y = 0.0f;
+				away = away.normalized();
+				const Vector3 stand = bl->pos + away * (DEFENSE_BASE_R + 1.0f);
+				player_->teleport(Vector3(stand.x, streamer_->ground(stand.x, stand.z) + 0.3f, stand.z), std::atan2(-away.x, -away.z));
+				camera_->snap();
+				T.phase = 20;
+				T.wait = 0.5f;
+				return;
+			}
+			case 20:
+				check(defend_->highlight == Defend::HL_TURRET && defend_->hl_item == T.blaster_id, vformat("the Blaster is highlighted beside the kid (%d)", defend_->highlight));
+				press_key(KEY_E, true);
+				T.phase = 21;
+				T.wait = 0.05f;
+				return;
+			case 21:
+				press_key(KEY_E, false);
+				T.phase = 22;
+				T.wait = 0.2f;
+				return;
+			case 22: {
+				Defend &D = *defend_;
+				const DefendItem *bl = D.item(T.blaster_id);
+				const float off = bl && bl->model.seat ? flat_distance_test(player_->get_global_position(), bl->model.seat->get_global_position()) : 99.0f;
+				check(D.manning == T.blaster_id && player_->is_mounted() && off < 0.3f, vformat("a tap of E mans it: the kid sits on its stool (%.2f m off)", off));
+				T.wave_monsters = bl ? bl->shots : 0; // (shots before)
+				press_key(KEY_F, true); // fire held
+				T.wave_t = 0.0f;
+				T.phase = 23;
+				return;
+			}
+			case 23: {
+				T.wave_t += dt;
+				if (T.wave_t < 3.0f) {
+					return;
+				}
+				press_key(KEY_F, false);
+				Defend &D = *defend_;
+				const DefendItem *bl = D.item(T.blaster_id);
+				const int fired = bl ? bl->shots - T.wave_monsters : 0;
+				const float want = blaster_stats(1).rate * MANNED_BOOST * T.wave_t;
+				check(fired >= int(want) - 1 && fired <= int(want) + 2, vformat("holding fire on it shoots at the boosted rate: %d shots in %.1f s (%.1f wanted)", fired, T.wave_t, want));
+				press_key(KEY_SPACE, true);
+				T.phase = 24;
+				T.wait = 0.05f;
+				return;
+			}
+			case 24:
+				press_key(KEY_SPACE, false);
+				T.phase = 25;
+				T.wait = 0.4f;
+				return;
+			case 25: {
+				Defend &D = *defend_;
+				check(D.manning < 0 && !player_->is_mounted(), "Space gets off, and the kid does not sit straight back down");
+				T.phase = 14;
+				return;
+			}
+			case 14: { // sell checks, then wall everything in
+				Defend &D = *defend_;
 				// An undo: bought and sold in the same setup.
 				const int w0 = wallet_;
 				on_purchase("def:3");
@@ -855,6 +922,7 @@ void FestivalGame::defend_test_step(float dt) {
 				check(T.barricades >= nb - 2 && routed == int(D.spawns.size()), vformat("%d barricades ring the hall; every spawn still routes through them (%d of %d)", T.barricades, routed, int(D.spawns.size())));
 				T.hall_hits_before = D.hall_hits;
 				T.picked_before = D.picked;
+				player_->teleport(D.kid + Vector3(0, 0.3f, 0), D.kid_yaw); // (in the square, out of the lanes)
 				defend_start_wave(true);
 				Engine::get_singleton()->set_time_scale(3.0);
 				T.wave_t = 0.0f;
@@ -885,8 +953,19 @@ void FestivalGame::defend_test_step(float dt) {
 				for (const DefendItem &it : D.items) {
 					left += it.kind == DefenseKind::Barricade ? 1 : 0;
 				}
-				// (not a check: whether the test bot gets round the barricade ring to mop up the last few is about the bot)
-				UtilityFunctions::print(vformat("DEFEND_TEST build: wave 2 %s at %.0f s (%d still alive)", D.phase != Defend::WAVE ? "cleared" : "not cleared", T.wave_t, D.live()));
+				// Whether the bot mops up the last few round the barricade ring is about the bot; what the game owes is that
+				// no monster is stuck: each one left is at the hall or chewing a barricade.
+				int stuck = 0;
+				for (const Monster *m : D.alive) {
+					if (m->target_alive() && m->siege_reached_at() < 0.0f && m->siege_blocker() < 0) {
+						stuck++;
+						const Vector3 p = m->get_global_position();
+						UtilityFunctions::print(vformat("DEFEND_TEST build: stuck %s at (%.1f, %.1f) %.1f m from the hall, state %d", String(monster_name(m->type())), p.x, p.z,
+								flat_distance_test(p, D.hall), int(m->review_state())));
+					}
+				}
+				check(D.phase != Defend::WAVE || stuck == 0, vformat("wave 2 %s at %.0f s; no monster stuck short of the hall (%d alive, %d stuck)", D.phase != Defend::WAVE ? "cleared" : "still on",
+																	 T.wave_t, D.live(), stuck));
 				check(D.puddles_made > 0 && T.slowed_seen > 0, vformat("the cauldron's goop made %d puddles that slowed monsters (%d monster-frames)", D.puddles_made, T.slowed_seen));
 				check(D.barricade_hits > 0, vformat("monsters chewed the barricades: %d hits, %d of %d still standing", D.barricade_hits, left, T.barricades));
 				check(D.hall_hits > T.hall_hits_before, vformat("and still got through to the hall (%d hits)", D.hall_hits - T.hall_hits_before));
@@ -920,6 +999,17 @@ void FestivalGame::defend_test_step(float dt) {
 				}
 				check(refused >= 1 && routed == int(D.spawns.size()), vformat("a ring of bases round the hall: %d placed, %d refused as \"Blocks every path\"; every spawn still routes (%d of %d)", placed,
 																		   refused, routed, int(D.spawns.size())));
+				// The limit: 40 placed things.
+				while (int(D.items.size()) < DEFEND_MAX_PLACED) {
+					DefendKitItem ki;
+					ki.kind = DefenseKind::SnapTrap;
+					const float a = float(D.items.size()) * 0.7f;
+					defend_place(ki, D.hall + Vector3(std::cos(a), 0, std::sin(a)) * 30.0f, 0.0f);
+				}
+				Vector3 at;
+				bool slid = false;
+				const bool more = defend_validate(int(DefenseKind::SnapTrap), D.hall + Vector3(0, 0, 36.0f), 0.0f, true, at, why, slid);
+				check(!more && why.contains("most"), vformat("a 41st is refused (%s)", why));
 				D.zone_any = false;
 				finish();
 				return;
