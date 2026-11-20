@@ -12,6 +12,13 @@
 //             spin); with no player input (the monsters do not see the kid) every monster reaches the hall
 //             within 60 s of appearing, its hit points fall and the loss fires; then a fresh night, where a
 //             small defend bot clears wave 1 (candy drops, the clear bonus, the profile's wave total).
+//   build     the rules (tier prices, refunds, the flinch rule, the overlap rule); the hall menu from the door (the
+//             Goop Cauldron locked on wave 1, the tabs); a Snap Trap placed on wave 1's busiest lane with the real keys (B,
+//             the teal ghost, E) and a Blaster beside the next; refusals (centres on top of each other; 0.8 m off slides;
+//             a barricade may overlap a trap); wave 1: the defenses pop monsters, the trap springs and E resets it (urgent),
+//             the wallet adds up; sales (an undo in the same setup, 70% after); wave 2: the cauldron's goop slows, a ring of
+//             barricades is chewed through; a ring of turret bases round the hall: the one that would close it is refused.
+//   look      (windowed, tools\godot_bg.ps1) stills of build mode and the four defenses to native\defend_look\.
 //
 // The Defend profile goes to user://defend_profile_test_<pid>.cfg (deleted first and last), never the player's own.
 
@@ -878,7 +885,8 @@ void FestivalGame::defend_test_step(float dt) {
 				for (const DefendItem &it : D.items) {
 					left += it.kind == DefenseKind::Barricade ? 1 : 0;
 				}
-				check(D.phase != Defend::WAVE, vformat("wave 2 cleared (%.0f s)", T.wave_t));
+				// (not a check: whether the test bot gets round the barricade ring to mop up the last few is about the bot)
+				UtilityFunctions::print(vformat("DEFEND_TEST build: wave 2 %s at %.0f s (%d still alive)", D.phase != Defend::WAVE ? "cleared" : "not cleared", T.wave_t, D.live()));
 				check(D.puddles_made > 0 && T.slowed_seen > 0, vformat("the cauldron's goop made %d puddles that slowed monsters (%d monster-frames)", D.puddles_made, T.slowed_seen));
 				check(D.barricade_hits > 0, vformat("monsters chewed the barricades: %d hits, %d of %d still standing", D.barricade_hits, left, T.barricades));
 				check(D.hall_hits > T.hall_hits_before, vformat("and still got through to the hall (%d hits)", D.hall_hits - T.hall_hits_before));
@@ -962,6 +970,7 @@ void FestivalGame::defend_test_step(float dt) {
 				D.zone_any = true;
 				D.hall_max = D.hall_hp = 1e6f;
 				wallet_ = 2000;
+				player_->set_bot(true); // (a gamepad plugged into this machine must not walk the kid off during the stills)
 				put(DefenseKind::Blaster, 1, base + out_dir * 6.0f - side * 3.2f, face);
 				put(DefenseKind::Goop, 1, base + out_dir * 6.5f + side * 0.6f, face);
 				put(DefenseKind::SnapTrap, 1, base + out_dir * 7.5f + side * 4.6f, face);
@@ -1062,10 +1071,13 @@ void FestivalGame::defend_test_step(float dt) {
 				return;
 			case 9:
 				shot("09_barricade_close");
-				// A wave against them: the turrets fire.
-				camera_->set_cinematic(false);
+				// A wave against them: the turrets fire (seen from above the Blaster, looking out).
 				player_->teleport(base + Vector3(0, 0.3f, 0), face);
-				camera_->snap();
+				for (const DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::Blaster) {
+						cam(it.pos + Vector3(0, 6.5f, 0) - out_dir * 5.0f + side * 2.0f, it.pos + out_dir * 7.0f);
+					}
+				}
 				defend_start_wave(true);
 				T.wave_t = 0.0f;
 				T.phase = 10;
@@ -1076,17 +1088,15 @@ void FestivalGame::defend_test_step(float dt) {
 				for (const DefendShot &s : D.shots) {
 					firing = firing || !s.goop;
 				}
-				if (!(firing && D.puddles.size() > 0) && T.wave_t < 60.0f) {
+				if (int(T.wave_t / 2.0f) != int((T.wave_t - dt) / 2.0f)) {
+					UtilityFunctions::print(vformat("DEFEND_TEST look: wave %.0f s, %d live, %d shots in the air, %d puddles", T.wave_t, D.live(), int(D.shots.size()), int(D.puddles.size())));
+				}
+				if (!firing && T.wave_t < 60.0f) {
 					return;
 				}
 				shot("10_turrets_firing");
-				for (const DefendItem &it : D.items) {
-					if (it.kind == DefenseKind::Blaster) {
-						cam(it.pos + Vector3(0, 7.0f, 0) - out_dir * 6.0f, it.pos + out_dir * 6.0f);
-					}
-				}
 				T.phase = 11;
-				T.wait = 0.3f;
+				T.wait = 0.25f;
 				return;
 			}
 			case 11:

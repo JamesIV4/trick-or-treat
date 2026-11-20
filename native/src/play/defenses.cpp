@@ -378,7 +378,8 @@ void build_goop(DefenseModel &d, int tier, const Ref<Material> &toon, const std:
 		AABB box;
 		bool any = false;
 		subtree_aabb(pot, Transform3D(), box, any);
-		rim = any ? box.position.y + box.size.y - 0.08f : rim;
+		// (the model's own stirring stick and bubbles rise above the pot: its mouth is about 0.6 of the way up)
+		rim = any ? box.position.y + box.size.y * 0.6f : rim;
 	} else {
 		M p;
 		for (int k = 0; k < 3; ++k) {

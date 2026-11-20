@@ -10,6 +10,9 @@
 // director (play/defend_waves.h) sends groups of monsters from the town's road ends, each a MonsterSiege
 // marcher; the hall's hit points, its first-hit warning and the loss; the start flag in the forecourt and
 // the interact button (X / E) with section 10's priority rules; a minimal HUD (hud.gd set_defend).
+//
+// Phase 3 (festival_defend_build.cpp, play/defenses.h): the hall menu and the night's wallet, the kit, build mode,
+// free placement with section 6's forgiving checks, the first four defenses, trap resets, the radial menu and manning.
 
 #include "play/festival_defend.h"
 #include "core/fonts.h"

@@ -826,7 +826,7 @@ void FestivalGame::defend_ghost_refresh() {
 	D.ghost_ring->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	D.ghost_ring->set_position(Vector3(0, 0.06f, 0));
 	D.ghost.root->add_child(D.ghost_ring);
-	D.ghost_label = make_label(D.ghost_root, 56, Color(1.0f, 0.55f, 0.5f));
+	D.ghost_label = make_label(D.ghost_root, 76, Color(1.0f, 0.55f, 0.5f));
 	D.ghost_label->set_position(Vector3(0, 2.4f, 0));
 }
 
