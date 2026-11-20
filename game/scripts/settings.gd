@@ -57,6 +57,7 @@ const REBIND := [
 	["roll", "Roll / ground pound", true, true],
 	["drop", "Drop from a ledge", true, true],
 	["summon_car", "Car: summon, get in or out", true, true],
+	["whistle", "Whistle for your helpers (Defend Town Hall)", true, true],
 	["next_costume", "Switch costume", true, true],
 	["shop", "Shop", true, true],
 	["pause", "Pause", true, true],

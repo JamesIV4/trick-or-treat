@@ -20,6 +20,15 @@
 //             live one and 19 more planned off the tree): every spawn routes to the hall, every gate is reachable,
 //             the build zone is level open ground, no shop lots overlap (or reach into a road). Prints the walk
 //             from each spawn point to the porch and the time it takes at each monster's speed.
+//   helpers   phase 4: hiring (the prices, once per costume, the room of 2 and Bunk Beds' 4), the costume unlocks
+//             (at a profile total of 5 Bedsheet Ghost unlocks and Pumpkin is refused; the unlock is written to the
+//             profile, survives reloading it and a new night), the kids out through the hall door and following, a
+//             collector banking a known amount of spilled candy within its carry cap, a crew helper idle at its post
+//             with no jobs, a siege monster hitting a helper (half its candy dropped), the spook (off at least 8 m,
+//             back at its post within 20 s; a second hit restarts it), the whistle (V) and back, X by a helper (a tap
+//             cycles its job, a hold opens the role radial). Run it with its own --defend-profile=.
+//   shots     not a check: a windowed capture script (tools/godot_bg.ps1, --shots-dir=<dir>) saving the helpers
+//             coming out of the door, a collector carrying candy, a spooked helper, the Helpers panel.
 //
 // The Defend profile goes to user://defend_profile_test.cfg (deleted first), never the player's own.
 
@@ -29,7 +38,11 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/input.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/viewport.hpp>
+#include <godot_cpp/classes/viewport_texture.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
@@ -37,6 +50,7 @@
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <map>
 
 #include "gen/context.h"
@@ -102,6 +116,13 @@ struct FestivalGame::DefendTest {
 	size_t walk_i = 0;
 	float dev_lo = 1e9f, dev_hi = -1e9f, sink = 1e9f;
 	int floor_frames = 0;
+	// helpers
+	int expect = 0, max_carry = 0, carry_before = 0, loose_before = 0, frames_mark = 0;
+	float hit_t = -1.0f, back_t = -1.0f, phase_t = 0.0f;
+	Vector3 post, spot;
+	Monster *mon = nullptr;
+	String shots_dir;
+	int shot = 0;
 };
 
 namespace {
@@ -295,6 +316,10 @@ void FestivalGame::defend_test_step(float dt) {
 		const int code = T.failures == 0 ? 0 : 1;
 		if (FileAccess::file_exists(TEST_PROFILE)) {
 			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(TEST_PROFILE)); // (leave nothing behind)
+		}
+		// (a test's own --defend-profile=user://defend_profile_<name>.cfg too; never the player's profile)
+		if (defend_profile_path_.begins_with("user://defend_profile_") && FileAccess::file_exists(defend_profile_path_)) {
+			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_profile_path_));
 		}
 		delete defend_test_; // (T is gone after this)
 		defend_test_ = nullptr;
@@ -747,7 +772,473 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, map)");
+	// ---- helpers (phase 4) and the capture script for them.
+	const auto open_near = [&](Vector3 p) {
+		Defend &D = *defend_;
+		for (int r = 0; r < 14; ++r) {
+			for (int k = 0; k < 16; ++k) {
+				const float a = float(k) * float(Math_TAU) / 16.0f;
+				Vector3 q = p + Vector3(std::cos(a), 0.0f, std::sin(a)) * (float(r) * 0.6f);
+				int x, z;
+				if (D.nav.cell_of(q, x, z) && !D.nav.blocked(x, z)) {
+					q.y = streamer_->ground(q.x, q.z);
+					return q;
+				}
+			}
+		}
+		return p;
+	};
+	const auto spawn_monster = [&](MonsterType type, const Vector3 &at) {
+		Defend &D = *defend_;
+		Vector3 p = at;
+		p.y = streamer_->ground(p.x, p.z) + 0.3f;
+		Monster *m = memnew(Monster);
+		D.root->add_child(m);
+		m->set_global_position(p);
+		m->init(type, &D.world, nullptr, sub_seed(D.seed, 0x7E57u, uint64_t(T.frames)), Rect2(-1e5f, -1e5f, 2e5f, 2e5f));
+		m->set_siege(&D.siege);
+		m->on_gone = [this](Monster *gone) {
+			if (defend_) {
+				defend_->alive.erase(std::remove(defend_->alive.begin(), defend_->alive.end(), gone), defend_->alive.end());
+			}
+			if (defend_test_ && defend_test_->mon == gone) {
+				defend_test_->mon = nullptr;
+			}
+		};
+		D.alive.push_back(m);
+		return m;
+	};
+	const auto flat = [](const Vector3 &a, const Vector3 &b) { return Vector2(a.x - b.x, a.z - b.z).length(); };
+	if (T.name == "helpers") {
+		T.phase_t += dt;
+		const auto next = [&](int phase, float wait = 0.0f) {
+			T.phase = phase;
+			T.phase_t = 0.0f;
+			T.wait = wait;
+		};
+		switch (T.phase) {
+			case 0: { // hiring, the room, the costume unlocks and the profile
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				// A clean profile (this test's own file): nothing past the two open costumes, no waves.
+				if (FileAccess::file_exists(D.profile_path)) {
+					DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(D.profile_path));
+				}
+				D.waves_total = 0;
+				defend_load_profile();
+				D.ignore_player = true;
+				D.hall_max = D.hall_hp = 1e6f;
+				wallet_ = 5000;
+				String why;
+				check(D.room() == 2 && D.helpers.empty(), "room for 2 helpers to start, none hired");
+				check(D.unlocked("dragon_kid") && D.unlocked("kid_cat") && !D.unlocked("kid_ghost") && !D.unlocked("kid_skeleton") && !D.unlocked("kid_witch") && !D.unlocked("kid_pumpkin"),
+						"Dragon and Black Cat are open from the start, the other four locked");
+				// (each call made before its check: the message's `why` must be the call's own)
+				bool ok = D.hire("kid_ghost", &why);
+				check(!ok && D.helpers.empty(), "a locked costume can't be hired: " + why);
+				int w0 = wallet_;
+				why = String();
+				ok = D.hire("dragon_kid", &why);
+				check(ok && wallet_ == w0 - 80 && D.helpers.size() == 1, vformat("the first hire (Dragon) costs 80 (paid %d) %s", w0 - wallet_, why));
+				w0 = wallet_;
+				ok = D.hire("kid_cat", &why);
+				check(ok && wallet_ == w0 - 140 && D.helpers.size() == 2, vformat("the second (Black Cat) costs 140 (paid %d) %s", w0 - wallet_, why));
+				w0 = wallet_;
+				ok = D.hire("dragon_kid", &why);
+				check(!ok && wallet_ == w0 && D.helpers.size() == 2, "each costume is hired once: " + why);
+				// The unlocks: gated by the profile's total waves cleared across every night.
+				D.waves_total = 5;
+				defend_save_profile();
+				ok = D.unlock("kid_pumpkin", &why);
+				check(!ok && wallet_ == w0 && !D.unlocked("kid_pumpkin"), "at 5 waves in total, Pumpkin (35) is refused: " + why);
+				ok = D.hire("kid_pumpkin", &why);
+				check(!ok && D.helpers.size() == 2, "and can't be hired: " + why);
+				ok = D.unlock("kid_ghost", &why);
+				check(ok && wallet_ == w0 - 150 && D.unlocked("kid_ghost"), vformat("at 5 waves in total, Bedsheet Ghost unlocks for 150 (paid %d)", w0 - wallet_));
+				Ref<ConfigFile> cfg;
+				cfg.instantiate();
+				const bool loaded = cfg->load(D.profile_path) == OK;
+				const PackedStringArray saved = loaded ? PackedStringArray(cfg->get_value("profile", "costumes_unlocked", PackedStringArray())) : PackedStringArray();
+				check(loaded && saved.has("kid_ghost") && int(cfg->get_value("profile", "waves_cleared_total", -1)) == 5, vformat("the unlock is written to the profile (%s)", D.profile_path));
+				D.costumes = PackedStringArray();
+				D.waves_total = 0;
+				defend_load_profile();
+				check(D.unlocked("kid_ghost") && D.waves_total == 5, "and is still there after reloading the profile");
+				// The room.
+				w0 = wallet_;
+				ok = D.hire("kid_ghost", &why);
+				check(!ok && D.helpers.size() == 2 && wallet_ == w0, "a third hire is refused with room for 2: " + why);
+				D.bunk = 1;
+				ok = D.hire("kid_ghost", &why);
+				check(ok && D.room() == 4 && D.helpers.size() == 3 && wallet_ == w0 - 220, vformat("with Bunk Beds (room 4) the third hire goes through for 220 (paid %d)", w0 - wallet_));
+				next(1);
+				return;
+			}
+			case 1: { // out through the door
+				Defend &D = *defend_;
+				if (T.phase_t > 0.4f && T.phase_t - dt <= 0.4f) {
+					int out = 0;
+					for (const DefendHelper &h : D.helpers) {
+						out += h.mode == DefendHelper::OUT ? 1 : 0;
+					}
+					check(D.door_open > 0.5f && out > 0, vformat("the hall door swings open (%.2f) as they come out (%d in the doorway)", D.door_open, out));
+				}
+				bool all = true;
+				for (const DefendHelper &h : D.helpers) {
+					all = all && h.mode != DefendHelper::OUT;
+				}
+				if (!all && T.phase_t < 10.0f) {
+					return;
+				}
+				float low = 1e9f, high = -1e9f;
+				for (const DefendHelper &h : D.helpers) {
+					const Vector3 p = h.node->get_global_position();
+					low = Math::min(low, p.y - streamer_->ground(p.x, p.z));
+					high = Math::max(high, p.y - streamer_->ground(p.x, p.z));
+				}
+				check(all && low > -0.1f && high < 0.15f, vformat("every kid came out of the door and down the steps onto the forecourt (%.1f s; feet %.2f to %.2f m off the ground)", T.phase_t, low, high));
+				next(2);
+				return;
+			}
+			case 2: { // they follow; then the jobs
+				if (T.phase_t < 4.0f) {
+					return;
+				}
+				Defend &D = *defend_;
+				const Vector3 pp = player_->get_global_position();
+				float worst = 0.0f;
+				for (const DefendHelper &h : D.helpers) {
+					worst = Math::max(worst, flat(h.node->get_global_position(), pp));
+				}
+				check(worst < 3.5f, vformat("all three follow the kid (furthest %.1f m)", worst));
+				Vector3 out = D.spawns[0] - D.hall;
+				out.y = 0.0f;
+				T.post = open_near(D.hall + out.normalized() * 26.0f);
+				D.helpers[1].node->place(T.post, 0.0f);
+				D.set_role(1, HELPER_CREW); // the Cat: a crew post out toward the west alleys
+				D.set_role(2, HELPER_CREW); // the Ghost: where it stands
+				D.set_role(0, HELPER_COLLECT); // the Dragon collects
+				loose_->clear();
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				T.spot = open_near(D.layout.door_pos + D.fwd * 4.2f + right * 12.0f);
+				loose_->spill(T.spot, 30, false);
+				T.expect = loose_->value_total();
+				T.wallet_before = wallet_;
+				Engine::get_singleton()->set_time_scale(2.0);
+				next(3);
+				return;
+			}
+			case 3: { // the collector banks it all
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				T.max_carry = Math::max(T.max_carry, C.carry);
+				if (C.banked < T.expect && T.phase_t < 90.0f) {
+					return;
+				}
+				check(T.expect == 30 && C.banked == T.expect && wallet_ - T.wallet_before == T.expect,
+						vformat("the collector banked all %d candy spilled 12 m from the door (banked %d, the wallet +%d, %.0f s)", T.expect, C.banked, wallet_ - T.wallet_before, T.phase_t));
+				check(T.max_carry > 0 && T.max_carry <= D.carry_cap(), vformat("never more than the cap of %d in its bucket (most %d: two trips)", D.carry_cap(), T.max_carry));
+				check(loose_->value_total() == 0, "nothing left on the ground");
+				DefendHelper &K = D.helpers[1];
+				check(K.job < 0 && flat(K.node->get_global_position(), K.post) < 1.5f && flat(K.post, T.post) < 0.5f, "with no crew jobs, a crew helper waits at its post");
+				// The spook: a Gremlin by the crew helper's post.
+				K.carry = 10;
+				T.loose_before = loose_->value_total();
+				Vector3 toward = D.hall - T.post;
+				toward.y = 0.0f;
+				T.mon = spawn_monster(MonsterType::Gremlin, open_near(T.post + toward.normalized() * 3.5f));
+				Engine::get_singleton()->set_time_scale(1.0);
+				next(4);
+				return;
+			}
+			case 4: { // a siege monster hits it
+				Defend &D = *defend_;
+				const DefendHelper &K = D.helpers[1];
+				if (K.spooks == 0 && T.phase_t < 30.0f) {
+					return;
+				}
+				check(K.spooks > 0, vformat("a siege monster went for the helper by its post and hit it (%.1f s)", T.phase_t));
+				check(K.carry == 5 && loose_->value_total() - T.loose_before == 5, vformat("it dropped half its candy (10 -> %d; %d on the ground)", K.carry, loose_->value_total() - T.loose_before));
+				check(K.mode == DefendHelper::SPOOKED && D.helpers.size() == 3, "spooked, never hurt, still hired");
+				if (T.mon) {
+					T.mon->vanish(); // (the run and the walk back, with nothing chasing)
+				}
+				next(5);
+				return;
+			}
+			case 5: { // runs off, comes back
+				Defend &D = *defend_;
+				const DefendHelper &K = D.helpers[1];
+				// The arms: the elbows' height over the feet while it runs off (thrown up) and once it is back.
+				const auto elbows = [&]() {
+					float y = 1e9f;
+					for (int j : { int(KidRig::J_FOREARM_L), int(KidRig::J_FOREARM_R) }) {
+						if (Node3D *n = K.node->rig().joint(j)) {
+							y = Math::min(y, n->get_global_position().y - K.node->get_global_position().y);
+						}
+					}
+					return y;
+				};
+				if (K.mode == DefendHelper::SPOOKED && K.t > 1.0f) {
+					T.dev_hi = Math::max(T.dev_hi, elbows());
+				}
+				const bool back = K.mode == DefendHelper::WORK && flat(K.node->get_global_position(), K.post) < 1.5f;
+				if (!back && T.phase_t < 30.0f) {
+					return;
+				}
+				check(K.spooked_far >= 8.0f, vformat("it ran off %.1f m from its post (at least 8)", K.spooked_far));
+				check(back && T.phase_t <= 20.0f, vformat("and was back at its post %.1f s after the hit (within 20)", T.phase_t));
+				const float standing = elbows();
+				check(T.dev_hi < 1e8f && T.dev_hi > standing + 0.15f, vformat("it ran with its arms up (elbows %.2f m over its feet; %.2f standing)", T.dev_hi, standing));
+				// A new hit while spooked starts the run again (by hand, on the Ghost).
+				DefendHelper &G = D.helpers[2];
+				defend_helper_hit(2, G.node->get_global_position() + Vector3(1, 0, 0));
+				G.spook_t = 3.0f; // (as if five seconds in)
+				defend_helper_hit(2, G.node->get_global_position() + Vector3(0, 0, 1));
+				check(G.mode == DefendHelper::SPOOKED && G.spook_t > 7.99f && G.spooks == 2, "a second hit while spooked restarts the 8 s");
+				next(6);
+				return;
+			}
+			case 6: { // the whistle
+				Defend &D = *defend_;
+				if (D.helpers[2].mode != DefendHelper::WORK && T.phase_t < 25.0f) {
+					return;
+				}
+				T.post = D.helpers[1].post;
+				press_key(KEY_V, true);
+				next(7, 0.1f);
+				return;
+			}
+			case 7: {
+				Defend &D = *defend_;
+				press_key(KEY_V, false);
+				bool all = D.whistled;
+				for (const DefendHelper &h : D.helpers) {
+					all = all && h.role == HELPER_FOLLOW;
+				}
+				check(all, "the whistle (V) calls every helper to Follow");
+				next(8, 2.0f);
+				return;
+			}
+			case 8:
+				press_key(KEY_V, true);
+				next(9, 0.1f);
+				return;
+			case 9: {
+				Defend &D = *defend_;
+				press_key(KEY_V, false);
+				check(!D.whistled && D.helpers[0].role == HELPER_COLLECT && D.helpers[1].role == HELPER_CREW && D.helpers[2].role == HELPER_CREW && flat(D.helpers[1].post, T.post) < 0.01f,
+						"pressing it again sends each back to the job it had (the crew post kept)");
+				// Interact: the Ghost on crew at a spot of its own, the kid right in front of it.
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const Vector3 at = open_near(D.layout.door_pos + D.fwd * 6.0f - right * 11.0f);
+				D.helpers[2].node->place(at, 0.0f);
+				D.set_role(2, HELPER_CREW);
+				T.spot = at;
+				const Vector3 kid = open_near(at + D.fwd * 1.4f);
+				const Vector3 look = at - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
+				camera_->snap();
+				next(10, 0.6f);
+				return;
+			}
+			case 10:
+				check(defend_->highlight == 2 && defend_->highlight_helper == 2, vformat("the helper in front of the kid is highlighted (%d, %d)", defend_->highlight, defend_->highlight_helper));
+				press_key(KEY_E, true);
+				T.frames_mark = T.frames;
+				next(11);
+				return;
+			case 11:
+				if (T.frames - T.frames_mark < 6) {
+					return;
+				}
+				press_key(KEY_E, false);
+				next(12, 0.3f);
+				return;
+			case 12: {
+				Defend &D = *defend_;
+				check(D.helpers[2].role == HELPER_COLLECT && !player_->is_spinning(), "a tap of X cycles its job (Crew to Collect), and the kid does not spin");
+				D.helpers[2].node->place(T.spot, 0.0f);
+				D.set_role(2, HELPER_CREW);
+				next(13, 0.4f);
+				return;
+			}
+			case 13:
+				check(defend_->highlight == 2 && defend_->highlight_helper == 2, "highlighted again");
+				press_key(KEY_E, true);
+				next(14);
+				return;
+			case 14: {
+				if (T.phase_t < 0.6f) {
+					return;
+				}
+				check(menu_open_ && defend_->radial_helper == 2, "holding X on a helper opens the role radial");
+				if (hud_ && hud_->has_method("_radial_select")) {
+					hud_->call("_radial_select", 0); // (pointing at Follow)
+				}
+				press_key(KEY_E, false);
+				next(15, 0.3f);
+				return;
+			}
+			case 15: {
+				Defend &D = *defend_;
+				check(!menu_open_ && D.helpers[2].role == HELPER_FOLLOW, "letting go of X picks the job pointed at (Follow)");
+				start_world(seed_); // a new night: the profile again
+				T.t = 0.0f;
+				T.frames = 0;
+				next(16);
+				return;
+			}
+			case 16: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded again");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				check(D.unlocked("kid_ghost") && D.waves_total == 5 && D.helpers.empty() && !D.unlocked("kid_pumpkin"),
+						"a new night: the Ghost's unlock and the wave total are still in the profile, no helpers hired yet");
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+	if (T.name == "shots") {
+		// The capture script (a windowed run through tools/godot_bg.ps1, --shots-dir=<dir>): helpers out of the door,
+		// a collector carrying candy, a spooked helper, the Helpers panel.
+		T.phase_t += dt;
+		const auto shoot = [&](const char *name) {
+			Ref<Image> img = get_viewport()->get_texture()->get_image();
+			const String path = T.shots_dir.path_join(name);
+			check(img.is_valid() && img->save_png(path) == OK, String("saved ") + path);
+		};
+		const auto pose = [&](const Vector3 &from, const Vector3 &at, float fov) {
+			camera_->set_cinematic(true);
+			camera_->set_cinematic_pose(Transform3D(Basis::looking_at((at - from).normalized(), Vector3(0, 1, 0)), from), fov);
+		};
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 40.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+				for (int64_t i = 0; i < args.size(); ++i) {
+					if (args[i].begins_with("--shots-dir=")) {
+						T.shots_dir = args[i].substr(12);
+					}
+				}
+				Defend &D = *defend_;
+				D.ignore_player = true;
+				D.hall_max = D.hall_hp = 1e6f;
+				wallet_ = 5000;
+				D.waves_total = 12;
+				D.bunk = 2;
+				D.unlock("kid_ghost");
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const Vector3 kid = open_near(D.layout.door_pos + D.fwd * 6.5f + right * 3.2f);
+				const Vector3 look = D.layout.door_pos - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
+				D.hire("dragon_kid");
+				T.phase = 1;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 1: {
+				Defend &D = *defend_;
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				pose(D.layout.door_pos + D.fwd * 9.5f - right * 2.6f + Vector3(0, 2.1f, 0), D.layout.door_pos + D.fwd * 2.0f + Vector3(0, 0.9f, 0), 50.0f);
+				if (T.phase_t > 0.45f && D.helpers.size() == 1) {
+					D.hire("kid_cat");
+				}
+				if (T.phase_t > 0.9f && D.helpers.size() == 2) {
+					D.hire("kid_ghost");
+				}
+				if (T.phase_t > 1.3f) {
+					shoot("helpers_door.png");
+					T.phase = 2;
+					T.phase_t = 0.0f;
+				}
+				return;
+			}
+			case 2: {
+				Defend &D = *defend_;
+				if (T.phase_t < 3.0f) {
+					return;
+				}
+				camera_->set_cinematic(false);
+				D.set_role(0, HELPER_COLLECT);
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				T.spot = open_near(D.layout.door_pos + D.fwd * 5.0f + right * 10.0f);
+				loose_->spill(T.spot, 60, false);
+				loose_->spill(T.spot + right * 3.0f, 40, false);
+				T.phase = 3;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 3: {
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				const Vector3 p = C.node->get_global_position();
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				pose(p + D.fwd * 3.6f + right * 1.2f + Vector3(0, 1.7f, 0), p + Vector3(0, 0.6f, 0), 45.0f);
+				if ((C.carry >= 14 && C.node->speed() > 3.0f) || T.phase_t > 25.0f) {
+					shoot("helpers_collector.png");
+					// The spook: the Cat on crew out on the lawn, a Gremlin beside it.
+					Vector3 post = open_near(D.layout.door_pos + D.fwd * 8.0f - right * 9.0f);
+					D.helpers[1].node->place(post, 0.0f);
+					D.set_role(1, HELPER_CREW);
+					T.post = post;
+					T.mon = spawn_monster(MonsterType::Gremlin, open_near(post - right * 3.0f));
+					T.phase = 4;
+					T.phase_t = 0.0f;
+				}
+				return;
+			}
+			case 4: {
+				Defend &D = *defend_;
+				const DefendHelper &K = D.helpers[1];
+				const Vector3 p = K.node->get_global_position();
+				pose(T.post + D.fwd * 7.0f + Vector3(0, 2.4f, 0), p + Vector3(0, 0.7f, 0), 50.0f);
+				if (K.mode == DefendHelper::SPOOKED && K.t > 0.9f) {
+					shoot("helpers_spook.png");
+					if (T.mon) {
+						T.mon->vanish();
+					}
+					camera_->set_cinematic(false);
+					D.waves_total = 12; // (Skeleton unlockable; Little Witch and Pumpkin still silhouettes)
+					defend_open_helpers("kid_witch");
+					T.phase = 5;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 30.0f) {
+					check(false, "the Cat got spooked for its shot");
+					T.phase = 5;
+					T.phase_t = 0.0f;
+				}
+				return;
+			}
+			case 5:
+				if (T.phase_t > 0.8f) {
+					shoot("helpers_panel.png");
+					finish();
+				}
+				return;
+		}
+		return;
+	}
+	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, map, helpers, shots)");
 	check(false, "a known test");
 	finish();
 }

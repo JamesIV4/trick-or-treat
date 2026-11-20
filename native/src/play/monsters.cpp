@@ -253,6 +253,12 @@ void Monster::land_hit(const Vector3 &from) {
 		}
 		return;
 	}
+	if (siege_ && foe_friend_ >= 0) {
+		if (siege_->hit_friend && !siege_->party) {
+			siege_->hit_friend(foe_friend_, from);
+		}
+		return;
+	}
 	world_->hurt_player(from);
 }
 
@@ -260,8 +266,25 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 	// (the choice holds through a wind-up and its attack: no swinging at the hall and hitting the kid)
 	if (state_ != State::Windup && state_ != State::Attack) {
 		const float dp = Vector2(player.x - pos.x, player.z - pos.z).length();
-		const bool near = !siege_->party && dp < siege_->engage + (foe_hall_ ? 0.0f : 2.0f) && std::abs(player.y - pos.y) < 3.0f;
-		foe_hall_ = !near;
+		const bool near = !siege_->party && dp < siege_->engage + (foe_hall_ || foe_friend_ >= 0 ? 0.0f : 2.0f) && std::abs(player.y - pos.y) < 3.0f;
+		// Not the kid: a friend close by (the one already picked keeps it 2 m further), else the hall.
+		const int was = foe_friend_;
+		foe_friend_ = -1;
+		int id = -1;
+		Vector3 at;
+		if (!near && !siege_->party && siege_->friend_near && siege_->friend_near(pos, siege_->friend_engage + 2.0f, id, at) && std::abs(at.y - pos.y) < 3.0f &&
+				(id == was || Vector2(at.x - pos.x, at.z - pos.z).length() < siege_->friend_engage)) {
+			foe_friend_ = id;
+		}
+		foe_hall_ = !near && foe_friend_ < 0;
+	}
+	if (foe_friend_ >= 0) {
+		Vector3 at;
+		if (siege_->friend_at && siege_->friend_at(foe_friend_, at)) {
+			return at;
+		}
+		foe_friend_ = -1; // (gone mid-swing: the hall again)
+		foe_hall_ = true;
 	}
 	if (!foe_hall_) {
 		return player;
@@ -323,6 +346,11 @@ void Monster::begin_attack() {
 			if (siege_ && foe_hall_) {
 				hall_hit_t_ = tt; // (thrown things only test the player: the hall takes the hit as it lands)
 				hit_landed_ = true;
+			} else if (siege_ && foe_friend_ >= 0) {
+				friend_hit_t_ = tt; // (the same for a friend: hit if it is still about where the throw lands)
+				friend_hit_id_ = foe_friend_;
+				friend_hit_at_ = player;
+				hit_landed_ = true;
 			}
 			break;
 		}
@@ -369,7 +397,7 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 			if (done) {
 				world_->combat->puff(pos + Vector3(0, 0.1f, 0), Color(0.8f, 0.82f, 0.95f), 10, 2.0f);
 				if (d < t.reach + 0.4f && !hit_landed_ && !(siege_ && foe_hall_)) {
-					world_->hurt_player(pos);
+					land_hit(pos); // (the player, or a friend)
 					hit_landed_ = true;
 				}
 			}
@@ -395,7 +423,7 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 	const bool at_hall = siege_ && foe_hall_;
 	if (!at_hall && close && !hit_landed_ && (t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::SWOOP ||
 										 t.attack == MonsterTuning::CHARGE || (airborne_attack_ && !is_on_floor()))) {
-		world_->hurt_player(pos);
+		land_hit(pos); // (the player, or a friend)
 		hit_landed_ = true;
 	}
 	set_velocity(v);
@@ -446,6 +474,14 @@ void Monster::physics_step(double delta) {
 			hall_hit_t_ -= dt;
 			if (hall_hit_t_ < 0.0f && !dead_ && siege_->hit_hall && !siege_->party) {
 				siege_->hit_hall(pos, siege_->hall_damage, type_); // the thrown bone or goo arrives
+			}
+		}
+		if (friend_hit_t_ >= 0.0f) {
+			friend_hit_t_ -= dt;
+			Vector3 at;
+			if (friend_hit_t_ < 0.0f && !dead_ && siege_->hit_friend && !siege_->party && siege_->friend_at && siege_->friend_at(friend_hit_id_, at) &&
+					Vector2(at.x - friend_hit_at_.x, at.z - friend_hit_at_.z).length() < 1.6f) {
+				siege_->hit_friend(friend_hit_id_, pos);
 			}
 		}
 	}

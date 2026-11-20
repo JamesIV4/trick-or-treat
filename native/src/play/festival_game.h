@@ -282,6 +282,21 @@ private:
 	godot::Node3D *defend_make_flag();
 	godot::Vector3 defend_spawn_point() const; // where the kid starts (the square, by the hall)
 	float defend_spawn_yaw() const;
+	// Helpers (phase 4, festival_defend_helpers.cpp): hiring through the hall door, the three roles, the spook,
+	// the whistle, the Helpers panel and the role radial (hud.gd), the roster.
+	void defend_helpers_begin(); // the monsters' friend hooks (MonsterSiege::friend_*)
+	void defend_helpers_step(float dt);
+	void defend_helper_think(int i, float dt);
+	void defend_helper_hit(int i, const godot::Vector3 &from);
+	int defend_interact_helpers(const godot::Vector3 &pp, int &helper); // 2: a helper is highlighted, 3: the hall door, 0: neither
+	void defend_highlight_helpers(int hl, int helper);
+	void defend_whistle();
+	void defend_open_helpers(const godot::String &focus = godot::String());
+	void defend_open_radial(int helper);
+	void defend_make_door();
+	void defend_roster(bool force);
+	void on_helper_pick(godot::String id); // hud.gd: a kid's button in the Helpers panel (hire or unlock)
+	void on_radial_pick(int index); // hud.gd: the role radial's choice (-1: none)
 	struct DefendTest;
 	DefendTest *defend_test_ = nullptr;
 	void defend_test_start(const godot::String &name);

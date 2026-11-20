@@ -10,6 +10,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/math.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include "gen/types.h"
@@ -137,6 +138,10 @@ int LooseCandy::collect(const Vector3 &player, float radius, float dt) {
 	int value = 0;
 	for (size_t i = 0; i < pieces_.size();) {
 		Piece &p = pieces_[i];
+		if (p.taken) {
+			++i; // (a helper's: on its way into their bucket)
+			continue;
+		}
 		const Vector3 to = player - p.pos;
 		const float dist = to.length();
 		if (!p.homing && p.life > 0.35f && Vector2(to.x, to.z).length() < radius + reach_extra_ && to.y > -1.2f && to.y < 1.6f) {
@@ -178,6 +183,63 @@ int LooseCandy::collect(const Vector3 &player, float radius, float dt) {
 	return value;
 }
 
+bool LooseCandy::nearest(const Vector3 &from, float radius, Vector3 &at, const std::function<bool(const Vector3 &)> &ok) const {
+	float best = radius;
+	bool found = false;
+	for (const Piece &p : pieces_) {
+		if (p.homing || p.taken || p.life < 0.35f) {
+			continue;
+		}
+		const float d = Vector2(p.pos.x - from.x, p.pos.z - from.z).length();
+		if (d < best && (!ok || ok(p.pos))) {
+			best = d;
+			at = p.pos;
+			found = true;
+		}
+	}
+	return found;
+}
+
+int LooseCandy::take_near(const Vector3 &at, float radius, int room, bool empty, const Vector3 &bucket) {
+	std::vector<std::pair<float, size_t>> near;
+	for (size_t i = 0; i < pieces_.size(); ++i) {
+		const Piece &p = pieces_[i];
+		const float d = Vector2(p.pos.x - at.x, p.pos.z - at.z).length();
+		if (!p.homing && !p.taken && p.life > 0.35f && d < radius && std::abs(p.pos.y - at.y) < 1.5f) {
+			near.push_back({ d, i });
+		}
+	}
+	std::sort(near.begin(), near.end());
+	int got = 0;
+	for (const auto &e : near) {
+		Piece &p = pieces_[e.second];
+		if (got + p.value > room && !(empty && got == 0)) {
+			continue;
+		}
+		got += p.value;
+		p.taken = true;
+		p.to = bucket;
+		p.home_t = 0.0f;
+		p.node->set_visible(true);
+		if (Vfx *vfx = Vfx::get()) {
+			p.trail = vfx->trail_begin(tint(p.kind));
+			vfx->candy_sparkles(p.pos, tint(p.kind), 4, 1.5f, 0.5f, 0.6f);
+		}
+		if (got >= room) {
+			break;
+		}
+	}
+	return got;
+}
+
+int LooseCandy::value_total() const {
+	int v = 0;
+	for (const Piece &p : pieces_) {
+		v += p.taken ? 0 : p.value;
+	}
+	return v;
+}
+
 void LooseCandy::_process(double delta) {
 	const float dt = float(delta);
 	// Fountains: a piece every few hundredths of a second, shot high with a little spread, so they
@@ -206,6 +268,30 @@ void LooseCandy::_process(double delta) {
 	for (size_t i = 0; i < pieces_.size();) {
 		Piece &p = pieces_[i];
 		p.life += dt;
+		if (p.taken) {
+			// Into a helper's bucket: a quick hop there along its trail (already counted), then gone.
+			p.home_t += dt;
+			const Vector3 to = p.to - p.pos;
+			const float d = to.length();
+			p.pos += to / Math::max(d, 1e-4f) * Math::min(d, (7.0f + p.home_t * 30.0f) * dt);
+			p.node->set_global_position(p.pos);
+			if (p.glow) {
+				p.glow->set_global_position(p.pos - Vector3(0, BEAM_DROP, 0));
+				p.glow->set_visible(p.home_t < 0.15f);
+			}
+			if (Vfx *vfx = Vfx::get()) {
+				vfx->trail_move(p.trail, p.pos);
+			}
+			if (d < 0.15f || p.home_t > 0.6f) {
+				if (Vfx *vfx = Vfx::get()) {
+					vfx->trail_end(p.trail);
+				}
+				remove(i);
+				continue;
+			}
+			++i;
+			continue;
+		}
 		if (p.life > p.ttl && !p.homing) {
 			remove(i);
 			continue;

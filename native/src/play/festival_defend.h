@@ -13,12 +13,63 @@
 #include "gen/defend_map.h"
 #include "play/defend_waves.h"
 #include "play/festival_game.h"
+#include "play/helper.h"
 #include "play/monsters.h"
 #include "play/nav_grid.h"
 
 namespace tot {
 
+// Crew work for helpers (section 7): what the defenses need doing. Filled in by the build loop's defenses at the
+// merge; until then the list is always empty and a crew helper waits at its post.
+struct CrewJob {
+	int id = 0;
+	int kind = 0; // 0 unjam a turret, 1 reset a sprung trap, 2 man a turret
+	godot::Vector3 pos; // where the helper stands to do it
+	int priority = 0; // within a kind, higher first (man: the monsters in the turret's range)
+};
+
+// The six costume kids (section 7), in the Helpers tab's order: costume id, name, total waves cleared across
+// every night before it can be unlocked (0: open from the start), the one-time unlock price.
+struct HelperCostume {
+	const char *id, *name;
+	int waves, unlock;
+};
+constexpr int HELPER_COSTUMES = 6;
+extern const HelperCostume HELPER_COSTUME[HELPER_COSTUMES];
+const HelperCostume *helper_costume(const godot::String &id);
+// Section 7's hire prices (the nth hire of the night), the room (2, then 4 and 6 with Bunk Beds), the carry cap
+// (20, then 35 / 50 / 80 with the Hall upgrade).
+int helper_hire_price(int nth);
+int helper_room(int bunk_level);
+int helper_carry_cap(int level);
+
+// One hired helper: its body (play/helper.h) and what it is doing.
+struct DefendHelper {
+	Helper *node = nullptr;
+	godot::String costume, name;
+	int role = HELPER_FOLLOW;
+	int whistle_role = -1; // the role it had before the whistle called it (-1: not whistled)
+	godot::Vector3 post; // where its role was set (a crew helper stays within 25 m of it)
+	int carry = 0; // collector: candy in its bucket, not yet banked
+	int banked = 0; // all it has banked tonight
+	int job = -1; // the crew job it holds (crew_claim)
+	int job_kind = 0, job_priority = 0;
+	godot::Vector3 job_pos;
+	int shown_carry = -1, shown_cap = -1, shown_role = -1; // what its bucket and count last showed
+	enum Mode { OUT, WORK, SPOOKED, LOOKING, RETURNING } mode = OUT;
+	float t = 0.0f; // seconds in the mode
+	float spook_t = 0.0f; // the spook's run left (8 s, restarted by a new hit)
+	godot::Vector3 spook_from, anchor; // the monster that hit it; where it was hit (the run stays within reach of it)
+	godot::Vector3 flee_to;
+	float flee_pick = 0.0f, think = 0.0f;
+	bool banking = false;
+	int slot = 0; // its place round the kid when following
+	float spooked_far = 0.0f; // tests: the furthest from `post` while spooked
+	int spooks = 0;
+};
+
 struct FestivalGame::Defend {
+	FestivalGame *game = nullptr;
 	uint64_t seed = 0;
 	// The arena (the home area): the fixed crescent map (gen/defend_map.h), its Town Hall at the centre.
 	bool arena = false, loaded = false, map = false; // map: the area is the crescent map (ctx.defend)
@@ -65,6 +116,43 @@ struct FestivalGame::Defend {
 	int waves_total = 0, best_wave = 0, stars = 0;
 	godot::PackedStringArray costumes;
 	bool profile_ok = false;
+
+	// ---- helpers (phase 4; festival_defend_helpers.cpp)
+	std::vector<DefendHelper> helpers; // (never shrinks in a night: the index is the monsters' friend id)
+	int bunk = 0; // the Bunk Beds hall upgrade (0..2): room for 2, 4, 6
+	int carry_level = 0; // the carry cap hall upgrade (0..3): 20, 35, 50, 80
+	bool whistled = false; // the whistle called everyone to Follow; the next press sends them back
+	// The hall door's two leaves (they swing out as a hired kid comes through).
+	godot::Node3D *door_leaf[2] = {};
+	godot::MeshInstance3D *door_mesh[2] = {};
+	godot::Label3D *door_prompt = nullptr;
+	godot::OmniLight3D *door_glow = nullptr;
+	float door_open = 0.0f, door_hold = 0.0f;
+	int highlight_helper = -1; // the helper highlighted (highlight 2)
+	float press_t = 0.0f; // interact held this long on a helper (the radial opens at 0.35 s)
+	int radial_helper = -1; // the helper the radial menu is for
+	bool helpers_panel = false; // the Helpers panel is open
+	godot::String roster_sent; // the HUD roster as last sent
+	// Hiring (section 7). why: the reason it was refused (for the HUD and the tests).
+	bool hire(const godot::String &costume, godot::String *why = nullptr);
+	bool unlock(const godot::String &costume, godot::String *why = nullptr);
+	bool unlocked(const godot::String &costume) const { return costumes.has(costume); }
+	bool hired(const godot::String &costume) const;
+	int room() const { return helper_room(bunk); }
+	int hire_price() const { return helper_hire_price(int(helpers.size())); }
+	int carry_cap() const { return helper_carry_cap(carry_level); }
+	void set_role(int i, int role, bool by_whistle = false);
+	// The wallet: every helper price and every banked candy goes through these two (the merge routes them to the
+	// mode's own wallet).
+	int wallet() const;
+	bool pay(int amount);
+	void earn(int amount, const godot::Vector3 &at, bool popup);
+	// Crew work (section 7). Stubs until the build loop's defenses are merged: no jobs, nothing to claim.
+	std::vector<CrewJob> crew_jobs(godot::Vector3 near, float radius);
+	bool crew_claim(int id, Helper *h);
+	void crew_release(int id);
+	void crew_work(int id, float dt);
+
 	int live() const {
 		int n = 0;
 		for (const Monster *m : alive) {

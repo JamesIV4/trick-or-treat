@@ -35,6 +35,15 @@ public:
 	void set_reach(float extra) { reach_extra_ = extra; }
 	// How long dropped loot lies before it blinks away (14 s; Defend Town Hall: 40 s). Spills keep 8 s.
 	void set_drop_ttl(float s) { drop_ttl_ = s; }
+	// Defend Town Hall's helpers (collectors and followers). nearest: the closest piece lying loose within `radius`
+	// of `from` (flat), not flying to anyone, that `ok` accepts (null: any); false when there is none.
+	bool nearest(const godot::Vector3 &from, float radius, godot::Vector3 &at, const std::function<bool(const godot::Vector3 &)> &ok = nullptr) const;
+	// Takes the loose pieces within `radius` of `at` (flat, 1.5 m up or down) at once, nearest first, up to `room`
+	// worth; a piece worth more than the room left is skipped unless nothing has been taken yet and `empty` (an
+	// empty bucket takes one big piece whole: pieces never split). Each flies into `bucket` and is gone. Returns
+	// the value taken. The kid's collect() never sees a taken piece.
+	int take_near(const godot::Vector3 &at, float radius, int room, bool empty, const godot::Vector3 &bucket);
+	int value_total() const; // what every loose piece is worth together (tests)
 	void clear();
 	int count() const { return int(pieces_.size()); }
 	std::function<void(int kind, const godot::Vector3 &pos)> on_pickup;
@@ -52,6 +61,8 @@ private:
 		float life = 0.0f, ttl = 8.0f, home_t = 0.0f, blink = 0.0f; // blink: phase in cycles, advanced by dt
 		int kind = 0, value = 1, trail = -1;
 		bool resting = false, homing = false;
+		bool taken = false; // a helper took it: it flies into their bucket at `to` (already counted) and goes
+		godot::Vector3 to;
 	};
 	std::vector<godot::Ref<godot::Mesh>> meshes_;
 	godot::Ref<godot::Material> mat_;

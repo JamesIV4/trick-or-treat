@@ -135,6 +135,7 @@ void FestivalGame::defend_begin(int64_t seed) {
 	D.siege.hall_damage = DEFEND_NORMAL_HALL_DAMAGE;
 	D.siege.flow = [this](const Vector3 &pos, const Vector3 &fallback) { return defend_ ? defend_->flow.next(pos, fallback) : fallback; };
 	D.siege.hit_hall = [this](const Vector3 &from, float damage, MonsterType type) { defend_hall_hit(from, damage, type); };
+	defend_helpers_begin(); // (the helpers: monsters swing at them too)
 }
 
 // Monsters, flag and director go (start_world, _exit_tree). The monsters stop at once: nothing of theirs may
@@ -148,6 +149,10 @@ void FestivalGame::defend_stop() {
 		m->set_siege(nullptr);
 		m->set_physics_process(false);
 		m->set_process(false);
+	}
+	for (DefendHelper &h : defend_->helpers) {
+		h.node->set_physics_process(false); // (its routes read the freed Defend's walk grid)
+		h.node->set_process(false);
 	}
 	if (defend_->root) {
 		defend_->root->queue_free();
@@ -302,7 +307,7 @@ void FestivalGame::defend_load_profile() {
 	Ref<ConfigFile> cfg;
 	cfg.instantiate();
 	D.costumes = PackedStringArray();
-	D.costumes.push_back("kid_pumpkin"); // open from the start (section 7)
+	D.costumes.push_back("dragon_kid"); // open from the start (section 7: Dragon and Black Cat)
 	D.costumes.push_back("kid_cat");
 	if (cfg->load(D.profile_path) == OK) {
 		D.waves_total = int(cfg->get_value("profile", "waves_cleared_total", 0));
@@ -514,6 +519,14 @@ void FestivalGame::defend_interact() {
 			hl = 1;
 		}
 	}
+	int helper = -1;
+	if (can && hl == 0) {
+		hl = defend_interact_helpers(pp, helper); // a helper (2), the hall door (3): after the flag in the tie-break
+	}
+	if (hl != D.highlight || helper != D.highlight_helper) {
+		D.highlight_helper = helper;
+		defend_highlight_helpers(hl, helper);
+	}
 	if (hl != D.highlight) {
 		D.highlight = hl;
 		if (D.flag_prompt) {
@@ -537,15 +550,33 @@ void FestivalGame::defend_interact() {
 	player_->set_spin_hold(wins);
 	if (wins && in->is_action_just_pressed("interact")) {
 		D.press_armed = true;
+		D.press_t = 0.0f;
 	}
 	if (D.press_armed && !wins) {
 		D.press_armed = false; // walked away or a monster came close: nothing happens on release
 	}
+	if (D.press_armed && in->is_action_pressed("interact")) {
+		D.press_t += float(get_process_delta_time());
+		if (hl == 2 && D.press_t >= 0.35f) {
+			D.press_armed = false; // held on a helper: the role radial
+			defend_open_radial(D.highlight_helper);
+		}
+	}
 	if (D.press_armed && !in->is_action_pressed("interact")) {
-		D.press_armed = false; // a tap acts on release (a hold will open the radial menu in phase 3)
+		D.press_armed = false; // a tap acts on release (a hold opens the radial)
 		if (hl == 1) {
 			call_audio("play_purchase");
 			defend_start_wave(true);
+		} else if (hl == 2 && D.highlight_helper >= 0) {
+			const int i = D.highlight_helper;
+			D.set_role(i, (D.helpers[size_t(i)].role + 1) % HELPER_ROLE_COUNT); // Follow, Crew, Collect, Follow
+			call_audio("play_purchase");
+			popup(D.helpers[size_t(i)].node->get_global_position() + Vector3(0, 2.4f, 0), D.helpers[size_t(i)].role == HELPER_FOLLOW ? "Follow" : D.helpers[size_t(i)].role == HELPER_CREW ? "Crew" : "Collect",
+					Color(0.75f, 1.0f, 0.9f), 1.1f, 1.1f);
+			D.highlight = -1; // (the prompt names the next role: refresh it)
+			defend_roster(true);
+		} else if (hl == 3) {
+			defend_open_helpers(); // the hall door: the Helpers panel (the hall menu's Helpers tab at the merge)
 		}
 	}
 }
@@ -630,6 +661,7 @@ void FestivalGame::defend_step(float dt) {
 			break;
 	}
 	if (defend_) {
+		defend_helpers_step(dt);
 		defend_interact();
 		// The flag: the pennant sways, it glows while it can be pressed.
 		D.flag_t += dt;

@@ -1,0 +1,971 @@
+// Defend Town Hall phase 4: the NPC helpers (docs/design/defend-town-hall.md, section 7). Another translation unit
+// of FestivalGame (the split-file pattern), next to festival_defend.cpp.
+//
+//   Hiring     Defend::hire(costume): pay the nth hire's price (80 .. 600), within the room (2, then 4 and 6 with
+//              Bunk Beds), once per costume. The hall door swings open and the kid runs out across the porch, down
+//              the steps, and follows. Costumes past Dragon and Black Cat are gated by the Defend profile's total
+//              waves cleared across every night (Bedsheet Ghost 5, Skeleton 12, Little Witch 22, Pumpkin 35), then
+//              unlocked for good with a one-time price (Defend::unlock; kept in the profile).
+//   Roles      Follow: within 3 m of the kid, taking loose candy near them into the wallet. Crew: unjam, reset, man
+//              (the crew_* interface below, stubbed until the defenses land), within 25 m of its post. Collect: loose
+//              candy into its bucket up to the carry cap, banked at the hall door; home early when a monster comes
+//              close.
+//   The spook  A monster's hit (MonsterSiege::hit_friend): half the bucket spills, a yelp, and it runs away from
+//              the monster with its arms up for 8 s, steering away from every other monster too (staying within
+//              about 15 m of where it was hit); then it stops, looks round, and walks back to its job. A new hit
+//              restarts the run. It is never hurt and never leaves.
+//   Interact   X by a helper cycles its role (tap) or opens the role radial (hold 0.35 s); X at the hall door opens
+//              the Helpers panel. The whistle (LB / V) calls everyone to Follow; again sends each back.
+
+#include "play/festival_defend.h"
+
+#include <godot_cpp/classes/input.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/omni_light3d.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/core/math.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/fonts.h"
+#include "gen/neighborhood_generator.h"
+#include "mesh/mesh_builder.h"
+#include "play/dragon_controller.h"
+#include "play/festival_camera.h"
+#include "play/loose_candy.h"
+#include "play/vfx.h"
+
+using namespace godot;
+
+namespace tot {
+
+const HelperCostume HELPER_COSTUME[HELPER_COSTUMES] = {
+	{ "dragon_kid", "Dragon", 0, 0 },
+	{ "kid_ghost", "Bedsheet Ghost", 5, 150 },
+	{ "kid_cat", "Black Cat", 0, 0 },
+	{ "kid_witch", "Little Witch", 22, 400 },
+	{ "kid_skeleton", "Skeleton", 12, 250 },
+	{ "kid_pumpkin", "Pumpkin", 35, 600 },
+};
+
+const HelperCostume *helper_costume(const String &id) {
+	for (const HelperCostume &c : HELPER_COSTUME) {
+		if (id == c.id) {
+			return &c;
+		}
+	}
+	return nullptr;
+}
+
+int helper_hire_price(int nth) {
+	static const int PRICE[6] = { 80, 140, 220, 320, 450, 600 };
+	return PRICE[Math::clamp(nth, 0, 5)];
+}
+
+int helper_room(int bunk_level) {
+	return 2 + 2 * Math::clamp(bunk_level, 0, 2);
+}
+
+int helper_carry_cap(int level) {
+	static const int CAP[4] = { 20, 35, 50, 80 };
+	return CAP[Math::clamp(level, 0, 3)];
+}
+
+namespace {
+constexpr float REACH = 2.2f; // section 10: highlighted = within 2.2 m, roughly in front
+constexpr float FOLLOW_NEAR = 2.6f; // a follower closes in past this (section 7: within 3 m)
+constexpr float CREW_RANGE = 25.0f;
+constexpr float SPOOK_TIME = 8.0f, SPOOK_REACH = 15.0f, LOOK_TIME = 1.6f, WALK_BACK = 4.6f;
+constexpr float HOME_EARLY = 6.0f; // a collector with candy heads for the door when a monster comes this close
+constexpr float HOLD_RADIAL = 0.35f;
+constexpr float DOOR_OUT = 4.2f; // the forecourt spot on the door's axis, this far out from door_pos (past the steps)
+const char *ROLE_NAME[HELPER_ROLE_COUNT] = { "Follow", "Crew", "Collect" };
+const char *YELPS[] = { "Eek!", "Yikes!", "Aaah!", "Eep!" };
+
+float flat_distance(const Vector3 &a, const Vector3 &b) {
+	return Vector2(a.x - b.x, a.z - b.z).length();
+}
+
+// The nearest live wave monster within r of p (flat); null when none.
+const Monster *monster_near(const std::vector<Monster *> &alive, const Vector3 &p, float r) {
+	const Monster *best = nullptr;
+	float bd = r;
+	for (const Monster *m : alive) {
+		if (!m->target_alive()) {
+			continue;
+		}
+		const float d = flat_distance(m->get_global_position(), p);
+		if (d < bd) {
+			bd = d;
+			best = m;
+		}
+	}
+	return best;
+}
+
+String prompt_text(Node *from, const String &text) {
+	Node *s = from->get_node_or_null(NodePath("/root/Settings"));
+	return s && s->has_method("prompts") ? String(s->call("prompts", text)) : text;
+}
+
+// A dark, flat stand-in material: a locked costume shows as a silhouette in the Helpers panel.
+void silhouette(Node *n, const Ref<Material> &m) {
+	if (GeometryInstance3D *g = Object::cast_to<GeometryInstance3D>(n)) {
+		g->set_material_override(m);
+	}
+	for (int i = 0; i < n->get_child_count(); ++i) {
+		silhouette(n->get_child(i), m);
+	}
+}
+} // namespace
+
+// ---------------------------------------------------------------- the wallet
+int FestivalGame::Defend::wallet() const {
+	return game->wallet_;
+}
+
+bool FestivalGame::Defend::pay(int amount) {
+	if (amount < 0 || game->wallet_ < amount) {
+		return false;
+	}
+	game->wallet_ -= amount;
+	Array w;
+	w.push_back(game->wallet_);
+	game->call_ui("set_candy", w);
+	return true;
+}
+
+void FestivalGame::Defend::earn(int amount, const Vector3 &at, bool popup) {
+	if (amount <= 0) {
+		return;
+	}
+	game->wallet_ += amount;
+	if (popup) {
+		game->popup(at + Vector3(0, 2.2f, 0), vformat("+%d", amount), Color(1.0f, 0.85f, 0.35f), 1.2f, 1.4f);
+	}
+	Array w;
+	w.push_back(game->wallet_);
+	game->call_ui("set_candy", w);
+}
+
+// ---------------------------------------------------------------- crew work (stubs until the defenses merge)
+std::vector<CrewJob> FestivalGame::Defend::crew_jobs(Vector3 near, float radius) {
+	(void)near;
+	(void)radius;
+	return {};
+}
+
+bool FestivalGame::Defend::crew_claim(int id, Helper *h) {
+	(void)id;
+	(void)h;
+	return false;
+}
+
+void FestivalGame::Defend::crew_release(int id) {
+	(void)id;
+}
+
+void FestivalGame::Defend::crew_work(int id, float dt) {
+	(void)id;
+	(void)dt;
+}
+
+// ---------------------------------------------------------------- hiring and unlocking
+bool FestivalGame::Defend::hired(const String &costume) const {
+	for (const DefendHelper &h : helpers) {
+		if (h.costume == costume) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FestivalGame::Defend::unlock(const String &costume, String *why) {
+	const auto no = [&](const String &w) {
+		if (why) {
+			*why = w;
+		}
+		return false;
+	};
+	const HelperCostume *c = helper_costume(costume);
+	if (!c) {
+		return no("There is no such costume.");
+	}
+	if (unlocked(costume)) {
+		return no(vformat("The %s is already unlocked.", c->name));
+	}
+	if (waves_total < c->waves) {
+		return no(vformat("Clear %d more waves to unlock the %s.", c->waves - waves_total, c->name));
+	}
+	if (!pay(c->unlock)) {
+		return no(vformat("Unlocking the %s takes %d candy.", c->name, c->unlock));
+	}
+	costumes.push_back(costume);
+	game->defend_save_profile(); // (kept for good: the profile outlives the night)
+	Array t;
+	t.push_back(vformat("The %s costume is unlocked for good! Hire them at the hall.", c->name));
+	game->call_ui("toast", t);
+	UtilityFunctions::print(vformat("DEFEND helper costume %s unlocked (%d candy; profile waves %d)", costume, c->unlock, waves_total));
+	return true;
+}
+
+bool FestivalGame::Defend::hire(const String &costume, String *why) {
+	const auto no = [&](const String &w) {
+		if (why) {
+			*why = w;
+		}
+		return false;
+	};
+	const HelperCostume *c = helper_costume(costume);
+	if (!c) {
+		return no("There is no such costume.");
+	}
+	if (!arena) {
+		return no("The Town Hall isn't ready yet.");
+	}
+	if (!unlocked(costume)) {
+		return no(waves_total < c->waves ? vformat("Clear %d more waves to unlock the %s.", c->waves - waves_total, c->name) : vformat("Unlock the %s first.", c->name));
+	}
+	if (hired(costume)) {
+		return no(vformat("The %s is already helping tonight.", c->name));
+	}
+	if (int(helpers.size()) >= room()) {
+		return no(vformat("The hall only sleeps %d helpers. Bunk Beds make room for more.", room()));
+	}
+	if (!game->gen_->asset_published(costume)) {
+		return no(vformat("The %s costume isn't available.", c->name));
+	}
+	const int price = hire_price();
+	if (!pay(price)) {
+		return no(vformat("Hiring the %s takes %d candy.", c->name, price));
+	}
+	Helper *h = memnew(Helper);
+	h->set_name(vformat("Helper_%s", costume));
+	root->add_child(h);
+	h->setup(game->gen_->instantiate_asset(costume), [this](const Vector3 &from, const Vector3 &to, std::vector<Vector3> &path) { return nav.route(from, to, path); },
+			game->player_);
+	DefendHelper d;
+	d.node = h;
+	d.costume = costume;
+	d.name = c->name;
+	d.role = HELPER_FOLLOW;
+	d.mode = DefendHelper::OUT;
+	d.slot = int(helpers.size());
+	// Out through the door: from just inside the doorway, across the porch and down the steps.
+	int coming = 0;
+	for (const DefendHelper &o : helpers) {
+		coming += o.mode == DefendHelper::OUT ? 1 : 0;
+	}
+	const Vector3 right(fwd.z, 0.0f, -fwd.x);
+	const Vector3 doorway = layout.door_pos - fwd * 1.0f + right * (float(coming % 3) - 1.0f) * 0.55f * (coming > 0 ? 1.0f : 0.0f);
+	h->place(doorway, layout.hall_yaw);
+	h->set_role(HELPER_FOLLOW);
+	h->set_carry(0, carry_cap(), false);
+	d.post = layout.door_pos + fwd * DOOR_OUT;
+	helpers.push_back(d);
+	door_hold = 2.4f;
+	game->call_audio("play_purchase");
+	game->popup(layout.door_pos + Vector3(0, 3.2f, 0), vformat("%s joins you!", c->name), Color(1.0f, 0.9f, 0.6f), 1.3f, 1.8f);
+	Array t;
+	t.push_back(vformat("The %s joins you! Press {interact} by a helper to give them a job, {whistle} calls everyone.", c->name));
+	game->call_ui("toast", t);
+	UtilityFunctions::print(vformat("DEFEND helper %s hired (%d candy, %d of %d room)", costume, price, int(helpers.size()), room()));
+	game->defend_roster(true);
+	return true;
+}
+
+void FestivalGame::Defend::set_role(int i, int role, bool by_whistle) {
+	if (i < 0 || i >= int(helpers.size())) {
+		return;
+	}
+	DefendHelper &H = helpers[size_t(i)];
+	role = Math::clamp(role, 0, int(HELPER_ROLE_COUNT) - 1);
+	if (H.job >= 0) {
+		crew_release(H.job);
+		H.job = -1;
+	}
+	if (!by_whistle) {
+		H.whistle_role = -1;
+		H.post = H.node->get_global_position(); // (a crew helper stays within 25 m of where this happened)
+	}
+	H.role = role;
+	H.banking = false;
+	H.think = 0.0f;
+	if (H.mode == DefendHelper::LOOKING || H.mode == DefendHelper::RETURNING) {
+		H.mode = DefendHelper::WORK;
+	}
+	H.node->set_role(role);
+	H.node->halt();
+}
+
+// ---------------------------------------------------------------- the frame
+void FestivalGame::defend_helpers_begin() {
+	Defend &D = *defend_;
+	D.game = this;
+	// The monsters' friend targets (the siege brain's "swing at a nearby player" path, generalised): any helper not
+	// still coming out through the door.
+	D.siege.friend_engage = 5.0f;
+	D.siege.friend_near = [this](const Vector3 &pos, float radius, int &id, Vector3 &at) {
+		if (!defend_) {
+			return false;
+		}
+		float best = radius;
+		id = -1;
+		for (size_t i = 0; i < defend_->helpers.size(); ++i) {
+			const DefendHelper &H = defend_->helpers[i];
+			if (H.mode == DefendHelper::OUT || !H.node) {
+				continue;
+			}
+			const Vector3 p = H.node->get_global_position();
+			const float d = flat_distance(p, pos);
+			if (d < best) {
+				best = d;
+				id = int(i);
+				at = p;
+			}
+		}
+		return id >= 0;
+	};
+	D.siege.friend_at = [this](int id, Vector3 &at) {
+		if (!defend_ || id < 0 || id >= int(defend_->helpers.size()) || !defend_->helpers[size_t(id)].node || defend_->helpers[size_t(id)].mode == DefendHelper::OUT) {
+			return false;
+		}
+		at = defend_->helpers[size_t(id)].node->get_global_position();
+		return true;
+	};
+	D.siege.hit_friend = [this](int id, const Vector3 &from) {
+		if (defend_) {
+			defend_helper_hit(id, from);
+		}
+	};
+}
+
+void FestivalGame::defend_helpers_step(float dt) {
+	Defend &D = *defend_;
+	if (!D.arena) {
+		return;
+	}
+	if (!D.door_leaf[0]) {
+		defend_make_door();
+	}
+	if (!menu_open_) {
+		D.helpers_panel = false;
+		D.radial_helper = -1;
+	}
+	// The whistle (LB / V; the car's button, free in this mode).
+	Input *in = Input::get_singleton();
+	if (!menu_open_ && !in_menu_ && teleport_t_ < 0.0f && player_->get_input_enabled() && in->is_action_just_pressed("whistle")) {
+		defend_whistle();
+	}
+	bool coming_out = false;
+	for (size_t i = 0; i < D.helpers.size(); ++i) {
+		if (defend_) {
+			defend_helper_think(int(i), dt);
+			coming_out = coming_out || D.helpers[i].mode == DefendHelper::OUT;
+		}
+	}
+	// The door: swung out while a kid comes through, then shut again.
+	if (coming_out) {
+		D.door_hold = Math::max(D.door_hold, 0.6f);
+	}
+	D.door_hold -= dt;
+	const float want = D.door_hold > 0.0f ? 1.0f : 0.0f;
+	D.door_open = Math::move_toward(D.door_open, want, dt * (want > D.door_open ? 3.2f : 1.4f));
+	const float s = D.door_open * D.door_open * (3.0f - 2.0f * D.door_open);
+	for (int k = 0; k < 2; ++k) {
+		if (D.door_leaf[k]) {
+			const float sx = k == 0 ? -1.0f : 1.0f;
+			Transform3D xf = D.door_leaf[k]->get_transform();
+			xf.basis = Basis(Vector3(0, 1, 0), D.layout.hall_yaw + sx * 1.55f * s);
+			D.door_leaf[k]->set_transform(xf);
+		}
+	}
+	defend_roster(false);
+}
+
+void FestivalGame::defend_helper_think(int i, float dt) {
+	Defend &D = *defend_;
+	DefendHelper &H = D.helpers[size_t(i)];
+	Helper *h = H.node;
+	if (!h) {
+		return;
+	}
+	const Vector3 pos = h->get_global_position();
+	const Vector3 pp = player_->get_global_position();
+	const Vector3 forecourt = D.layout.door_pos + D.fwd * DOOR_OUT;
+	const int cap = D.carry_cap();
+	H.t += dt;
+	switch (H.mode) {
+		case DefendHelper::OUT:
+			// Through the doorway, across the porch and down the steps to the forecourt, then to work.
+			h->go(forecourt + Vector3(float(H.slot % 3 - 1) * 0.9f, 0, 0), Helper::RUN, true);
+			if (h->flat_distance_to(forecourt) < 1.4f || H.t > 4.0f) {
+				H.mode = DefendHelper::WORK;
+				H.t = 0.0f;
+				H.post = h->get_global_position();
+			}
+			break;
+		case DefendHelper::SPOOKED: {
+			H.spook_t -= dt;
+			H.spooked_far = Math::max(H.spooked_far, flat_distance(pos, H.post));
+			h->set_arms_up(H.t > 0.22f);
+			if (H.t < 0.3f) {
+				h->halt(); // (the flinch)
+				break;
+			}
+			H.flee_pick -= dt;
+			if (H.flee_pick <= 0.0f || h->flat_distance_to(H.flee_to) < 1.0f || h->stuck()) {
+				H.flee_pick = 0.45f;
+				// Away from the monster that hit it, and from every other one near; drawn back in when it has run
+				// far from where it was hit (so the walk back to work stays short).
+				Vector3 away = pos - H.spook_from;
+				away.y = 0.0f;
+				away = away.length() > 0.05f ? away.normalized() : -h->get_global_transform().basis.get_column(2);
+				for (const Monster *m : D.alive) {
+					if (!m->target_alive()) {
+						continue;
+					}
+					Vector3 d = pos - m->get_global_position();
+					d.y = 0.0f;
+					const float l = d.length();
+					if (l < 10.0f && l > 0.01f) {
+						away += d / l * (4.0f / Math::max(l, 1.0f));
+					}
+				}
+				const float out = flat_distance(pos, H.anchor);
+				if (out > SPOOK_REACH * 0.6f) {
+					Vector3 back = H.anchor - pos;
+					back.y = 0.0f;
+					away += back.normalized() * (2.5f * (out - SPOOK_REACH * 0.6f) / (SPOOK_REACH * 0.4f));
+				}
+				away.y = 0.0f;
+				const Vector3 dir = away.length() > 0.01f ? away.normalized() : Vector3(0, 0, 1);
+				Vector3 to = pos + dir * 2.0f;
+				for (float a : { 0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 1.6f, -1.6f, 2.3f, -2.3f, 3.0f }) {
+					const Vector3 cand = pos + dir.rotated(Vector3(0, 1, 0), a) * 5.0f;
+					int cx, cz;
+					if (D.nav.cell_of(cand, cx, cz) && !D.nav.blocked(cx, cz) && D.nav.line(pos, cand)) {
+						to = cand;
+						break;
+					}
+				}
+				H.flee_to = to;
+			}
+			h->go(H.flee_to, Helper::RUN, true);
+			if (H.spook_t <= 0.0f) {
+				H.mode = DefendHelper::LOOKING;
+				H.t = 0.0f;
+				h->halt();
+				h->set_arms_up(false);
+			}
+			break;
+		}
+		case DefendHelper::LOOKING: {
+			// Stops, and looks round: the head sweeps one way and the other (the rig's look-at).
+			h->halt();
+			const float yaw = h->facing() + std::sin(H.t * 3.4f) * 1.1f;
+			h->look(pos + Vector3(std::sin(yaw) * 3.0f, 0.9f, std::cos(yaw) * 3.0f), 1.0f);
+			if (H.t > LOOK_TIME) {
+				h->look(Vector3(), 0.0f);
+				H.mode = DefendHelper::RETURNING;
+				H.t = 0.0f;
+			}
+			break;
+		}
+		case DefendHelper::RETURNING: {
+			// Walks back to its job: the crew post, the kid, or the hall door.
+			const Vector3 to = H.role == HELPER_CREW ? H.post : H.role == HELPER_FOLLOW ? pp : forecourt;
+			const float near = H.role == HELPER_FOLLOW ? FOLLOW_NEAR : 1.0f;
+			h->go(to, WALK_BACK);
+			if (h->flat_distance_to(to) < near || H.t > 25.0f) {
+				H.mode = DefendHelper::WORK;
+				H.t = 0.0f;
+			}
+			break;
+		}
+		case DefendHelper::WORK:
+			switch (H.role) {
+				case HELPER_FOLLOW: {
+					// Loose candy near the kid goes into the kid's wallet.
+					Vector3 at;
+					if (loose_->nearest(pp, 3.5f, at, [&](const Vector3 &c) { return flat_distance(c, pos) < 5.5f; })) {
+						if (flat_distance(pos, at) < 1.0f) {
+							const int got = loose_->take_near(pos, 1.3f, 100000, true, pos + Vector3(0, 0.55f, 0));
+							if (got > 0) {
+								D.earn(got, pos, false);
+								h->cheer(0);
+							}
+						} else {
+							h->go(at, Helper::RUN);
+						}
+						break;
+					}
+					// Its place round the kid: behind, fanned out by slot.
+					const Vector3 back = -player_->facing_dir();
+					static const float FAN[6] = { -0.6f, 0.6f, -1.2f, 1.2f, -1.8f, 1.8f };
+					const Vector3 spot = pp + back.rotated(Vector3(0, 1, 0), FAN[H.slot % 6]) * 1.7f;
+					const float dk = flat_distance(pos, pp);
+					if (dk > FOLLOW_NEAR) {
+						h->go(spot, Helper::RUN);
+					} else if (flat_distance(pos, spot) > 1.0f && player_->get_velocity().length() < 0.5f) {
+						h->go(spot, 2.2f);
+					} else if (!h->moving() || h->flat_distance_to(spot) < 0.4f || dk < 1.0f) {
+						h->halt();
+						h->face(pp);
+					}
+					break;
+				}
+				case HELPER_CREW: {
+					H.think -= dt;
+					if (H.think <= 0.0f) {
+						H.think = 0.4f;
+						// Section 7's priorities: unjam a turret, reset a sprung trap, then man the unmanned turret
+						// with the most monsters in range; within about 25 m of its post.
+						std::vector<CrewJob> jobs = D.crew_jobs(H.post, CREW_RANGE);
+						const CrewJob *best = nullptr, *mine = nullptr;
+						for (const CrewJob &j : jobs) {
+							if (flat_distance(j.pos, H.post) > CREW_RANGE) {
+								continue;
+							}
+							if (j.id == H.job) {
+								mine = &j;
+							}
+							if (!best || j.kind < best->kind || (j.kind == best->kind && (j.priority > best->priority ||
+																							 (j.priority == best->priority && flat_distance(j.pos, pos) < flat_distance(best->pos, pos))))) {
+								best = &j;
+							}
+						}
+						if (H.job >= 0 && !mine) {
+							D.crew_release(H.job); // (done, or gone)
+							H.job = -1;
+						}
+						const bool better = best && best->id != H.job &&
+								(H.job < 0 || best->kind < H.job_kind || (best->kind == H.job_kind && best->priority > H.job_priority + 1));
+						if (better && D.crew_claim(best->id, h)) {
+							if (H.job >= 0) {
+								D.crew_release(H.job);
+							}
+							H.job = best->id;
+							H.job_kind = best->kind;
+							H.job_priority = best->priority;
+							H.job_pos = best->pos;
+						}
+					}
+					if (H.job >= 0) {
+						if (h->flat_distance_to(H.job_pos) > 1.0f) {
+							h->go(H.job_pos, Helper::RUN);
+						} else {
+							h->halt();
+							D.crew_work(H.job, dt);
+						}
+					} else if (h->flat_distance_to(H.post) > 0.8f) {
+						h->go(H.post, 4.0f); // (nothing to do: back to its post)
+					} else {
+						h->halt();
+						h->face(H.post + (H.post - D.hall).normalized() * 5.0f); // watching the way they come
+					}
+					break;
+				}
+				case HELPER_COLLECT: {
+					const bool danger = monster_near(D.alive, pos, HOME_EARLY) != nullptr;
+					if (!H.banking && H.carry > 0 && (H.carry >= cap || danger)) {
+						H.banking = true; // full, or a monster close: home to the door
+					}
+					if (H.banking) {
+						// Round to the forecourt by the walk grid, then straight up the steps to the door.
+						if (h->flat_distance_to(D.layout.door_pos) > DOOR_OUT + 0.6f) {
+							h->go(forecourt, Helper::RUN);
+						} else {
+							h->go(D.layout.door_pos, Helper::RUN, true);
+						}
+						if (h->flat_distance_to(D.layout.door_pos) < 1.3f || (h->stuck() && h->flat_distance_to(D.layout.door_pos) < 3.0f)) {
+							D.earn(H.carry, D.layout.door_pos, true); // banked: into the wallet
+							UtilityFunctions::print(vformat("DEFEND helper %s banked %d candy", H.costume, H.carry));
+							H.banked += H.carry;
+							H.carry = 0;
+							H.banking = false;
+							h->cheer(8);
+							call_audio("play_treats");
+						}
+						break;
+					}
+					// The nearest loose candy no monster is standing over.
+					Vector3 at;
+					const bool any = loose_->nearest(pos, 120.0f, at, [&](const Vector3 &c) { return monster_near(D.alive, c, 4.5f) == nullptr; });
+					if (any && !(danger && H.carry == 0 && flat_distance(at, pos) > 3.0f)) {
+						if (flat_distance(pos, at) < 1.0f) {
+							const int got = loose_->take_near(pos, 1.3f, cap - H.carry, H.carry == 0, pos + Vector3(0, 0.55f, 0));
+							if (got > 0) {
+								H.carry += got;
+								h->cheer(got >= 5 ? 8 : 0);
+								Array tier;
+								tier.push_back(0);
+								call_audio("play_pickup", tier);
+							}
+							if (H.carry >= cap) {
+								H.banking = true;
+							}
+						} else {
+							h->go(at, Helper::RUN);
+						}
+					} else if (H.carry > 0) {
+						H.banking = true; // nothing left out there: bank what it has
+					} else {
+						// Waiting by the door's foot for the next drop.
+						const Vector3 wait = forecourt + Vector3(D.fwd.z, 0, -D.fwd.x) * (2.2f + 0.9f * float(H.slot % 3));
+						if (h->flat_distance_to(wait) > 0.8f) {
+							h->go(wait, 4.0f);
+						} else {
+							h->halt();
+							h->face(wait + D.fwd * 5.0f);
+						}
+					}
+					break;
+				}
+			}
+			break;
+	}
+	// The bucket and the count over its head.
+	if (H.carry != H.shown_carry || cap != H.shown_cap || H.role != H.shown_role) {
+		H.shown_carry = H.carry;
+		H.shown_cap = cap;
+		H.shown_role = H.role;
+		h->set_carry(H.carry, cap, H.role == HELPER_COLLECT);
+	}
+}
+
+void FestivalGame::defend_helper_hit(int i, const Vector3 &from) {
+	Defend &D = *defend_;
+	if (i < 0 || i >= int(D.helpers.size())) {
+		return;
+	}
+	DefendHelper &H = D.helpers[size_t(i)];
+	Helper *h = H.node;
+	const Vector3 pos = h->get_global_position();
+	// Half the bucket spills (as loose candy, 40 s on the ground: anyone may pick it up again).
+	const int drop = (H.carry + 1) / 2;
+	if (drop > 0) {
+		loose_->spill(pos, drop, false);
+		H.carry -= drop;
+	}
+	if (H.job >= 0) {
+		D.crew_release(H.job);
+		H.job = -1;
+	}
+	if (H.mode != DefendHelper::SPOOKED) {
+		H.anchor = pos; // (a new hit while spooked keeps the first anchor)
+	}
+	H.mode = DefendHelper::SPOOKED;
+	H.t = 0.0f;
+	H.spook_t = SPOOK_TIME;
+	H.spook_from = from;
+	H.flee_pick = 0.0f;
+	H.banking = false;
+	H.spooks++;
+	h->look(Vector3(), 0.0f);
+	h->flinch(from);
+	call_audio("play_hurt");
+	popup(pos + Vector3(0, 2.3f, 0), YELPS[H.spooks % 4], Color(0.8f, 0.92f, 1.0f), 1.3f, 1.2f);
+	if (Vfx *v = Vfx::get()) {
+		v->sparkles(pos + Vector3(0, 1.0f, 0), Color(0.8f, 0.9f, 1.0f), 12, 2.5f, 0.8f, 1.0f);
+	}
+	UtilityFunctions::print(vformat("DEFEND helper %s spooked (dropped %d, carrying %d)", H.costume, drop, H.carry));
+}
+
+void FestivalGame::defend_whistle() {
+	Defend &D = *defend_;
+	if (D.helpers.empty()) {
+		call_audio("play_denied");
+		Array t;
+		t.push_back(String("No helpers yet. Hire them at the Town Hall's door."));
+		call_ui("toast", t);
+		return;
+	}
+	D.whistled = !D.whistled;
+	for (size_t i = 0; i < D.helpers.size(); ++i) {
+		DefendHelper &H = D.helpers[i];
+		if (D.whistled) {
+			const int was = H.role;
+			D.set_role(int(i), HELPER_FOLLOW, true);
+			H.whistle_role = was;
+		} else if (H.whistle_role >= 0) {
+			const int back = H.whistle_role;
+			D.set_role(int(i), back, true); // (its old post is kept)
+			H.whistle_role = -1;
+		}
+	}
+	call_audio("play_teleport");
+	camera_->shake(0.05f);
+	popup(player_->get_global_position() + Vector3(0, 2.0f, 0), D.whistled ? String("Everyone, to me!") : String("Back to work!"), Color(0.75f, 1.0f, 0.9f), 1.3f, 1.4f);
+	if (Vfx *v = Vfx::get()) {
+		v->ring(player_->get_global_position() + Vector3(0, 0.2f, 0), Color(0.6f, 1.0f, 0.9f), 6.0f, 0.6f);
+	}
+	defend_roster(true);
+}
+
+// ---------------------------------------------------------------- interact (section 10)
+// The nearest helper (5th in the tie-break) or the hall door (7th) within reach and roughly in front.
+int FestivalGame::defend_interact_helpers(const Vector3 &pp, int &helper) {
+	Defend &D = *defend_;
+	helper = -1;
+	const Vector3 facing = player_->facing_dir();
+	auto reachable = [&](const Vector3 &p, float &d) {
+		Vector3 to = p - pp;
+		to.y = 0.0f;
+		d = to.length();
+		const bool front = d < 1.0f || facing.dot(to / Math::max(d, 1e-4f)) > 0.2f;
+		return d < REACH && front && std::abs(p.y - pp.y) < 1.5f;
+	};
+	float best = 1e9f, d = 0.0f;
+	for (size_t i = 0; i < D.helpers.size(); ++i) {
+		const DefendHelper &H = D.helpers[i];
+		if (H.mode == DefendHelper::OUT || !H.node) {
+			continue;
+		}
+		if (reachable(H.node->get_global_position(), d) && d < best) {
+			best = d;
+			helper = int(i);
+		}
+	}
+	if (helper >= 0) {
+		return 2;
+	}
+	return D.door_leaf[0] && reachable(D.layout.door_pos, d) ? 3 : 0;
+}
+
+void FestivalGame::defend_highlight_helpers(int hl, int helper) {
+	Defend &D = *defend_;
+	for (size_t i = 0; i < D.helpers.size(); ++i) {
+		DefendHelper &H = D.helpers[i];
+		const bool on = hl == 2 && int(i) == helper;
+		H.node->set_highlight(on);
+		H.node->set_prompt(on ? prompt_text(this, vformat("{interact}  %s: %s next  (hold: pick)", H.name, ROLE_NAME[(H.role + 1) % HELPER_ROLE_COUNT])) : String());
+	}
+	const bool door = hl == 3;
+	for (MeshInstance3D *m : D.door_mesh) {
+		if (m) {
+			m->set_instance_shader_parameter("rim_strength", door ? 0.55f : 0.12f);
+		}
+	}
+	if (D.door_prompt) {
+		D.door_prompt->set_text(prompt_text(this, "{interact}  Helpers"));
+		D.door_prompt->set_visible(door);
+	}
+}
+
+// ---------------------------------------------------------------- the hall door
+// Two panelled leaves on hinges at the doorway's sides (the hall's static mesh leaves the opening dark for them):
+// warm wood, a ring handle each, the shared palette and painted materials. A soft warm light inside shows as
+// they swing out.
+void FestivalGame::defend_make_door() {
+	Defend &D = *defend_;
+	const Ref<Material> toon = gen_->get_toon_material();
+	const Basis hall_b(Vector3(0, 1, 0), D.layout.hall_yaw);
+	const Vector3 plane = D.layout.door_pos - D.fwd * 1.4f; // the wall's face at the door (defend_map: door_pos is 1.4 m out)
+	const Vector3 right = hall_b.xform(Vector3(1, 0, 0));
+	const int wood = mat_cell(pal::WOOD_DARK, mat::WOOD), panel = mat_cell(pal::WOOD, mat::WOOD), gold = mat_cell(pal::FOIL_GOLD, mat::METAL);
+	for (int k = 0; k < 2; ++k) {
+		const float sx = k == 0 ? -1.0f : 1.0f;
+		MeshBuilder m;
+		m.rounded_box(Vector3(-sx * 0.59f, 1.45f, 0.05f), Vector3(0.58f, 1.45f, 0.05f), 0.02f, wood);
+		for (float py : { 0.75f, 2.1f }) {
+			m.box(Vector3(-sx * 0.59f, py, 0.1f), Vector3(0.38f, py < 1.0f ? 0.45f : 0.62f, 0.02f), panel);
+		}
+		m.blob(Vector3(-sx * 1.04f, 1.4f, 0.14f), Vector3(0.07f, 0.07f, 0.05f), gold, 0);
+		m.cylinder(Vector3(-sx * 1.04f, 1.27f, 0.13f), 0.06f, 0.025f, 8, gold); // the ring hanging under its boss
+		Node3D *hinge = memnew(Node3D);
+		hinge->set_name(k == 0 ? "HallDoorLeft" : "HallDoorRight");
+		D.root->add_child(hinge);
+		hinge->set_global_transform(Transform3D(hall_b, plane + right * (sx * 1.18f)));
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		mi->set_mesh(m.build());
+		mi->set_material_override(toon);
+		mi->set_instance_shader_parameter("rim_color", Color(1.0f, 0.75f, 0.35f));
+		mi->set_instance_shader_parameter("rim_strength", 0.12f);
+		hinge->add_child(mi);
+		D.door_leaf[k] = hinge;
+		D.door_mesh[k] = mi;
+	}
+	OmniLight3D *inside = memnew(OmniLight3D);
+	inside->set_name("HallDoorGlow");
+	inside->set_color(Color(1.0f, 0.7f, 0.4f));
+	inside->set_param(Light3D::PARAM_RANGE, 4.0f);
+	inside->set_param(Light3D::PARAM_ENERGY, 0.0f);
+	D.root->add_child(inside);
+	inside->set_global_position(plane + D.fwd * 0.5f + Vector3(0, 1.6f, 0));
+	D.door_glow = inside;
+	D.door_prompt = memnew(Label3D);
+	D.door_prompt->set_font(display_font());
+	D.door_prompt->set_billboard_mode(BaseMaterial3D::BILLBOARD_ENABLED);
+	D.door_prompt->set_font_size(64);
+	D.door_prompt->set_outline_size(16);
+	D.door_prompt->set_pixel_size(0.004f);
+	D.door_prompt->set_modulate(Color(1.0f, 0.93f, 0.8f));
+	D.door_prompt->set_outline_modulate(Color(0.15f, 0.05f, 0.25f));
+	D.door_prompt->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+	D.door_prompt->set_visible(false);
+	D.root->add_child(D.door_prompt);
+	D.door_prompt->set_global_position(D.layout.door_pos + Vector3(0, 3.3f, 0));
+}
+
+// ---------------------------------------------------------------- the HUD
+// The roster (section 11): each helper's name, role icon and carried candy. Sent when it changes.
+void FestivalGame::defend_roster(bool force) {
+	Defend &D = *defend_;
+	if (D.door_glow) {
+		D.door_glow->set_param(Light3D::PARAM_ENERGY, 1.6f * D.door_open); // (warm light from inside while the door is open)
+	}
+	Array list;
+	String sig;
+	for (const DefendHelper &H : D.helpers) {
+		Dictionary d;
+		d["name"] = H.name;
+		d["role"] = H.role;
+		d["carry"] = H.carry;
+		d["cap"] = D.carry_cap();
+		d["spooked"] = H.mode == DefendHelper::SPOOKED || H.mode == DefendHelper::LOOKING;
+		list.push_back(d);
+		sig += vformat("%s:%d:%d:%d:%d;", H.costume, H.role, H.carry, D.carry_cap(), bool(d["spooked"]) ? 1 : 0);
+	}
+	if (!force && sig == D.roster_sent) {
+		return;
+	}
+	D.roster_sent = sig;
+	Array a;
+	a.push_back(list);
+	call_ui("set_helpers", a);
+}
+
+// The Helpers panel (hud.gd open_helpers; the build loop's hall menu takes it as its Helpers tab at the merge):
+// the six kids, each with its state (hire, unlock for N, or locked as a silhouette with "Clear N more waves"),
+// its price and its button.
+void FestivalGame::defend_open_helpers(const String &focus) {
+	Defend &D = *defend_;
+	Array kids, previews;
+	Ref<StandardMaterial3D> dark;
+	dark.instantiate();
+	dark->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	dark->set_albedo(Color(0.09f, 0.07f, 0.2f));
+	const bool full = int(D.helpers.size()) >= D.room();
+	for (const HelperCostume &c : HELPER_COSTUME) {
+		const String id = c.id;
+		Dictionary k;
+		k["id"] = id;
+		k["name"] = String(c.name);
+		String state, status, desc;
+		bool enabled = false;
+		if (D.hired(id)) {
+			state = "hired";
+			for (const DefendHelper &H : D.helpers) {
+				if (H.costume == id) {
+					status = vformat("Helping: %s", ROLE_NAME[H.role]);
+				}
+			}
+			desc = "With you tonight.";
+		} else if (D.unlocked(id)) {
+			state = full ? "full" : "hire";
+			status = vformat("Hire: %d candy", D.hire_price());
+			desc = full ? vformat("No room: the hall sleeps %d. Bunk Beds make room.", D.room()) : String("Runs out of the hall door and follows you.");
+			enabled = !full && D.wallet() >= D.hire_price();
+		} else if (D.waves_total >= c.waves) {
+			state = "unlock";
+			status = vformat("Unlock: %d candy", c.unlock);
+			desc = "Unlocked for good, every night after.";
+			enabled = D.wallet() >= c.unlock;
+		} else {
+			state = "locked";
+			status = vformat("Clear %d more waves", c.waves - D.waves_total);
+			desc = vformat("Unlocks after %d waves cleared in total, across every night.", c.waves);
+		}
+		k["state"] = state;
+		k["status"] = status;
+		k["desc"] = desc;
+		k["enabled"] = enabled;
+		kids.push_back(k);
+		Node3D *prev = gen_->asset_published(id) ? gen_->instantiate_asset(id) : nullptr;
+		if (prev) {
+			set_instance_param_recursive(prev, "keep_visible", 1.0f);
+			if (state == "locked") {
+				silhouette(prev, dark);
+			}
+		}
+		previews.push_back(prev);
+	}
+	Dictionary info;
+	info["hired"] = int(D.helpers.size());
+	info["room"] = D.room();
+	info["price"] = D.hire_price();
+	info["waves"] = D.waves_total;
+	info["cap"] = D.carry_cap();
+	Array a;
+	a.push_back(kids);
+	a.push_back(D.wallet());
+	a.push_back(info);
+	a.push_back(previews);
+	a.push_back(focus);
+	call_ui("open_helpers", a);
+	menu_open_ = true;
+	D.helpers_panel = true;
+	player_->set_input_enabled(false);
+	call_audio("play_menu");
+}
+
+void FestivalGame::on_helper_pick(String id) {
+	if (!defend_) {
+		return;
+	}
+	Defend &D = *defend_;
+	String why;
+	const bool ok = D.unlocked(id) ? D.hire(id, &why) : D.unlock(id, &why);
+	if (!ok) {
+		call_audio("play_denied");
+		Array t;
+		t.push_back(why);
+		call_ui("toast", t);
+	} else {
+		call_audio("play_purchase");
+	}
+	if (D.helpers_panel) {
+		defend_open_helpers(id); // (refreshed: prices, room, states)
+	}
+}
+
+void FestivalGame::defend_open_radial(int helper) {
+	Defend &D = *defend_;
+	if (helper < 0 || helper >= int(D.helpers.size())) {
+		return;
+	}
+	D.radial_helper = helper;
+	Array opts;
+	for (const char *n : ROLE_NAME) {
+		opts.push_back(String(n));
+	}
+	Array a;
+	a.push_back(vformat("%s's job", D.helpers[size_t(helper)].name));
+	a.push_back(opts);
+	a.push_back(D.helpers[size_t(helper)].role);
+	call_ui("open_radial", a);
+	menu_open_ = true;
+	player_->set_input_enabled(false);
+	call_audio("play_menu");
+}
+
+void FestivalGame::on_radial_pick(int index) {
+	if (!defend_) {
+		return;
+	}
+	Defend &D = *defend_;
+	const int i = D.radial_helper;
+	D.radial_helper = -1;
+	if (index < 0 || index >= int(HELPER_ROLE_COUNT) || i < 0 || i >= int(D.helpers.size())) {
+		return;
+	}
+	D.set_role(i, index);
+	call_audio("play_purchase");
+	popup(D.helpers[size_t(i)].node->get_global_position() + Vector3(0, 2.4f, 0), ROLE_NAME[index], Color(0.75f, 1.0f, 0.9f), 1.1f, 1.1f);
+	defend_roster(true);
+}
+
+} // namespace tot
