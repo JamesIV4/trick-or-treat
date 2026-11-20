@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 
 #include <vector>
@@ -205,6 +206,41 @@ struct FestivalGame::Defend {
 		}
 		return n;
 	}
+
+	// ---- Phase 5 (festival_defend_monsters.cpp): tiers, bosses, roles, the next-wave preview.
+	godot::Ref<godot::ShaderMaterial> bar_mat; // every health bar's (HealthBar::make_material)
+	// The boss avenues (section 2; on the stock town: three road routes from spread-out spawn points to the hall,
+	// pushed off the walls). Each starts at spawns[avenue_spawn[k]] and ends by the hall.
+	std::vector<std::vector<godot::Vector3>> avenues;
+	std::vector<int> avenue_spawn;
+	// The preview: the next wave's plan (made when its setup begins; defend_start_wave uses this same plan), the
+	// beacons on its spawn points and its boss's avenue, the HUD line.
+	DefendWavePlan next;
+	bool next_ok = false;
+	std::vector<godot::MeshInstance3D *> beacons;
+	godot::String next_line;
+	Monster *boss = nullptr; // the live boss (the HUD's wide bar)
+	godot::String boss_name;
+	// Per-wave tallies (the night check prints them) and the night's.
+	int spawned_by[int(MonsterType::Count)][4] = {};
+	int leaks = 0, candy_dropped = 0, wave_candy = 0, splits = 0, broods = 0, heals = 0, stomps = 0, wraps = 0, tramples = 0, max_live = 0;
+	float hall_damage_taken = 0.0f;
+	DefendBoss boss_spawned = DefendBoss::None;
+	bool invulnerable = false; // tests: hits count, the hall's HP never falls
+	// Monsters that come out of other monsters (slime splits, brood packs) wait for the next frame step: the
+	// hooks fire from inside a hit or a physics tick, perhaps while something walks the alive list.
+	struct Pending {
+		MonsterType type;
+		MonsterTier tier;
+		godot::Vector3 at;
+	};
+	std::vector<Pending> pending;
+	std::vector<const Monster *> leaked; // reached the hall this wave (counted once each)
+	// Hooks for defenses that do not exist on this branch yet: no-op stubs the defenses merge fills in
+	// (festival_defend_monsters.cpp, "hooks").
+	void on_boss_shockwave(const godot::Vector3 &pos, float radius); // King Pumpkin landed: spring every trap within radius
+	void on_wrap_turrets(const godot::Vector3 &pos, float radius, float secs); // The Wrapped One: wrap every turret within radius
+	void on_boss_trample(const godot::Vector3 &pos, float radius); // a boss's footprint: flatten barricades (and decoys) within radius
 };
 
 // Metres walked from p to the flow field's goal ring, following its waypoints (FlowField::next) as a marcher

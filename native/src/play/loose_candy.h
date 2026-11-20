@@ -37,6 +37,14 @@ public:
 	void set_drop_ttl(float s) { drop_ttl_ = s; }
 	void clear();
 	int count() const { return int(pieces_.size()); }
+	// What every piece on the ground (or in the air) is worth together (Defend Town Hall's drop checks).
+	int value_total() const {
+		int v = 0;
+		for (const Piece &p : pieces_) {
+			v += p.value;
+		}
+		return v;
+	}
 	std::function<void(int kind, const godot::Vector3 &pos)> on_pickup;
 
 	void _process(double delta) override;

@@ -324,6 +324,17 @@ private:
 	void defend_test_start(const godot::String &name);
 	void defend_test_step(float dt);
 	void defend_test_bot(float dt);
+	// Defend Town Hall phase 5 (festival_defend_monsters.cpp): tiers, bosses, roles and the next-wave preview.
+	// One spawn path for every monster of a night (groups, bosses, slime splits, brood packs): it holds the
+	// alive cap (null when the night is full) and keeps the tallies.
+	Monster *defend_spawn_monster(MonsterType type, MonsterTier tier, const godot::Vector3 &at, DefendBoss boss = DefendBoss::None, int avenue = -1);
+	void defend_monsters_begin(); // the siege's role and boss hooks, the bar material (from defend_begin)
+	void defend_avenues(); // the boss avenues (from defend_area_loaded)
+	void defend_preview(); // the next wave's plan, beacons and HUD line (each setup)
+	void defend_preview_clear();
+	void defend_monsters_step(float dt); // the boss bar, tallies
+	void defend_hud_extra(godot::Dictionary &d); // the HUD's next-wave line and boss bar
+	void defend_tally(float took); // at a wave's clear: one DEFEND_WAVE line (time, spawns by type and tier, leaks, hall, candy)
 	void parse_cmdline();
 	void capture_and_maybe_quit();
 

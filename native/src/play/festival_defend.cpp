@@ -135,11 +135,28 @@ void FestivalGame::defend_begin(int64_t seed) {
 	add_child(D.root);
 	D.world = mworld_;
 	D.world.player_pos = [this]() { return defend_ && defend_->ignore_player ? Vector3(0, -1000.0f, 0) : player_->get_global_position(); };
-	D.world.drop_candy = [this](const Vector3 &p, int) { loose_->spill(p, DEFEND_NORMAL_DROP, false); }; // a Normal's 3 (40 s on the ground)
+	D.world.drop_candy = [this](const Vector3 &p, int count) {
+		// The tier's drop (section 3: 3, 14, 40, a boss 150 to 400; 40 s on the ground). A spill makes at most a
+		// dozen pieces (300 candy at most): a big drop goes in several.
+		for (int left = count; left > 0; left -= 300) {
+			loose_->spill(p, Math::min(left, 300), false);
+		}
+		if (defend_) {
+			defend_->candy_dropped += count;
+			defend_->wave_candy += count;
+		}
+	};
 	D.world.route = [this](const Vector3 &from, const Vector3 &to, std::vector<Vector3> &path) { return defend_ && defend_->nav.route(from, to, path); };
 	D.world.event = [this](const char *e, const Vector3 &p) {
 		if (defend_ && String(e) == "monster_die") {
 			defend_->popped++;
+		}
+		if (defend_ && String(e) == "boss_land") {
+			// A boss's footfall: the ground shakes for anyone near.
+			const float d = flat_distance(player_->get_global_position(), p);
+			if (d < 30.0f) {
+				camera_->shake(0.35f * (1.0f - d / 30.0f));
+			}
 		}
 		monster_event(e, p);
 	};
@@ -155,6 +172,7 @@ void FestivalGame::defend_begin(int64_t seed) {
 		}
 	};
 	D.setup_id = 1;
+	defend_monsters_begin(); // phase 5: the role and boss hooks, the health bars' material
 }
 
 // Monsters, flag and director go (start_world, _exit_tree). The monsters stop at once: nothing of theirs may
@@ -251,6 +269,8 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	D.root->add_child(D.flag_node);
 	D.flag_node->set_global_transform(Transform3D(Basis(Vector3(0, 1, 0), L.hall_yaw), D.flag)); // (the pennant's face to the fields)
 	D.arena = true;
+	defend_avenues(); // phase 5: the three boss avenues
+	defend_preview(); // and the first wave's beacons and "Next:" line
 	String sp;
 	for (size_t i = 0; i < D.spawns.size(); ++i) {
 		sp += vformat(" %.0f", D.spawn_walk[i] >= FlowField::UNREACHED ? -1.0f : D.spawn_walk[i]);
@@ -383,7 +403,17 @@ void FestivalGame::defend_start_wave(bool early) {
 	}
 	D.phase = Defend::WAVE;
 	D.timer = 0.0f;
-	D.plan = defend_plan_wave(D.wave, int(D.spawns.size()), D.seed);
+	// The plan the preview showed (the same night and wave always give the same one).
+	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()));
+	defend_preview_clear();
+	for (auto &row : D.spawned_by) {
+		for (int &n : row) {
+			n = 0;
+		}
+	}
+	D.leaks = D.wave_candy = D.splits = D.broods = D.heals = D.stomps = D.wraps = D.tramples = D.max_live = 0;
+	D.hall_damage_taken = 0.0f;
+	D.boss_spawned = DefendBoss::None;
 	D.next_group = 0;
 	D.hit_this_wave = false;
 	D.press_armed = false;
@@ -394,31 +424,29 @@ void FestivalGame::defend_start_wave(bool early) {
 	call_audio("play_telegraph");
 	UtilityFunctions::print(vformat("DEFEND wave %d start%s: %d monsters (budget %d) in %d groups from %d of %d spawn points", D.wave, early ? " (flag)" : "", D.plan.monsters,
 			D.plan.budget, int(D.plan.groups.size()), int(D.plan.active.size()), int(D.spawns.size())));
+	UtilityFunctions::print(vformat("DEFEND wave %d plan: Normal %d, Big %d, Huge %d, boss %s (avenue %d, %.0f HP)%s%s; peak alive %d (%d upgrades); next line \"%s\"", D.wave, D.plan.by_tier[0],
+			D.plan.by_tier[1], D.plan.by_tier[2], D.plan.boss == DefendBoss::None ? "none" : boss_stats(D.plan.boss).name, D.plan.boss_avenue, D.plan.boss_hp, D.plan.rush ? ", rush" : "",
+			D.plan.double_groups ? ", double groups" : "", D.plan.peak, D.plan.upgrades, String(defend_wave_summary(D.plan).c_str())));
 	defend_hud(true);
 }
 
 void FestivalGame::defend_spawn_group(const DefendGroup &g) {
 	Defend &D = *defend_;
+	if (g.boss != DefendBoss::None && g.avenue >= 0 && !D.avenues.empty()) {
+		// A boss: at the head of its avenue, walking it to the hall.
+		const int av = g.avenue % int(D.avenues.size());
+		defend_spawn_monster(g.members.empty() ? boss_stats(g.boss).type : g.members[0], MonsterTier::Boss, D.avenues[size_t(av)].front(), g.boss, av);
+		monster_event("spawn", D.avenues[size_t(av)].front());
+		return;
+	}
 	const Vector3 base = D.spawns[size_t(g.spawn) % D.spawns.size()];
+	float ring = 1.4f;
 	for (size_t k = 0; k < g.members.size(); ++k) {
-		const MonsterType type = g.members[k];
-		const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : 1.4f;
-		Vector3 p = base + Vector3(std::cos(a) * r, 0, std::sin(a) * r);
-		p.y = streamer_->ground(p.x, p.z) + (tuning(type).flying ? 1.3f : 0.3f);
-		Monster *m = memnew(Monster);
-		D.root->add_child(m);
-		m->set_global_position(p);
-		m->init(type, &D.world, nullptr, sub_seed(D.seed, 0x51E6E, uint64_t(D.wave), uint64_t(D.spawned)), Rect2(-1e5f, -1e5f, 2e5f, 2e5f));
-		m->set_siege(&D.siege);
-		m->on_gone = [this](Monster *gone) {
-			if (defend_) {
-				defend_->alive.erase(std::remove(defend_->alive.begin(), defend_->alive.end(), gone), defend_->alive.end());
-				defend_forget(gone); // (turrets and shots let go of it)
-			}
-		};
-		D.alive.push_back(m);
-		D.spawned++;
-		combat_->puff(p, tuning(type).color, 16, 2.5f);
+		ring = Math::max(ring, 1.4f * tier_stats(g.tier(k)).scale); // (room for the biggest of them)
+	}
+	for (size_t k = 0; k < g.members.size(); ++k) {
+		const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : ring;
+		defend_spawn_monster(g.members[k], g.tier(k), base + Vector3(std::cos(a) * r, 0, std::sin(a) * r), g.boss);
 	}
 	monster_event("spawn", base);
 }
@@ -428,7 +456,10 @@ void FestivalGame::defend_hall_hit(const Vector3 &from, float damage, MonsterTyp
 		return;
 	}
 	Defend &D = *defend_;
-	D.hall_hp = Math::max(0.0f, D.hall_hp - damage);
+	D.hall_damage_taken += damage;
+	if (!D.invulnerable) {
+		D.hall_hp = Math::max(0.0f, D.hall_hp - damage);
+	}
 	D.hall_hits++;
 	D.hits_by_type[int(type) % int(MonsterType::Count)]++;
 	D.hit_flash = 0.35f;
@@ -484,6 +515,7 @@ void FestivalGame::defend_wave_cleared() {
 	}
 	UtilityFunctions::print(vformat("DEFEND wave %d cleared at %.1f s: hall %.0f/%.0f, bonus %d, popped %d, profile waves %d", D.wave, took, D.hall_hp, D.hall_max, bonus, D.popped,
 			D.waves_total));
+	defend_tally(took);
 	defend_hud(true);
 }
 
@@ -728,7 +760,7 @@ void FestivalGame::defend_step(float dt) {
 				live += int(D.plan.groups[D.next_group].members.size());
 				D.next_group++;
 			}
-			if (D.next_group >= D.plan.groups.size() && live == 0) {
+			if (D.next_group >= D.plan.groups.size() && live == 0 && D.pending.empty()) { // (a popped Big Slime's two halves are still to come)
 				defend_wave_cleared();
 			}
 			break;
@@ -740,9 +772,11 @@ void FestivalGame::defend_step(float dt) {
 				D.phase = Defend::SETUP;
 				D.setup_id++; // (a sale in this setup of something bought in it is an undo)
 				D.timer = DEFEND_SETUP_TIME;
+				defend_preview(); // the next wave's beacons and line
 				Array b;
 				b.push_back(vformat("Wave %d is coming", D.wave));
-				b.push_back(String("Get ready, or press {interact} at the flag to start early for a bonus."));
+				b.push_back(D.next.boss != DefendBoss::None ? vformat("%s is coming! Watch the tall beacon.", boss_stats(D.next.boss).name)
+															 : String("Get ready, or press {interact} at the flag to start early for a bonus."));
 				call_ui("banner", b);
 				defend_hud(true);
 			}
@@ -758,6 +792,7 @@ void FestivalGame::defend_step(float dt) {
 		defend_items_step(dt);
 		defend_build_step(dt);
 		defend_field_step(dt);
+		defend_monsters_step(dt);
 		defend_interact(dt);
 		// The flag: the pennant sways, it glows while it can be pressed.
 		D.flag_t += dt;
@@ -808,6 +843,7 @@ void FestivalGame::defend_hud(bool force) {
 	d["build"] = D.build;
 	d["manning"] = D.manning >= 0;
 	d["placed"] = int(D.items.size());
+	defend_hud_extra(d); // phase 5: the "Next:" line and the boss bar
 	Array a;
 	a.push_back(d);
 	call_ui("set_defend", a);

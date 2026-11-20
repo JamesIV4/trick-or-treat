@@ -132,6 +132,10 @@ MeshInstance3D *mesh_node(const Ref<ArrayMesh> &mesh, const Ref<Material> &mat) 
 }
 } // namespace
 
+MeshInstance3D *monster_beacon(const Color &color, float y) {
+	return make_beacon(color, y);
+}
+
 // ================================================================ Monster
 void Monster::_bind_methods() {
 }
@@ -142,24 +146,68 @@ void Monster::init(MonsterType type, MonsterWorld *world, MonsterNest *home, uin
 	home_ = home;
 	leash_ = leash;
 	rng_ = Rng(seed, 3);
-	const MonsterTuning &t = tuning(type);
+	// The tier (Defend Town Hall; Normal x1 everywhere else): this monster's own tuning, its scale, its ranges.
+	tun_ = tuning(type);
+	const MonsterTierStats &ts = tier_stats(spec_.tier);
+	scale_ = ts.scale;
+	k_ = scale_;
+	if (spec_.boss != DefendBoss::None) {
+		tun_.speed = boss_stats(spec_.boss).speed;
+	} else if (spec_.speed > 0.0f) {
+		tun_.speed = spec_.speed;
+	} else {
+		tun_.speed *= ts.speed_mult;
+	}
+	tun_.reach *= scale_;
+	// Leaps and hops: a little higher with size (x scale^0.25), so a giant's hop is a heavy thud, not a float.
+	jump_k_ = scale_ == 1.0f ? 1.0f : std::pow(scale_, 0.25f);
+	const MonsterTuning &t = tun_;
 	const MonsterArt &art = (*world->art)[type];
-	hp_ = t.hp;
+	hp_ = spec_.hp > 0.0f ? spec_.hp : t.hp * ts.hp_mult;
+	max_hp_ = hp_;
+	hall_damage_ = ts.hall_damage;
+	drop_ = spec_.drop >= 0 ? spec_.drop : (spec_.boss != DefendBoss::None ? boss_stats(spec_.boss).drop : ts.drop);
 	cooldown_ = rng_.range(0.8f, 2.0f);
 	orbit_ = rng_.range(0.0f, Math_TAU);
 	set_collision_layer(16);
-	set_collision_mask(1 | 2); // nobody walks through houses (ghosts included)
+	// nobody walks through houses (ghosts included); a boss walks its avenue over the small things in the way
+	// (terrain 8 and the soft boundary 2 only: its capsule is far wider than the walk grid's padding)
+	set_collision_mask(spec_.boss != DefendBoss::None ? (2 | 8) : (1 | 2));
 	set_floor_max_angle(Math::deg_to_rad(50.0f));
 	CollisionShape3D *cs = memnew(CollisionShape3D);
 	Ref<CapsuleShape3D> cap;
 	cap.instantiate();
-	cap->set_radius(art.radius * 0.8f);
-	cap->set_height(Math::max(art.height, art.radius * 2.0f));
+	cap_radius_ = art.radius * 0.8f * scale_;
+	cap_height_ = Math::max(art.height, art.radius * 2.0f) * scale_;
+	cap->set_radius(cap_radius_);
+	cap->set_height(cap_height_);
 	cs->set_shape(cap);
-	cs->set_position(Vector3(0, Math::max(art.height, art.radius * 2.0f) * 0.5f, 0));
+	cs->set_position(Vector3(0, cap_height_ * 0.5f, 0));
 	add_child(cs);
 	visual_ = memnew(Node3D);
-	add_child(visual_);
+	if (scale_ != 1.0f) {
+		// The scale lives on its own node between the body and the visual: the animator keeps writing the
+		// visual's whole transform (its rise from 0.01, squash and lean) in the model's own units.
+		scaler_ = memnew(Node3D);
+		scaler_->set_name("TierScale");
+		scaler_->set_scale(Vector3(scale_, scale_, scale_));
+		add_child(scaler_);
+		scaler_->add_child(visual_);
+	} else {
+		add_child(visual_);
+	}
+	if (spec_.bar.is_valid()) {
+		// Section 3: Big, Huge and Boss always show a bar; a Normal only while hurt. On the body, not the scaled
+		// visual, so it rides steadily over the head instead of bobbing with every step.
+		const float w = spec_.boss != DefendBoss::None ? 2.6f : spec_.tier == MonsterTier::Huge ? 1.6f : spec_.tier == MonsterTier::Big ? 1.2f : 0.85f;
+		bar_.attach(this, spec_.bar, Vector3(0, art.height * scale_ + 0.35f + 0.08f * scale_, 0), w,
+				spec_.tier == MonsterTier::Normal ? HealthBar::WHEN_HURT : HealthBar::ALWAYS,
+				spec_.boss != DefendBoss::None ? HealthBar::boss_fill() : HealthBar::monster_fill());
+		if (spec_.boss != DefendBoss::None) {
+			bar_.set_segments(10);
+		}
+		bar_.set_value(hp_, max_hp_);
+	}
 	// One code path for every monster: the art's part list becomes nodes under visual_ (toon material,
 	// rim light in the monster's colour, never dithered away by the player cutout), and the animator
 	// for this type and rig version poses them.
@@ -200,11 +248,23 @@ void Monster::init(MonsterType type, MonsterWorld *world, MonsterNest *home, uin
 
 Vector3 Monster::target_point() const {
 	const MonsterArt &art = (*world_->art)[type_];
-	return get_global_position() + Vector3(0, art.height * 0.5f, 0);
+	return get_global_position() + Vector3(0, art.height * 0.5f * scale_, 0);
 }
 
 float Monster::target_radius() const {
-	return (*world_->art)[type_].radius + 0.15f;
+	return ((*world_->art)[type_].radius + 0.15f) * scale_;
+}
+
+float Monster::heal(float amount) {
+	if (dead_ || amount <= 0.0f) {
+		return 0.0f;
+	}
+	const float before = hp_;
+	hp_ = Math::min(max_hp_, hp_ + amount);
+	if (bar_.attached()) {
+		bar_.set_value(hp_, max_hp_);
+	}
+	return hp_ - before;
 }
 
 void Monster::set_state(State s) {
@@ -247,23 +307,34 @@ float siege_standoff(const MonsterTuning &t) {
 }
 
 bool siege_flinches(SiegeTier tier, float damage, bool by_player, float since) {
-	switch (tier) {
-		case SiegeTier::Normal: return since >= 1.0f;
-		case SiegeTier::Big: return (damage >= 3.0f || by_player) && since >= 2.0f;
-		default: return false;
+	const MonsterTierStats &ts = tier_stats(tier);
+	if (since < ts.flinch_interval) {
+		return false; // (Huge and Boss: an interval no fight lasts)
 	}
+	return damage >= ts.flinch_min_damage || (by_player && ts.player_always_flinches);
 }
 
 void Monster::land_hit(const Vector3 &from) {
+	if (siege_ && foe_turret_) {
+		// A role hit on a turret (MonsterSiege::hit_turret says what it does): then back to the march for a while.
+		if (siege_->hit_turret && !siege_->party) {
+			siege_->hit_turret(*this, turret_, role().role);
+		}
+		turret_hits_++;
+		turret_rest_t_ = 8.0f;
+		foe_turret_ = false;
+		return;
+	}
 	if (siege_ && foe_hall_ && foe_block_ >= 0) {
+		// (the tier's hit, as on the hall; the defenses apply the role's barricade multiplier)
 		if (siege_->hit_blocker && !siege_->party) {
-			siege_->hit_blocker(foe_block_, siege_->hall_damage, type_, from);
+			siege_->hit_blocker(foe_block_, hall_damage_, type_, from);
 		}
 		return;
 	}
 	if (siege_ && foe_hall_) {
 		if (siege_->hit_hall && !siege_->party) {
-			siege_->hit_hall(from, siege_->hall_damage, type_);
+			siege_->hit_hall(from, hall_damage_, type_); // (the tier's damage: 2, 6, 15, 50)
 		}
 		return;
 	}
@@ -273,18 +344,42 @@ void Monster::land_hit(const Vector3 &from) {
 Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 	// (the choice holds through a wind-up and its attack: no swinging at the hall and hitting the kid)
 	if (state_ != State::Windup && state_ != State::Attack) {
+		// A boss never turns aside for the kid; a Gremlin only when they are right on it (role engage).
+		const float engage = is_boss() ? -1.0f : Math::min(siege_->engage, role().engage);
 		const float dp = Vector2(player.x - pos.x, player.z - pos.z).length();
-		const bool near = !siege_->party && dp < siege_->engage + (foe_hall_ ? 0.0f : 2.0f) && std::abs(player.y - pos.y) < 3.0f;
-		foe_hall_ = !near;
-		// Phase 3: a barricade right in the way is attacked before anything else on the march.
+		// Section 3: it takes a swing at the kid, then carries on. After a swing (or kid_engage_max s of chasing) it
+		// leaves the kid be for kid_rest s, unless the kid is right on top of it.
+		const float reach_now = kid_rest_t_ > 0.0f ? Math::min(engage, 1.2f * k_) : engage;
+		const bool near = !siege_->party && engage > 0.0f && dp < reach_now + (foe_hall_ || foe_turret_ ? 0.0f : 2.0f * (kid_rest_t_ > 0.0f ? 0.0f : 1.0f)) &&
+				std::abs(player.y - pos.y) < 3.0f;
+		// Rattlebones, Mummy and Slime go after a turret when the defenses say one is in range (MonsterSiege::find_turret).
+		const bool may_turret = !near && !siege_->party && !is_boss() && role().targets_turrets && siege_->find_turret && turret_rest_t_ <= 0.0f;
+		if (!may_turret) {
+			foe_turret_ = false;
+		} else if (turret_look_t_ <= 0.0f) {
+			turret_look_t_ = 0.5f;
+			Vector3 tp;
+			foe_turret_ = siege_->find_turret(*this, pos, role().turret_range, tp);
+			if (foe_turret_) {
+				turret_ = tp;
+			}
+		}
+		foe_hall_ = !near && !foe_turret_;
+		// Phase 3: a barricade right in the way is attacked before the hall. Flyers and Ghosts pass it (role:
+		// ignores_barricades); a boss tramples it (MonsterSiege::trample); a Hopper or Spider leaps it when it can
+		// (MonsterSiege::leap_over, which looks further ahead), and chews it only when it cannot.
 		foe_block_ = -1;
 		const MonsterTuning &t = tuning(type_);
 		int id = -1;
 		Vector3 bp;
-		if (foe_hall_ && !siege_->party && siege_->blocker && !t.flying && !t.phase && siege_->blocker(pos, flow_wp_, id, bp)) {
+		if (foe_hall_ && !siege_->party && siege_->blocker && !t.flying && !t.phase && !role().ignores_barricades && !is_boss() &&
+				siege_->blocker(pos, flow_wp_, id, bp)) {
 			foe_block_ = id;
 			block_pt_ = bp;
 		}
+	}
+	if (foe_turret_) {
+		return turret_;
 	}
 	if (!foe_hall_) {
 		return player;
@@ -312,27 +407,37 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 }
 
 void Monster::begin_attack() {
-	const MonsterTuning &t = tuning(type_);
+	const MonsterTuning &t = tun_;
 	const Vector3 pos = get_global_position();
 	const Vector3 player = siege_ ? foe_ : world_->player_pos();
 	Vector3 to = player - pos;
+	if (march_charge_) {
+		to = flow_wp_ - pos; // (a Scarecrow's charge down the way ahead, not at anything)
+	}
 	to.y = 0.0f;
 	attack_dir_ = to.length() > 0.01f ? to.normalized() : Vector3(std::sin(yaw_), 0, std::cos(yaw_));
-	hit_landed_ = false;
+	hit_landed_ = march_charge_; // (nothing to hit)
 	airborne_attack_ = false;
 	Vector3 v = get_velocity();
 	switch (t.attack) {
 		case MonsterTuning::HOP:
 		case MonsterTuning::POUNCE: {
-			const float flat = Vector2(to.x, to.z).length();
-			const float hs = Math::clamp(flat / 0.62f, 2.0f, t.attack == MonsterTuning::POUNCE ? 9.0f : 7.0f);
+			// (a bigger tier leaps higher by jump_k_ and is in the air that much longer: the same landing spot)
+			float flat = Vector2(to.x, to.z).length();
+			float lo = 2.0f;
+			if (is_boss()) {
+				// (a boss walks through walls: it lands with its body's edge at what it leaps at, never inside it)
+				flat = Math::max(0.0f, flat - cap_radius_ - 0.5f);
+				lo = 0.0f;
+			}
+			const float hs = Math::clamp(flat / (0.62f * jump_k_), lo, (t.attack == MonsterTuning::POUNCE ? 9.0f : 7.0f) * k_);
 			v = attack_dir_ * hs;
-			v.y = t.attack == MonsterTuning::POUNCE ? 5.8f : 7.2f;
+			v.y = (t.attack == MonsterTuning::POUNCE ? 5.8f : 7.2f) * jump_k_;
 			airborne_attack_ = true;
 			break;
 		}
 		case MonsterTuning::THROW: {
-			Vector3 origin = pos + Vector3(0, (*world_->art)[type_].height * 0.9f, 0);
+			Vector3 origin = pos + Vector3(0, (*world_->art)[type_].height * 0.9f * scale_, 0);
 			Vector3 muzzle;
 			if (anim_ && anim_->muzzle(rig_, muzzle)) {
 				origin = muzzle; // the throwing hand or the mouth, when the animator has one
@@ -346,20 +451,28 @@ void Monster::begin_attack() {
 			if (world_->event) {
 				world_->event("throw", origin);
 			}
-			if (siege_ && foe_hall_) {
-				hall_hit_t_ = tt; // (thrown things only test the player: the hall takes the hit as it lands)
-				pending_block_ = foe_block_; // (or the barricade it was thrown at)
+			if (siege_ && (foe_hall_ || foe_turret_)) {
+				// (thrown things only test the player: the hall, a barricade or a turret takes the hit as it lands)
+				hall_hit_t_ = tt;
+				pending_turret_ = foe_turret_;
+				pending_block_ = foe_turret_ ? -1 : foe_block_;
 				hit_landed_ = true;
 			}
 			break;
 		}
 		case MonsterTuning::PUFF: {
-			world_->combat->puff(pos + Vector3(0, 0.5f, 0), Color(0.75f, 0.45f, 1.0f), 40, 4.0f);
-			world_->combat->puff(pos + Vector3(0, 0.3f, 0), Color(0.5f, 1.0f, 0.5f), 30, 3.0f);
+			world_->combat->puff(pos + Vector3(0, 0.5f * scale_, 0), Color(0.75f, 0.45f, 1.0f), 40, 4.0f * jump_k_);
+			world_->combat->puff(pos + Vector3(0, 0.3f * scale_, 0), Color(0.5f, 1.0f, 0.5f), 30, 3.0f * jump_k_);
 			if (world_->event) {
 				world_->event("puff", pos);
 			}
-			if (Vector2(player.x - pos.x, player.z - pos.z).length() < t.reach && std::abs(player.y - pos.y) < 2.0f) {
+			if (heal_puff_) {
+				// A Toadstool's healing puff on the march: the monsters round it, never anyone else.
+				heal_puff_ = false;
+				if (siege_ && siege_->heal_near) {
+					siege_->heal_near(*this, pos, role().heal_radius * k_);
+				}
+			} else if (Vector2(player.x - pos.x, player.z - pos.z).length() < t.reach && std::abs(player.y - pos.y) < 2.0f) {
 				land_hit(pos);
 			}
 			hit_landed_ = true;
@@ -374,17 +487,20 @@ void Monster::begin_attack() {
 
 // Per-attack motion while the attack plays out; returns to Recover when done.
 void Monster::attack_step(float dt, const Vector3 &player) {
-	const MonsterTuning &t = tuning(type_);
+	const MonsterTuning &t = tun_;
 	const Vector3 pos = get_global_position();
 	Vector3 v = get_velocity();
 	const float d = Vector2(player.x - pos.x, player.z - pos.z).length();
-	const bool close = d < t.reach && std::abs(player.y - pos.y) < 1.8f;
+	const bool close = d < t.reach && std::abs(player.y - pos.y) < 1.8f * k_;
 	bool done = false;
 	switch (t.attack) {
 		case MonsterTuning::LUNGE:
 		case MonsterTuning::GRAB: {
 			const float dur = t.attack == MonsterTuning::GRAB ? 0.35f : 0.25f;
-			const float sp = t.attack == MonsterTuning::GRAB ? 3.6f : t.speed * 2.0f;
+			float sp = t.attack == MonsterTuning::GRAB ? 3.6f * jump_k_ : t.speed * 2.0f;
+			if (is_boss() && d < cap_radius_ + 1.0f) {
+				sp = 0.0f; // (a boss walks through walls: it grabs from where it stands once it is up against it)
+			}
 			v.x = attack_dir_.x * sp;
 			v.z = attack_dir_.z * sp;
 			done = state_t_ > dur;
@@ -394,10 +510,17 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 		case MonsterTuning::POUNCE:
 			done = state_t_ > 0.15f && is_on_floor();
 			if (done) {
-				world_->combat->puff(pos + Vector3(0, 0.1f, 0), Color(0.8f, 0.82f, 0.95f), 10, 2.0f);
-				if (d < t.reach + 0.4f && !hit_landed_ && !(siege_ && foe_hall_)) {
-					world_->hurt_player(pos);
+				world_->combat->puff(pos + Vector3(0, 0.1f, 0), Color(0.8f, 0.82f, 0.95f), int(10 * k_), 2.0f * jump_k_);
+				if (d < t.reach + 0.4f * k_ && !hit_landed_ && !(siege_ && foe_hall_)) {
+					land_hit(pos); // (the kid; in a siege perhaps a turret)
 					hit_landed_ = true;
+				}
+				if (leaping_) {
+					leaping_ = false; // a Spider's leap over a trap: straight back to the march
+					cooldown_ = 0.2f;
+					set_state(State::Roam);
+					set_velocity(Vector3(0, v.y, 0));
+					return;
 				}
 			}
 			break;
@@ -408,31 +531,39 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 			done = state_t_ > 0.8f || hit_landed_;
 			break;
 		}
-		case MonsterTuning::CHARGE:
-			v.x = attack_dir_.x * 6.0f;
-			v.z = attack_dir_.z * 6.0f;
+		case MonsterTuning::CHARGE: {
+			// (a bigger tier's charge is longer-legged but heavier: its tier's speed share of the 6 m/s, x jump_k_)
+			const float cs = 6.0f * (tun_.speed / tuning(type_).speed) * jump_k_;
+			v.x = attack_dir_.x * cs;
+			v.z = attack_dir_.z * cs;
 			done = state_t_ > 1.1f || (state_t_ > 0.2f && get_real_velocity().length() < 2.0f);
 			if (state_t_ > 0.05f && int(state_t_ * 10.0f) != int((state_t_ - dt) * 10.0f)) {
 				world_->combat->puff(pos + Vector3(0, 0.1f, 0), Color(0.85f, 0.8f, 0.6f), 4, 1.0f);
 			}
 			break;
+		}
 		default:
 			done = state_t_ > 0.3f;
 	}
 	const bool at_hall = siege_ && foe_hall_;
 	if (!at_hall && close && !hit_landed_ && (t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::SWOOP ||
 										 t.attack == MonsterTuning::CHARGE || (airborne_attack_ && !is_on_floor()))) {
-		world_->hurt_player(pos);
+		land_hit(pos); // (the kid; in a siege perhaps a turret)
 		hit_landed_ = true;
 	}
 	set_velocity(v);
-	if (done && at_hall && !hit_landed_) {
-		// The hall stands still and is big: an attack made from the ring lands as it completes.
+	if (done && (at_hall || (siege_ && foe_turret_)) && !hit_landed_) {
+		// The hall (or a turret) stands still: an attack made from the ring lands as it completes.
 		land_hit(pos);
 		hit_landed_ = true;
 	}
 	if (done) {
 		cooldown_ = t.cooldown + rng_.range(0.0f, 0.8f) + (t.attack == MonsterTuning::CHARGE ? 1.2f : 0.0f);
+		if (siege_ && !foe_hall_ && !foe_turret_ && !march_charge_) {
+			kid_rest_t_ = 5.0f; // its swing at the kid is made: it carries on to the hall
+			kid_engage_t_ = 0.0f;
+		}
+		march_charge_ = false;
 		set_state(State::Recover);
 	}
 }
@@ -447,11 +578,23 @@ void Monster::physics_step(double delta) {
 	if (!world_) {
 		return;
 	}
-	const MonsterTuning &t = tuning(type_);
+	const MonsterTuning &t = tun_;
 	state_t_ += dt;
 	cooldown_ = Math::max(0.0f, cooldown_ - dt);
 	const Vector3 pos = get_global_position();
-	// (a siege's foe is the player close by, else the hall; without one, always the player)
+	if (siege_) {
+		turret_look_t_ -= dt;
+		turret_rest_t_ -= dt;
+		leap_look_t_ -= dt;
+		kid_rest_t_ -= dt;
+		// (chasing the kid for long enough counts as its swing: then on to the hall)
+		kid_engage_t_ = !foe_hall_ && !foe_turret_ ? kid_engage_t_ + dt : 0.0f;
+		if (kid_engage_t_ > 6.0f) {
+			kid_engage_t_ = 0.0f;
+			kid_rest_t_ = 5.0f;
+		}
+	}
+	// (a siege's foe is the player close by, a turret its role goes after, else the hall; without one, the player)
 	const Vector3 player = siege_ ? siege_foe(pos, world_->player_pos()) : world_->player_pos();
 	foe_ = player;
 	Vector3 to = player - pos;
@@ -463,25 +606,35 @@ void Monster::physics_step(double delta) {
 	const bool chasing = siege_ ? true : dist < t.aggro; // (a siege marches at full speed)
 	chasing_ = chasing;
 	const bool at_hall = siege_ && foe_hall_;
-	// (a barricade in the way is attacked from close by, whatever the attack)
-	const float standoff = siege_ ? (foe_block_ >= 0 ? Math::min(siege_standoff(t), 1.0f) : siege_standoff(t)) : 0.0f;
+	// The ring round the hall a monster attacks from grows with its size (a thrower's only by half again); a
+	// barricade in the way is attacked from close by, whatever the attack.
+	const float kr = t.attack == MonsterTuning::THROW ? Math::min(k_, 1.5f) : k_;
+	const float standoff = siege_ ? (foe_block_ >= 0 ? Math::min(siege_standoff(t), 1.0f) * k_ : siege_standoff(t) * kr) : 0.0f;
 	if (siege_) {
 		age_ += dt;
 		flinch_t_ += dt;
-		if (at_hall && foe_block_ < 0 && reached_at_ < 0.0f && dist <= standoff + 0.6f && state_ != State::Dying) {
+		if (at_hall && foe_block_ < 0 && reached_at_ < 0.0f && dist <= standoff + 0.6f * k_ && state_ != State::Dying) {
 			reached_at_ = age_;
 		}
 		if (hall_hit_t_ >= 0.0f) {
 			hall_hit_t_ -= dt;
 			if (hall_hit_t_ < 0.0f && !dead_ && !siege_->party) {
 				// the thrown bone or goo arrives
-				if (pending_block_ >= 0) {
+				if (pending_turret_) {
+					if (siege_->hit_turret) {
+						siege_->hit_turret(*this, turret_, role().role);
+					}
+					turret_hits_++;
+					turret_rest_t_ = 8.0f;
+					foe_turret_ = false;
+				} else if (pending_block_ >= 0) {
 					if (siege_->hit_blocker) {
-						siege_->hit_blocker(pending_block_, siege_->hall_damage, type_, pos);
+						siege_->hit_blocker(pending_block_, hall_damage_, type_, pos);
 					}
 				} else if (siege_->hit_hall) {
-					siege_->hit_hall(pos, siege_->hall_damage, type_);
+					siege_->hit_hall(pos, hall_damage_, type_);
 				}
+				pending_turret_ = false;
 				pending_block_ = -1;
 			}
 		}
@@ -496,7 +649,11 @@ void Monster::physics_step(double delta) {
 			stun_t_ -= dt;
 			if (state_ != State::Dying && state_ != State::Rise && state_ != State::Hurt) {
 				set_state(State::Hurt); // held where it stands (the Hurt state lasts while stunned)
+				leaping_ = false;
 			}
+		}
+		if (is_boss() && !dead_ && !siege_->party && state_ != State::Rise) {
+			siege_abilities(dt, pos);
 		}
 	}
 
@@ -555,12 +712,76 @@ void Monster::physics_step(double delta) {
 						v.y = 4.2f; // the monsters celebrate
 					}
 				} else if (dist > standoff) {
-					flow_t_ -= dt;
-					if (flow_t_ <= 0.0f || Vector2(flow_wp_.x - pos.x, flow_wp_.z - pos.z).length() < 0.7f) {
-						flow_wp_ = !siege_->flow ? player : siege_->flow(pos, player);
-						flow_t_ = 0.22f + float(anim_seed_ % 5u) * 0.02f;
+					// A boss walks its avenue (a polyline to the hall), every other monster the flow field.
+					while (avenue_i_ < avenue_.size()) {
+						const Vector3 &a = avenue_[avenue_i_];
+						const bool last = avenue_i_ + 1 == avenue_.size();
+						Vector3 seg = last ? Vector3() : avenue_[avenue_i_ + 1] - a;
+						seg.y = 0.0f;
+						const Vector3 rel(pos.x - a.x, 0.0f, pos.z - a.z);
+						// (reached, or already past it along the next leg)
+						if (rel.length() < 1.5f + cap_radius_ || (!last && seg.length() > 0.01f && rel.dot(seg) > 0.0f)) {
+							avenue_i_++;
+						} else {
+							break;
+						}
+					}
+					if (avenue_i_ < avenue_.size()) {
+						flow_wp_ = avenue_[avenue_i_];
+					} else {
+						flow_t_ -= dt;
+						if (flow_t_ <= 0.0f || Vector2(flow_wp_.x - pos.x, flow_wp_.z - pos.z).length() < 0.7f * k_) {
+							flow_wp_ = !siege_->flow ? player : siege_->flow(pos, player);
+							flow_t_ = 0.22f + float(anim_seed_ % 5u) * 0.02f;
+						}
 					}
 					go = flow_wp_ - pos;
+					// Roles on the march (section 3), each when it is rested and in the open:
+					if (state_ == State::Roam && cooldown_ <= 0.0f && !is_boss()) {
+						const MonsterRoleInfo &ri = role();
+						const Vector3 flat_go(go.x, 0.0f, go.z);
+						if (ri.barricade_mult > 1.0f && t.attack == MonsterTuning::CHARGE && dist > standoff + 6.0f * k_ && flat_go.length() > 3.0f * k_) {
+							// Scarecrow: charges straight down the way ahead, then stands there dizzy.
+							march_charge_ = true;
+							set_state(State::Windup);
+							if (world_->event) {
+								world_->event("telegraph", pos);
+							}
+						} else if (ri.heal_radius > 0.0f && turret_look_t_ <= 0.0f) {
+							// Toadstool: a spore puff when a monster near it is hurt.
+							turret_look_t_ = 0.5f;
+							if (siege_->hurt_ally_near && siege_->heal_near && siege_->hurt_ally_near(*this, pos, ri.heal_radius * k_)) {
+								heal_puff_ = true;
+								set_state(State::Windup);
+								if (world_->event) {
+									world_->event("telegraph", pos);
+								}
+							}
+						}
+					}
+					if (state_ == State::Roam && can_vault() && siege_->leap_over && leap_look_t_ <= 0.0f && is_on_floor() && !is_boss()) {
+						// Spider: pounces over a trap tile or barricade just ahead (the defenses say where to land).
+						leap_look_t_ = 0.25f;
+						const Vector3 dir = Vector3(go.x, 0.0f, go.z).length() > 0.01f ? Vector3(go.x, 0.0f, go.z).normalized() : Vector3(std::sin(yaw_), 0, std::cos(yaw_));
+						Vector3 land;
+						if (siege_->leap_over(*this, pos, dir, land)) {
+							const float T = 0.7f * jump_k_;
+							Vector3 hv = land - pos;
+							const float up = hv.y;
+							hv.y = 0.0f;
+							attack_dir_ = hv.length() > 0.01f ? hv.normalized() : dir;
+							v = hv / T;
+							v.y = 0.5f * GRAVITY * T + up / T;
+							leaping_ = true;
+							airborne_attack_ = true;
+							hit_landed_ = true; // (a leap hurts nobody)
+							leaps_++;
+							set_state(State::Attack);
+							if (world_->event) {
+								world_->event("pounce", pos);
+							}
+						}
+					}
 				}
 			} else {
 				goal_t_ -= dt;
@@ -599,31 +820,32 @@ void Monster::physics_step(double delta) {
 			}
 			bool in_range = false;
 			switch (t.attack) {
+				// (k_: the ranges grow with the tier's size; 1 in every other mode)
 				case MonsterTuning::LUNGE:
 				case MonsterTuning::GRAB:
-					in_range = dist < t.reach + 1.3f;
+					in_range = dist < t.reach + 1.3f * k_;
 					break;
 				case MonsterTuning::HOP:
-					in_range = dist < 4.2f && dist > 0.8f;
+					in_range = dist < 4.2f * k_ && dist > 0.8f * k_;
 					break;
 				case MonsterTuning::POUNCE:
-					in_range = dist < 7.0f && dist > 2.2f;
+					in_range = dist < 7.0f * k_ && dist > 2.2f * k_;
 					break;
 				case MonsterTuning::SWOOP:
-					in_range = dist < 6.0f;
+					in_range = dist < 6.0f * k_;
 					break;
 				case MonsterTuning::THROW:
-					in_range = dist > 3.5f && dist < 12.0f;
+					in_range = dist > 3.5f * kr && dist < 12.0f * kr;
 					break;
 				case MonsterTuning::CHARGE:
-					in_range = dist < 12.0f && dist > 2.0f;
+					in_range = dist < 12.0f * k_ && dist > 2.0f * k_;
 					break;
 				case MonsterTuning::PUFF:
-					in_range = dist < 2.4f;
+					in_range = dist < 2.4f * k_;
 					break;
 			}
 			if (at_hall) {
-				in_range = !siege_->party && dist <= standoff + 0.6f; // in the ring round the hall
+				in_range = !siege_->party && dist <= standoff + 0.6f * k_; // in the ring round the hall
 			} else if (siege_ && siege_->party) {
 				in_range = false;
 			}
@@ -661,8 +883,8 @@ void Monster::physics_step(double delta) {
 					if (is_on_floor()) {
 						h = h.move_toward(Vector3(), 30.0f * dt);
 						if (hop_t_ <= 0.0f && desired.length() > 0.1f && !(siege_ && sticky_)) {
-							h = desired * 1.4f;
-							v.y = 5.0f;
+							h = desired * (is_boss() ? 1.05f : 1.4f); // (King Pumpkin: on average its table speed)
+							v.y = 5.0f * jump_k_;
 							hop_t_ = rng_.range(0.45f, 0.75f);
 						}
 					}
@@ -683,12 +905,27 @@ void Monster::physics_step(double delta) {
 	if (dt > 0.0f) {
 		accel_ = anim::damp(accel_, (get_velocity() - v_before) / dt, 0.05f, dt);
 	}
-	// Stuck against something while trying to move: hop, and pick a new way round.
-	if (!t.flying && state_ == State::Roam && desired.length() > 0.5f && get_real_velocity().length() < 0.4f) {
+	// Bosses: a landing after a hop (King Pumpkin's shockwave; every boss shakes the ground).
+	if (siege_ && is_boss()) {
+		const bool floor = is_on_floor();
+		air_t_ = floor ? 0.0f : air_t_ + dt;
+		if (floor && !was_floor_ && !dead_ && !siege_->party) {
+			if (world_->event) {
+				world_->event("boss_land", pos);
+			}
+			if (spec_.boss == DefendBoss::KingPumpkin && siege_->stomp) {
+				siege_->stomp(*this, pos, BOSS_SHOCKWAVE_RADIUS);
+			}
+		}
+		was_floor_ = floor || air_t_ < 0.2f; // (a step off a kerb is not a landing)
+	}
+	// Stuck against something while trying to move: hop, and pick a new way round. (Slow monsters: "stuck" is
+	// a third of their own speed, never more than 0.4 m/s.)
+	if (!t.flying && state_ == State::Roam && desired.length() > Math::min(0.5f, t.speed * 0.4f) && get_real_velocity().length() < Math::min(0.4f, t.speed * 0.35f)) {
 		stuck_t_ += dt;
 		if (stuck_t_ > 0.5f && is_on_floor()) {
 			Vector3 vv = get_velocity();
-			vv.y = 5.5f;
+			vv.y = 5.5f * jump_k_;
 			set_velocity(vv);
 			goal_ = pos + Vector3(-desired.z, 0, desired.x).normalized() * rng_.range(-4.0f, 4.0f);
 			goal_t_ = 1.2f;
@@ -720,9 +957,13 @@ void Monster::_process(double delta) {
 	}
 	anim_t_ += dt;
 	since_hit_ += dt;
-	const MonsterTuning &t = tuning(type_);
+	const MonsterTuning &t = tun_;
+	if (bar_.attached()) {
+		bar_.set_value(hp_, max_hp_);
+		bar_.update(dt);
+	}
 	// Far from the camera (checked a few times a second): animators that allow it are posed every
-	// third frame and skip their springs, blinks and look-at.
+	// third frame and skip their springs, blinks and look-at. (A bigger tier is "far" that much further off.)
 	lod_check_ -= dt;
 	if (lod_check_ <= 0.0f) {
 		lod_check_ = 0.3f;
@@ -730,7 +971,8 @@ void Monster::_process(double delta) {
 		if (anim_->distance_lod()) {
 			if (const Viewport *vp = get_viewport()) {
 				if (const Camera3D *cam = vp->get_camera_3d()) {
-					far_ = cam->get_global_position().distance_squared_to(get_global_position()) > MONSTER_LOD_DISTANCE * MONSTER_LOD_DISTANCE;
+					const float lod_d = MONSTER_LOD_DISTANCE * scale_;
+					far_ = cam->get_global_position().distance_squared_to(get_global_position()) > lod_d * lod_d;
 				}
 			}
 		}
@@ -769,30 +1011,44 @@ void Monster::_process(double delta) {
 		in.dt = lod_dt_;
 		in.t = anim_t_;
 		in.yaw = yaw_;
-		in.speed = Vector2(vel.x, vel.z).length();
-		in.vel_local = facing.xform_inv(vel);
-		in.accel_local = facing.xform_inv(accel_);
-		in.player_local = facing.xform_inv((siege_ ? foe_ : world_->player_pos()) - get_global_position()); // (a siege: the hall, or the kid close by)
+		// A bigger tier's animator sees the world in its model's own units: every length divided by the scale
+		// (a similarity about the world origin, so a foot planted in it stays planted on screen). Its clocks stay
+		// real, so a Huge monster walks with long slow strides at its true speed: heavy, never slow motion.
+		const float inv = 1.0f / scale_;
+		in.speed = Vector2(vel.x, vel.z).length() * inv;
+		in.vel_local = facing.xform_inv(vel) * inv;
+		in.accel_local = facing.xform_inv(accel_) * inv;
+		in.player_local = facing.xform_inv((siege_ ? foe_ : world_->player_pos()) - get_global_position()) * inv; // (a siege: the hall, or the kid close by)
 		in.attack_dir_local = facing.xform_inv(attack_dir_);
 		in.hit_dir_local = facing.xform_inv(hit_dir_);
 		in.hop_in = t.hops ? Math::max(0.0f, hop_t_) : 0.0f;
 		in.on_floor = is_on_floor();
 		in.chasing = chasing_;
-		in.origin_world = get_global_position();
+		in.origin_world = get_global_position() * inv;
 		in.ground = world_->ground ? &world_->ground : nullptr;
+		if (scale_ != 1.0f && world_->ground) {
+			if (!anim_ground_) {
+				anim_ground_ = [this](float x, float z) -> float { return world_->ground(x * scale_, z * scale_) / scale_; };
+			}
+			in.ground = &anim_ground_;
+		}
 		if (!surface_) {
 			surface_ = [this](float x, float z, float y) -> float {
+				const float s = scale_; // (x1 in every other mode: the query is exactly as it always was)
+				x *= s;
+				z *= s;
+				y *= s;
 				const float g = world_->ground ? world_->ground(x, z) : y;
 				const Ref<World3D> w3 = get_world_3d();
 				if (PhysicsDirectSpaceState3D *space = w3.is_valid() ? w3->get_direct_space_state() : nullptr) {
 					// structures (4: kerbs, sidewalks, porches) and the ground mesh (8); never the kid or a monster
-					Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(Vector3(x, Math::max(y, g) + 0.7f, z), Vector3(x, Math::min(y, g) - 0.7f, z), 4 | 8);
+					Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(Vector3(x, Math::max(y, g) + 0.7f * s, z), Vector3(x, Math::min(y, g) - 0.7f * s, z), 4 | 8);
 					const Dictionary hit = space->intersect_ray(q);
 					if (!hit.is_empty()) {
-						return float(Vector3(hit["position"]).y);
+						return float(Vector3(hit["position"]).y) / s;
 					}
 				}
-				return g;
+				return g / s;
 			};
 		}
 		in.surface = &surface_;
@@ -810,7 +1066,8 @@ void Monster::_process(double delta) {
 	// monster's animator is skipped: otherwise the monster judders against the camera.
 	{
 		Transform3D drawn = anim_root_;
-		drawn.origin += get_global_transform().basis.xform_inv(tick_smooth_.offset(get_global_position()));
+		// (world metres: under the tier's scale node, in the model's units)
+		drawn.origin += get_global_transform().basis.xform_inv(tick_smooth_.offset(get_global_position())) / scale_;
 		visual_->set_transform(drawn);
 	}
 	// Review aid (TOT_MONSTER_TEST, festival_game.cpp): where this monster is drawn on screen this frame,
@@ -841,12 +1098,18 @@ void Monster::_process(double delta) {
 
 void Monster::siege_stun(float seconds) {
 	if (siege_ && !dead_) {
+		if (is_boss()) {
+			siege_slow(0.5f, seconds, false); // (section 3: a boss never flinches; held is slowed, at half strength)
+			return;
+		}
 		stun_t_ = Math::max(stun_t_, seconds);
 	}
 }
 
 void Monster::siege_slow(float factor, float seconds, bool sticky) {
 	if (siege_ && !dead_) {
+		// The tier's resistance: a boss feels every slow at half strength (section 3).
+		factor = 1.0f - (1.0f - factor) * (1.0f - slow_resist());
 		slow_ = slow_t_ > 0.0f ? Math::min(slow_, factor) : factor;
 		slow_t_ = Math::max(slow_t_, seconds);
 		sticky_ = sticky_ || sticky;
@@ -869,7 +1132,11 @@ bool Monster::siege_hit(float damage, const Vector3 &from, float knock, bool by_
 		return true;
 	}
 	// Section 3: a rapid-fire turret must not freeze a lane. The tier's rule decides whether this hit stops it.
-	if ((state_ != State::Attack || tuning(type_).attack != MonsterTuning::CHARGE) && siege_flinches(tier_, damage, by_player, flinch_t_)) {
+	if (bar_.attached()) {
+		bar_.set_value(hp_, max_hp_);
+	}
+	// (a leap in the air is never cut short: it lands where it was going)
+	if ((state_ != State::Attack || (tuning(type_).attack != MonsterTuning::CHARGE && !leaping_)) && siege_flinches(spec_.tier, damage, by_player, flinch_t_)) {
 		flinch_t_ = 0.0f;
 		flinches_++;
 		knock_ = away * knock + Vector3(0, tuning(type_).flying ? 0.0f : 3.5f * knock / 5.0f, 0);
@@ -914,16 +1181,46 @@ void Monster::die(bool reward) {
 	set_state(State::Dying);
 	set_collision_layer(0);
 	const Vector3 p = target_point();
-	world_->combat->puff(p, tuning(type_).color, 26, 4.0f);
+	const float big = Math::min(scale_, 3.0f); // (a bigger tier pops bigger: x1 in every other mode)
+	world_->combat->puff(p, tuning(type_).color, int(26 * big), 4.0f * jump_k_);
+	bar_.set_hidden(true);
 	if (world_->event) {
 		world_->event(reward ? "monster_die" : "monster_vanish", p);
 	}
 	// Pinata pop: a handful of candy (3 to 5, now and then a chocolate) bursting out in a shower of the
-	// candy magic sparkles.
+	// candy magic sparkles. (Defend Town Hall: the tier's fixed drop, section 3; the draws are made all the same.)
 	if (reward && world_->drop_candy) {
-		world_->drop_candy(p, rng_.irange(3, 5) + (rng_.chance(0.15f) ? 5 : 0));
+		const int n = rng_.irange(3, 5) + (rng_.chance(0.15f) ? 5 : 0);
+		world_->drop_candy(p, siege_ ? drop_ : n);
 		if (Vfx *v = Vfx::get()) {
-			v->candy_sparkles(p, Color(1.0f, 0.75f, 0.3f), 40, 4.0f, 1.1f, 1.2f);
+			v->candy_sparkles(p, Color(1.0f, 0.75f, 0.3f), int(40 * big), 4.0f * jump_k_, 1.1f * jump_k_, 1.2f * jump_k_);
+		}
+	}
+	// A Big (or Huge) Slime splits in two of the tier below (section 3).
+	if (reward && siege_ && siege_->split && role().splits && !is_boss() && (spec_.tier == MonsterTier::Big || spec_.tier == MonsterTier::Huge)) {
+		siege_->split(*this, get_global_position());
+	}
+}
+
+// Boss abilities on the march (section 3): every boss flattens what is underfoot; The Wrapped One wraps the
+// turrets round it, The Broodmother drops spider packs. (King Pumpkin's landing ring is in physics_step.)
+void Monster::siege_abilities(float dt, const Vector3 &pos) {
+	trample_t_ -= dt;
+	if (trample_t_ <= 0.0f && siege_->trample) {
+		trample_t_ = 0.2f;
+		const Vector3 fwd(std::sin(yaw_), 0.0f, std::cos(yaw_));
+		siege_->trample(*this, pos + fwd * cap_radius_, cap_radius_ * 1.3f);
+	}
+	ability_t_ += dt;
+	if (spec_.boss == DefendBoss::WrappedOne && ability_t_ >= BOSS_WRAP_EVERY) {
+		ability_t_ = 0.0f;
+		if (siege_->wrap) {
+			siege_->wrap(*this, pos, BOSS_WRAP_RADIUS, BOSS_WRAP_SECS);
+		}
+	} else if (spec_.boss == DefendBoss::Broodmother && ability_t_ >= BOSS_BROOD_EVERY) {
+		ability_t_ = 0.0f;
+		if (siege_->brood) {
+			siege_->brood(*this, pos, BOSS_BROOD_PACK);
 		}
 	}
 }

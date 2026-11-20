@@ -322,6 +322,9 @@ func world_started(seed: int) -> void:
 		_defend_panel.visible = false
 		_area_panel.visible = _candy_panel.visible
 		_defend_hp = -1.0
+		if _boss_panel:
+			_boss_panel.visible = false
+			_boss_hp = -1.0
 	_last_value = 0
 	_hint_t = 10.0
 	_hint.modulate.a = 1.0
@@ -518,6 +521,110 @@ func set_defend(d: Dictionary) -> void:
 	_defend_template = line
 	_defend_line.text = Settings.prompts(line)
 	_defend_line.visible = line != ""
+	_defend_extra(d)
+
+
+# ---- Defend Town Hall phase 5: the "Next:" line in the panel and the boss's wide bar across the top.
+var _defend_next: Label
+var _boss_panel: PanelContainer
+var _boss_name: Label
+var _boss_fill: ColorRect
+var _boss_trail: ColorRect
+var _boss_hp := -1.0
+var _boss_trail_f := 1.0
+
+
+func _build_defend_extra() -> void:
+	_defend_next = _label(17, Color(0.95, 0.8, 1.0))
+	_defend_next.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_defend_next.custom_minimum_size = Vector2(340, 0)
+	_defend_next.visible = false
+	_defend_line.get_parent().add_child(_defend_next)
+	# The boss bar: a wide plum pill at the top centre, the name above a long segmented track.
+	_boss_panel = _pill(Color(0.86, 0.38, 1.0))
+	_boss_panel.anchor_left = 0.5
+	_boss_panel.anchor_right = 0.5
+	_boss_panel.offset_left = -330
+	_boss_panel.offset_right = 330
+	_boss_panel.offset_top = 22
+	_boss_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_boss_panel.visible = false
+	_boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE # (_pill already put it under the HUD's root)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	_boss_panel.add_child(col)
+	_boss_name = _display_label(24, Color(0.97, 0.85, 1.0))
+	_boss_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(_boss_name)
+	var bar := PanelContainer.new()
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.05, 0.02, 0.1, 0.9)
+	track.set_corner_radius_all(10)
+	track.border_color = Color(0.86, 0.38, 1.0, 0.7)
+	track.set_border_width_all(2)
+	bar.add_theme_stylebox_override("panel", track)
+	bar.custom_minimum_size = Vector2(620, 24)
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(bar)
+	var inner := Control.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.clip_contents = true
+	bar.add_child(inner)
+	_boss_trail = ColorRect.new()
+	_boss_trail.color = Color(1.0, 0.9, 0.75)
+	_boss_trail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_trail.anchor_bottom = 1.0
+	_boss_trail.offset_left = 3
+	_boss_trail.offset_top = 3
+	_boss_trail.offset_bottom = -3
+	inner.add_child(_boss_trail)
+	_boss_fill = ColorRect.new()
+	_boss_fill.color = Color(0.86, 0.38, 1.0)
+	_boss_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_fill.anchor_bottom = 1.0
+	_boss_fill.offset_left = 3
+	_boss_fill.offset_top = 3
+	_boss_fill.offset_bottom = -3
+	inner.add_child(_boss_fill)
+	# Notches every tenth, so the long bar reads in chunks.
+	for i in range(1, 10):
+		var notch := ColorRect.new()
+		notch.color = Color(0.05, 0.02, 0.1, 0.55)
+		notch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		notch.anchor_left = i / 10.0
+		notch.anchor_right = i / 10.0
+		notch.anchor_bottom = 1.0
+		notch.offset_right = 2
+		inner.add_child(notch)
+
+
+## From set_defend: {next: "Next: ..." during setup} and {boss: {name, hp, max}} while a boss is out.
+func _defend_extra(d: Dictionary) -> void:
+	if _defend_next == null:
+		_build_defend_extra()
+	var nxt := str(d.get("next", ""))
+	_defend_next.text = nxt
+	_defend_next.visible = nxt != ""
+	var b: Dictionary = d.get("boss", {})
+	if b.is_empty():
+		_boss_panel.visible = false
+		_boss_hp = -1.0
+		return
+	_boss_panel.visible = _candy_panel.visible
+	_boss_name.text = str(b.get("name", "Boss"))
+	var hp := float(b.get("hp", 0.0))
+	var f := clampf(hp / maxf(1.0, float(b.get("max", 1.0))), 0.0, 1.0)
+	_boss_fill.anchor_right = f
+	_boss_fill.offset_right = -3.0 if f > 0.01 else 0.0
+	if _boss_hp < 0.0 or f > _boss_trail_f:
+		_boss_trail_f = f
+	elif f < _boss_trail_f:
+		# The pale chunk just lost drains after the fill (a tween per update would stack: ease it here).
+		_boss_trail_f = maxf(f, _boss_trail_f - 0.02)
+	_boss_trail.anchor_right = _boss_trail_f
+	_boss_trail.offset_right = -3.0 if _boss_trail_f > 0.01 else 0.0
+	_boss_fill.color = Color(0.86, 0.38, 1.0).lerp(Color(1, 1, 1), 0.5) if _boss_hp >= 0.0 and hp < _boss_hp else Color(0.86, 0.38, 1.0)
+	_boss_hp = hp
 
 
 ## The Town Hall: a little columned hall with a pediment and steps (the mode card and the HUD).
