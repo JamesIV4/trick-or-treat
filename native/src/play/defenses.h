@@ -1,6 +1,8 @@
 #pragma once
-// Defend Town Hall's defenses (docs/design/defend-town-hall.md, sections 5 and 6), phase 3: the first four
-// (Jack-o'-Blaster, Snap Trap, Goop Cauldron, Hay Barricade) with three tiers each. Three parts:
+// Defend Town Hall's defenses (docs/design/defend-town-hall.md, sections 5 and 6): phase 3's first four
+// (Jack-o'-Blaster, Snap Trap, Goop Cauldron, Hay Barricade) and phase 5's other nine (Spark Coil, Gumball Mortar,
+// Moonbeam Lantern, Taffy Patch, Boing Pad, Pumpkin Mine, Scarecrow Decoy, Boo Balloon, Porch Lantern), three
+// tiers each. Three parts:
 //   - the catalogue: prices, unlocks and per-tier numbers (pure data);
 //   - the placement rules (pure: the forgiving overlap check and its slide, section 6);
 //   - the models: procedural MeshBuilder props in the shared palette, with the parts that move (a turret's
@@ -20,7 +22,8 @@
 
 namespace tot {
 
-enum class DefenseKind : int { Blaster, SnapTrap, Goop, Barricade, Count };
+// (append only: the hall menu's ids are "def:<index>")
+enum class DefenseKind : int { Blaster, SnapTrap, Goop, Barricade, Spark, Mortar, Moonbeam, Taffy, Boing, Mine, Decoy, Boo, Lantern, Count };
 constexpr int DEFENSE_KINDS = int(DefenseKind::Count);
 enum class DefenseFamily { Turret, Trap, Device };
 
@@ -60,6 +63,61 @@ struct GoopStats {
 GoopStats goop_stats(int tier);
 float barricade_hp(int tier);
 float barricade_thorns(int tier); // damage back to each attacker per hit (tier 3)
+// Phase 5's other nine (section 5). Bursts ("a 3 m burst") are radii, as the Blaster's "(2 m)" burst is.
+struct SparkStats {
+	float range, every, damage;
+	int chain; // monsters per discharge (the first and its arcs)
+	float hop; // the furthest an arc jumps from one monster to the next
+	float stun; // tier 3: on Normals
+};
+SparkStats spark_stats(int tier);
+struct MortarStats {
+	float min_range, range, every, damage, radius;
+	int bursts; // tier 3: the shell splits into three
+	float scatter; // unmanned: lands up to this far off (manned: on the mark)
+	float split; // how far the side bursts land from the middle one
+};
+MortarStats mortar_stats(int tier);
+struct MoonStats {
+	float range, dps_min, dps_max, ramp; // damage a second grows from min to max over `ramp` seconds on one target
+	float slow; // tier 3: the share of its target's speed taken away
+};
+MoonStats moon_stats(int tier);
+struct TaffyStats {
+	float slow;
+	int uses; // monsters it holds before it wears out
+	bool root; // tier 3: roots hoppers and leapers
+	float root_t;
+};
+TaffyStats taffy_stats(int tier);
+struct BoingStats {
+	float fling, recharge, land_damage, kid_bounce; // kid_bounce: the launch speed of the kid's bounce on it
+};
+BoingStats boing_stats(int tier);
+struct MineStats {
+	float damage, radius, fuse;
+};
+MineStats mine_stats(int tier);
+struct DecoyStats {
+	float radius, hp;
+	bool burst; // tier 3: bursts into straw when destroyed
+	float burst_r, burst_stun;
+};
+DecoyStats decoy_stats(int tier);
+struct BooStats {
+	float every, radius, normal_t, big_t;
+};
+BooStats boo_stats(int tier);
+struct LanternStats {
+	float radius, rate, range; // multipliers for turrets within radius
+};
+LanternStats lantern_stats(int tier);
+// Hit points of things monsters attack (barricades, the decoy); 0 for everything else.
+float defense_hp(DefenseKind k, int tier);
+// Turrets: the listed reach and shots a second (unmanned, no Porch Lantern).
+float turret_base_range(DefenseKind k, int tier);
+float turret_base_rate(DefenseKind k, int tier);
+float turret_min_range(DefenseKind k, int tier);
 
 constexpr float DEFENSE_BASE_R = 0.8f; // a turret's or device's solid round base (1.6 m across)
 constexpr float DEFENSE_CORE_R = 0.5f; // its core for the overlap check
@@ -99,6 +157,13 @@ struct DefenseModel {
 	godot::Node3D *spoon = nullptr; // Goop Cauldron: the catapult spoon (x: 0 at rest, flung forward)
 	godot::Node3D *goo = nullptr; // Goop Cauldron: the bubbling goo surface
 	godot::Node3D *seat = nullptr; // turrets: where the kid sits to man it (+Z its facing)
+	// Phase 5: a part that squashes, sways or swells (the Boing Pad's mat, the decoy, the balloon, the taffy, the
+	// mine's pumpkin) and one that spins or swings (the coil's crown, the lantern); `ready`: the Boing Pad's
+	// charged lamp (shown while it is ready).
+	godot::Node3D *bob = nullptr;
+	godot::Node3D *spin = nullptr;
+	godot::Node3D *ready = nullptr;
+	float bar_y = 0.0f; // where a health bar sits (0: over a barricade)
 	std::vector<godot::MeshInstance3D *> meshes;
 };
 // `asset` instantiates a published model by id (the cauldron, the hay bale), or null.

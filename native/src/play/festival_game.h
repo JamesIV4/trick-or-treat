@@ -40,6 +40,7 @@ class RideOnCar;
 struct Area;
 struct DefendGroup;
 struct DefendItem;
+struct DefendShot;
 struct DefendKitItem;
 
 class FestivalGame : public godot::Node3D {
@@ -319,6 +320,24 @@ private:
 	float defend_surface(float x, float z, float y);
 	godot::Node3D *defend_preview(int kind, int tier);
 	void defend_set_glow(DefendItem &it, bool on);
+	// Phase 5 (festival_defend_catalogue.cpp): the other nine defenses in the field (Spark Coil, Gumball Mortar,
+	// Moonbeam Lantern, Taffy Patch, Boing Pad, Pumpkin Mine, Scarecrow Decoy, Boo Balloon, Porch Lantern).
+	void defend_catalogue_init(DefendItem &it); // after placing or upgrading (the Boing Pad's bounce, the lantern's ring)
+	void defend_catalogue_fx(float dt); // before the items: Porch Lantern buffs, arcs, flung monsters landing
+	void defend_catalogue_step(DefendItem &it, float dt); // one of the nine, each frame
+	bool defend_turret_track(DefendItem &it, float dt, bool sticky); // pick, aim; true: fire now
+	float defend_turret_range(const DefendItem &it) const; // with a Porch Lantern's buff
+	float defend_turret_rate(const DefendItem &it) const; // shots a second: manned and Porch Lantern buffs
+	bool defend_turret_can_hit(const DefendItem &it, const Monster *m) const;
+	void defend_spark_discharge(DefendItem &it);
+	void defend_mortar_fire(DefendItem &it);
+	bool defend_mortar_step(DefendShot &s, float dt); // a shell in flight: true when it burst
+	void defend_decoy_hit(DefendItem &it, float damage, const godot::Vector3 &from);
+	bool defend_taunt(const godot::Vector3 &pos, int &id, godot::Vector3 &point);
+	godot::Vector3 defend_up_path(const godot::Vector3 &from, float metres) const; // back up the path (the flow field uphill)
+	void defend_arc(const godot::Vector3 &a, const godot::Vector3 &b);
+	// --defend-test=catalogue and catalogue_look (festival_defend_catalogue_test.cpp): true when finished.
+	bool defend_catalogue_test(const godot::String &name, float dt, const std::function<void(bool, const godot::String &)> &check);
 	struct DefendTest;
 	DefendTest *defend_test_ = nullptr;
 	void defend_test_start(const godot::String &name);

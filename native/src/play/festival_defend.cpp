@@ -98,6 +98,8 @@ void FestivalGame::defend_begin(int64_t seed) {
 			defend_blocker_hit(id, damage, type, from);
 		}
 	};
+	// Phase 5: Scarecrow Decoys taunt ground monsters near them (their hits come through hit_blocker).
+	D.siege.taunt = [this](const Vector3 &pos, int &id, Vector3 &point) { return defend_ && defend_taunt(pos, id, point); };
 	D.setup_id = 1;
 }
 
@@ -581,7 +583,7 @@ void FestivalGame::defend_interact(float dt) {
 				Vector3 f(l.x, 0, l.z);
 				near = f.length() > DEFENSE_BASE_R ? f.normalized() * DEFENSE_BASE_R : f;
 				top = 2.0f;
-			} else if (it.kind == DefenseKind::SnapTrap) {
+			} else if (it.kind != DefenseKind::Barricade) { // (the traps' 3 m squares)
 				near = Vector3(Math::clamp(l.x, -TRAP_HALF, TRAP_HALF), 0, Math::clamp(l.z, -TRAP_HALF, TRAP_HALF));
 				top = 0.9f;
 			} else {

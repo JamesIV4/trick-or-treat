@@ -19,6 +19,7 @@
 //             the wallet adds up; sales (an undo in the same setup, 70% after); wave 2: the cauldron's goop slows, a ring of
 //             barricades is chewed through; a ring of turret bases round the hall: the one that would close it is refused.
 //   look      (windowed, tools\godot_bg.ps1) stills of build mode and the four defenses to native\defend_look\.
+//   catalogue, catalogue_look  phase 5's other nine (festival_defend_catalogue_test.cpp).
 //
 // The Defend profile goes to user://defend_profile_test_<pid>.cfg (deleted first and last), never the player's own.
 
@@ -1017,6 +1018,12 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
+	if (T.name == "catalogue" || T.name == "catalogue_look") { // (phase 5: festival_defend_catalogue_test.cpp)
+		if (defend_catalogue_test(T.name, dt, check)) {
+			finish();
+		}
+		return;
+	}
 	if (T.name == "look") {
 		// A review aid for a windowed run (tools\godot_bg.ps1): stages the build loop and saves stills to
 		// native\defend_look\ (build mode's teal and red ghosts, the four defenses at tiers 1 and 3, a sprung trap,
@@ -1210,7 +1217,7 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, build, look)");
+	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, build, look, catalogue, catalogue_look)");
 	check(false, "a known test");
 	finish();
 }
