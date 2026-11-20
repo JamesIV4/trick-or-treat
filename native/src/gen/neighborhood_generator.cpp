@@ -27,6 +27,7 @@
 #include <map>
 
 #include "gen/candy_kinds.h"
+#include "gen/defend_map.h"
 #include "play/candy_field.h"
 #include "play/vfx.h"
 
@@ -165,6 +166,30 @@ SettlementPlan plan_settlement(AssetLibrary *assets, int64_t seed, SettlementKin
 		last = now;
 	};
 
+	if (port_side == GenContext::DEFEND_MAP) {
+		// Defend Town Hall's arena (gen/defend_map.cpp): the fixed crescent map. The town shop builder makes the arc
+		// of shops (boarded up: no doorbells, no candy), so no candy, magic trail or traversal stages run.
+		plan_defend_map(ctx);
+		tick("street");
+		for (Lot &lot : ctx.lots) {
+			build_shop(ctx, lot);
+			plan_shop_routes(ctx, lot);
+		}
+		tick("lots_houses");
+		build_street(ctx);
+		build_defend_map(ctx);
+		tick("street_mesh_boundary");
+		for (Lot &lot : ctx.lots) {
+			dress_shopfront(ctx, lot);
+		}
+		tick("yards");
+		place_street_rhythm(ctx);
+		register_prop_collisions(ctx);
+		tick("rhythm_parks");
+		scatter_dressing(ctx);
+		trim_defend_scatter(ctx);
+		tick("magic_scatter");
+	} else {
 	plan_street(ctx);
 	tick("street");
 	if (town) {
@@ -215,6 +240,7 @@ SettlementPlan plan_settlement(AssetLibrary *assets, int64_t seed, SettlementKin
 	plan_magic_paths(ctx);
 	scatter_dressing(ctx);
 	tick("magic_scatter");
+	}
 	ctx.stats.props = int(ctx.props.size());
 	const auto t1 = std::chrono::steady_clock::now();
 	out.plan_ms = double(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()) / 1000.0;

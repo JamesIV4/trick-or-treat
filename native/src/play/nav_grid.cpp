@@ -281,7 +281,7 @@ bool NavGrid::route(const Vector3 &from, const Vector3 &to, std::vector<Vector3>
 }
 
 // ---------------------------------------------------------------- FlowField
-void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, float r_out) {
+void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, float r_out, Vector2 half, const std::vector<float> *cost) {
 	nav_ = &nav;
 	const int w = nav.width(), h = nav.height();
 	dist_.assign(size_t(w) * h, UNREACHED);
@@ -300,14 +300,15 @@ void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, flo
 		const float lo = r_in, hi = r_out + float(grow) * 1.5f;
 		int cx, cz;
 		nav.cell_of(centre, cx, cz);
-		const int span = int(hi / NavGrid::CELL) + 2;
-		for (int z = cz - span; z <= cz + span; ++z) {
-			for (int x = cx - span; x <= cx + span; ++x) {
+		const int span_x = int((hi + half.x) / NavGrid::CELL) + 2, span_z = int((hi + half.y) / NavGrid::CELL) + 2;
+		for (int z = cz - span_z; z <= cz + span_z; ++z) {
+			for (int x = cx - span_x; x <= cx + span_x; ++x) {
 				if (nav.blocked(x, z)) {
 					continue;
 				}
 				const Vector3 c = nav.centre(x, z, centre.y);
-				const float d = Vector2(c.x - centre.x, c.z - centre.z).length();
+				// (from the rectangle's edge: a point when half is zero)
+				const float d = Vector2(Math::max(0.0f, std::abs(c.x - centre.x) - half.x), Math::max(0.0f, std::abs(c.z - centre.z) - half.y)).length();
 				if (d >= lo && d <= hi) {
 					dist_[size_t(z) * w + x] = 0.0f;
 					open.push({ 0.0f, z * w + x });
@@ -333,7 +334,7 @@ void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, flo
 					continue;
 				}
 				const int ni = (cz + dz) * w + cx + dx;
-				const float nd = cur.d + ((dx && dz) ? 1.4142f : 1.0f);
+				const float nd = cur.d + ((dx && dz) ? 1.4142f : 1.0f) * (cost ? (*cost)[size_t(ni)] : 1.0f);
 				if (nd < dist_[ni]) {
 					dist_[ni] = nd;
 					open.push({ nd, ni });

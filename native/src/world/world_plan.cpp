@@ -8,6 +8,7 @@
 
 #include "core/noise.h"
 #include "gen/context.h"
+#include "gen/defend_map.h"
 #include "world/world_streamer.h"
 
 static_assert(tot::WorldStreamer::STEP == tot::TERRAIN_LATTICE, "the terrain mesh lattice must match the neighbourhood heightfield (Stage 3b)");
@@ -66,7 +67,9 @@ uint64_t region_seed(uint64_t world, int i, int j) {
 
 RegionKind WorldPlan::kind_of(int i, int j) const {
 	if (defend_) {
-		return i == 0 && j == 0 ? RegionKind::Town : RegionKind::Woods; // Defend Town Hall: the arena in the woods
+		// Defend Town Hall: the arena (a Town: every town rule applies to its shops and streets; base() plans it as
+		// the fixed crescent map) alone in the woods.
+		return i == 0 && j == 0 ? RegionKind::Town : RegionKind::Woods;
 	}
 	if (i == 0 && j == 0) {
 		return RegionKind::Neighborhood;
@@ -159,15 +162,11 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 	r.j = j;
 	r.seed = region_seed(seed_, i, j);
 	Rng rng(r.seed, 17);
-	if (i == 0 && j == 0) {
-		r.kind = RegionKind::Neighborhood;
-	} else {
-		const float roll = rng.f();
-		r.kind = roll < 0.35f ? RegionKind::Woods : (roll < 0.75f ? RegionKind::Neighborhood : RegionKind::Town);
+	if (i != 0 || j != 0) {
+		rng.f(); // the kind's roll (kind_of makes the same first draw: the rest of the draws stay as they were)
 	}
-	if (defend_) {
-		r.kind = kind_of(i, j); // (the same draws as ever: only the kind differs)
-	}
+	r.kind = kind_of(i, j); // (one rule for the kind, so base() and the neighbours' kind_of() always agree)
+	const bool arena = defend_ && i == 0 && j == 0; // Defend Town Hall: the fixed crescent map (gen/defend_map.cpp)
 	Vector3 center(float(i) * REGION + rng.range(-JITTER, JITTER), 0.0f, float(j) * REGION + rng.range(-JITTER, JITTER));
 	if (r.kind == RegionKind::Neighborhood || r.kind == RegionKind::Town) {
 		// Stage 3b: on the terrain lattice, so the settlement's heightfield is the terrain's own triangles (towns
@@ -182,7 +181,12 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 		ctx.seed = settlement_seed(r); // exactly what the streamer generates with, so streets meet roads
 		ctx.kind = r.kind == RegionKind::Town ? SettlementKind::Town : SettlementKind::Neighborhood;
 		ctx.embedded = true;
-		if (r.kind == RegionKind::Neighborhood) {
+		if (arena) {
+			// The arena's flag rides in the port side (the streamer hands hood_port to the generator unchanged). Its
+			// only ports are Main Street's ends, east and west: every neighbour is woods, which meets any side.
+			r.hood_port = GenContext::DEFEND_MAP;
+			ctx.port_side = r.hood_port;
+		} else if (r.kind == RegionKind::Neighborhood) {
 			r.hood_port = hood_port(i, j, r.seed);
 			ctx.port_side = r.hood_port;
 		} else {
@@ -191,8 +195,11 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 			r.hood_port = GenContext::TOWN_PORTS + town_ports(i, j);
 			ctx.port_side = r.hood_port;
 		}
-		plan_street(ctx);
-		if (r.kind == RegionKind::Town) {
+		if (arena) {
+			plan_defend_map(ctx); // the roads, the shop lots and plans, the level ground: what the generator plans
+			r.terrain = ctx.terrain;
+		} else if (r.kind == RegionKind::Town) {
+			plan_street(ctx);
 			// Stage 4c: the generator's exact sequence up to the terrain (no assets, nothing but the seed).
 			plan_town_lots(ctx);
 			assign_shops(ctx);
@@ -202,6 +209,7 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 			plan_hood_terrain(ctx);
 			r.terrain = ctx.terrain;
 		} else {
+			plan_street(ctx);
 			plan_lots(ctx);
 			// Stage 3b: the graded roads, lot pads and heightfield, exactly as the generator makes them.
 			assign_households(ctx);

@@ -268,6 +268,19 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 	}
 	Vector3 d = pos - siege_->hall;
 	d.y = 0.0f;
+	const Vector2 hh = siege_->hall_half;
+	if (hh.x > 0.0f) {
+		// A rectangular footprint: the nearest point of its edge (from inside, the nearest side).
+		Vector3 q(Math::clamp(d.x, -hh.x, hh.x), 0.0f, Math::clamp(d.z, -hh.y, hh.y));
+		if (std::abs(d.x) < hh.x && std::abs(d.z) < hh.y) {
+			if (hh.x - std::abs(d.x) < hh.y - std::abs(d.z)) {
+				q.x = std::copysign(hh.x, d.x);
+			} else {
+				q.z = std::copysign(hh.y, d.z);
+			}
+		}
+		return siege_->hall + q;
+	}
 	d = d.length() > 0.01f ? d.normalized() : Vector3(0, 0, 1);
 	return siege_->hall + d * siege_->hall_radius;
 }

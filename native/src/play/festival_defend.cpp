@@ -1,15 +1,17 @@
 // Defend Town Hall (game mode 2; docs/design/defend-town-hall.md). Another translation unit of FestivalGame,
 // like festival_showcase.cpp and festival_doortest.cpp: everything the mode owns lives in Defend.
 //
-// Phases 0 and 1 (this file): the arena is region (0, 0) of a world that is woods everywhere else (WorldPlan's
-// defend flag), for now a stock town whose square's gazebo stands in for the Town Hall. No Infestation is
-// built there (no nests, vines, travel gate or cart), the shops hand out nothing (no doorbells, no placed
-// candy) and nothing is saved, except the small Defend profile in its own file.
+// The arena is region (0, 0) of a world that is woods everywhere else (WorldPlan's defend flag): the fixed
+// crescent map (gen/defend_map.h, phase 2), its Town Hall at the centre, Main Street behind it, the arc of
+// boarded-up shops beyond the crescent. No Infestation is built there (no nests, vines, travel gate or cart),
+// the shops hand out nothing (no doorbells, no placed candy) and nothing is saved, except the small Defend
+// profile in its own file.
 //
-// The siege core: the walk grid (NavGrid) and a flow field from the ring round the hall outward; the wave
-// director (play/defend_waves.h) sends groups of monsters from the town's road ends, each a MonsterSiege
-// marcher; the hall's hit points, its first-hit warning and the loss; the start flag in the forecourt and
-// the interact button (X / E) with section 10's priority rules; a minimal HUD (hud.gd set_defend).
+// The siege core: the walk grid (NavGrid) and a flow field from the ring round the hall's porch outward (the
+// footpaths cheaper than the grass); the wave director (play/defend_waves.h) sends groups of monsters from the
+// spawn points behind the shops, each a MonsterSiege marcher; the hall's hit points, its first-hit warning and
+// the loss; the start flag in the forecourt and the interact button (X / E) with section 10's priority rules;
+// a minimal HUD (hud.gd set_defend); the soft wall round the arena.
 
 #include "play/festival_defend.h"
 #include "core/fonts.h"
@@ -44,19 +46,64 @@ using namespace godot;
 namespace tot {
 
 namespace {
-constexpr float GAZEBO_R = 3.0f; // town.cpp place_town_square: the gazebo's radius
-constexpr float HALL_R = GAZEBO_R + 0.2f; // its deck (the hall's footprint for now)
-constexpr float MAX_MARCH = 65.0f; // walking metres from a spawn point to the hall at most (section 2: 55-65 m)
-constexpr float SPAWN_SPACING = 12.0f;
+constexpr float RING = 2.2f; // the goal ring: open cells within this of the porch's footprint (monsters attack from it)
 constexpr float REACH = 2.2f; // section 10: highlighted = the nearest interactable within 2.2 m, roughly in front
 constexpr float DANGER = 2.5f; // a live monster this close: X spins (unless the thing is urgent)
-constexpr float LEASH = 110.0f; // the arena stays loaded (it drops at 175 m from its footprint)
+constexpr float WALL_HARD = 20.0f; // past the soft wall by this much the kid is brought back to the hall
 const char *PROFILE_DEFAULT = "user://defend_profile.cfg";
 
 float flat_distance(const Vector3 &a, const Vector3 &b) {
 	return Vector2(a.x - b.x, a.z - b.z).length();
 }
+
+// Flat distance from p to an xz rectangle (0 inside): the hall's footprint, the soft wall.
+float rect_distance(const Rect2 &r, const Vector3 &p) {
+	const Vector2 c = r.get_center(), h = r.size * 0.5f;
+	return Vector2(Math::max(0.0f, std::abs(p.x - c.x) - h.x), Math::max(0.0f, std::abs(p.z - c.y) - h.y)).length();
+}
 } // namespace
+
+float defend_flow_walk(const FlowField &flow, Vector3 p) {
+	if (flow.distance(p) >= FlowField::UNREACHED) {
+		return FlowField::UNREACHED;
+	}
+	float walked = 0.0f;
+	for (int i = 0; i < 400 && flow.distance(p) > 0.0f; ++i) {
+		const Vector3 q = flow.next(p, p);
+		const float step = flat_distance(p, q);
+		if (step < 0.01f) {
+			break;
+		}
+		walked += step;
+		p = q;
+	}
+	return walked;
+}
+
+std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layout) {
+	std::vector<float> cost(size_t(nav.cell_count()), 1.0f);
+	// Each path segment's cells (its box on the grid, then the cells whose centres lie on the path).
+	for (const DefendPath &P : layout.footpaths) {
+		for (size_t i = 0; i + 1 < P.pts.size(); ++i) {
+			const Vector2 a = P.pts[i], b = P.pts[i + 1], ab = b - a;
+			const float hw = P.width * 0.5f, l2 = Math::max(ab.length_squared(), 1e-6f);
+			int x0, z0, x1, z1;
+			nav.cell_of(Vector3(Math::min(a.x, b.x) - hw, 0.0f, Math::min(a.y, b.y) - hw), x0, z0);
+			nav.cell_of(Vector3(Math::max(a.x, b.x) + hw, 0.0f, Math::max(a.y, b.y) + hw), x1, z1);
+			for (int z = Math::max(z0, 0); z <= Math::min(z1, nav.height() - 1); ++z) {
+				for (int x = Math::max(x0, 0); x <= Math::min(x1, nav.width() - 1); ++x) {
+					const Vector3 c = nav.centre(x, z, 0.0f);
+					const Vector2 q(c.x, c.z);
+					const float t = Math::clamp((q - a).dot(ab) / l2, 0.0f, 1.0f);
+					if ((a + ab * t).distance_to(q) <= hw) {
+						cost[size_t(z) * nav.width() + x] = DEFEND_PATH_COST;
+					}
+				}
+			}
+		}
+	}
+	return cost;
+}
 
 // ---------------------------------------------------------------- lifecycle
 void FestivalGame::defend_begin(int64_t seed) {
@@ -84,7 +131,7 @@ void FestivalGame::defend_begin(int64_t seed) {
 		}
 		monster_event(e, p);
 	};
-	D.siege.hall_radius = HALL_R;
+	D.siege.hall_radius = 0.0f; // (the porch's rectangle: set when the arena loads)
 	D.siege.hall_damage = DEFEND_NORMAL_HALL_DAMAGE;
 	D.siege.flow = [this](const Vector3 &pos, const Vector3 &fallback) { return defend_ ? defend_->flow.next(pos, fallback) : fallback; };
 	D.siege.hit_hall = [this](const Vector3 &from, float damage, MonsterType type) { defend_hall_hit(from, damage, type); };
@@ -145,92 +192,41 @@ void FestivalGame::defend_area_loaded(Area &a) {
 		return; // a re-attach: everything is kept
 	}
 	const GenContext &ctx = *a.gen->context();
-	Vector3 local, fwd;
-	D.square = ctx.square.valid;
-	if (ctx.square.valid) {
-		// The gazebo's centre and the way its opening faces (toward the street), as place_town_square builds it.
-		const Lot &A = ctx.square.area;
-		const float gz = Math::max(ctx.square.pad_z - GAZEBO_R - 0.6f, -A.depth + GAZEBO_R + 2.6f);
-		local = A.xf.xform(Vector3(0, 0, gz));
-		fwd = A.xf.basis.xform(Vector3(0, 0, 1));
-	} else {
-		local = ctx.spawn; // (no square: the hall is the spot in the street the kid would spawn on)
-		fwd = Vector3(std::sin(ctx.spawn_yaw), 0, std::cos(ctx.spawn_yaw));
-		UtilityFunctions::print("DEFEND warning: the arena town has no square; the hall stands in the street");
+	D.map = ctx.defend;
+	if (!ctx.defend) {
+		UtilityFunctions::push_error("Defend Town Hall: the arena is not the crescent map (port side ", a.plan.hood_port, ")");
 	}
-	fwd.y = 0.0f;
-	fwd = fwd.normalized();
-	D.fwd = fwd;
-	D.hall = a.to_world(local);
-	D.hall.y = streamer_->ground(D.hall.x, D.hall.z);
-	const Vector3 side(-fwd.z, 0, fwd.x);
-	D.flag = D.hall + fwd * (GAZEBO_R + 2.3f);
-	D.flag.y = streamer_->ground(D.flag.x, D.flag.z);
-	D.kid = D.hall + fwd * (GAZEBO_R + 4.9f) + side * 1.3f;
-	D.kid.y = streamer_->ground(D.kid.x, D.kid.z);
-	const Vector3 look = D.flag - D.kid;
-	D.kid_yaw = std::atan2(look.x, look.z);
+	// The layout in the world (the map is level: everything stands at the region's ground height).
+	D.layout = defend_layout_at(a.plan.origin);
+	const DefendLayout &L = D.layout;
+	D.fwd = Vector3(std::sin(L.hall_yaw), 0.0f, std::cos(L.hall_yaw));
+	D.hall = L.hall_center;
+	D.flag = L.flag_pos;
+	D.kid = L.kid_pos;
+	D.kid_yaw = L.kid_yaw;
+	// The siege: the hall is the porch's rectangle (the deck with its upper tread: monsters stand on the bottom
+	// tread to hit it); the field runs from the ring round it, the footpaths cheaper than the grass.
 	D.siege.hall = D.hall;
-	// The walk grid (as an Infestation builds it) and the field from the ring round the gazebo's deck (blocked).
+	D.siege.hall_radius = 0.0f;
+	D.siege.hall_half = L.steps_rect.size * 0.5f;
 	D.nav.build(ctx, a.plan);
-	D.flow.build(D.nav, D.hall, HALL_R, HALL_R + 1.8f);
-	// Spawn points: the town's road ends (ports, dead ends, turning circles), walked in along their road until
-	// they are no more than MAX_MARCH from the hall.
-	for (const Road &R : ctx.roads.roads) {
-		for (bool at_end : { true, false }) {
-			if ((at_end ? R.end_kind : R.start_kind) == RoadEnd::Junction) {
-				continue;
-			}
-			const float s0 = at_end ? R.s_end() : R.s_begin(), s1 = at_end ? R.s_begin() : R.s_end();
-			const float step = s1 > s0 ? 2.0f : -2.0f;
-			Vector3 best;
-			float best_walk = FlowField::UNREACHED, end_walk = FlowField::UNREACHED;
-			for (float s = s0; step > 0.0f ? s <= s1 : s >= s1; s += step) {
-				const Vector3 p = a.to_world(R.at(s));
-				const float w = D.flow.distance(p);
-				if (s == s0) {
-					end_walk = w;
-				}
-				if (w < best_walk) {
-					best_walk = w;
-					best = p;
-				}
-				if (w <= MAX_MARCH) {
-					break;
-				}
-			}
-			if (best_walk >= FlowField::UNREACHED || best_walk < 20.0f) {
-				continue; // cut off, or a road end right by the hall
-			}
-			bool close = false;
-			for (const Vector3 &q : D.spawns) {
-				close = close || flat_distance(q, best) < SPAWN_SPACING;
-			}
-			if (close) {
-				continue;
-			}
-			best.y = streamer_->ground(best.x, best.z);
-			D.spawns.push_back(best);
-			D.spawn_walk.push_back(best_walk);
-			D.spawn_end_walk.push_back(end_walk);
-		}
-	}
-	if (D.spawns.empty()) {
-		// (never seen: a hall with no road end round it) monsters come from the far side of the square.
-		D.spawns.push_back(D.hall + fwd * 40.0f);
-		D.spawn_walk.push_back(D.flow.distance(D.spawns.back()));
-		D.spawn_end_walk.push_back(D.spawn_walk.back());
+	D.flow_cost = defend_flow_cost(D.nav, L);
+	D.flow.build(D.nav, D.hall, 0.0f, RING, D.siege.hall_half, &D.flow_cost);
+	// The spawn points behind the shops, and how far each walks to the porch.
+	for (const Vector3 &s : L.spawns) {
+		D.spawns.push_back(s);
+		D.spawn_walk.push_back(defend_flow_walk(D.flow, s));
 	}
 	D.flag_node = defend_make_flag();
 	D.root->add_child(D.flag_node);
-	D.flag_node->set_global_transform(Transform3D(Basis(Vector3(0, 1, 0), std::atan2(fwd.x, fwd.z)), D.flag)); // (the pennant's face to the street)
+	D.flag_node->set_global_transform(Transform3D(Basis(Vector3(0, 1, 0), L.hall_yaw), D.flag)); // (the pennant's face to the fields)
 	D.arena = true;
 	String sp;
 	for (size_t i = 0; i < D.spawns.size(); ++i) {
-		sp += vformat(" %.0fm(end %.0fm)", D.spawn_walk[i], D.spawn_end_walk[i] >= FlowField::UNREACHED ? -1.0f : D.spawn_end_walk[i]);
+		sp += vformat(" %.0f", D.spawn_walk[i] >= FlowField::UNREACHED ? -1.0f : D.spawn_walk[i]);
 	}
-	UtilityFunctions::print(vformat("DEFEND arena %s: hall at (%.1f, %.1f) %s, walk grid %dx%d (%d open), flow %d goal cells, %d reachable; %d spawn points, walk to the hall:%s",
-			String(a.plan.name.c_str()), D.hall.x, D.hall.z, D.square ? "(the square's gazebo)" : "(no square)", D.nav.width(), D.nav.height(), D.nav.open_count(), D.flow.goal_cells(),
+	UtilityFunctions::print(vformat("DEFEND arena %s: %s, hall at (%.1f, %.1f), walk grid %dx%d (%d open), flow %d goal cells, %d reachable; %d spawn points, metres to the porch:%s",
+			String(a.plan.name.c_str()), D.map ? "the crescent map" : "NOT the crescent map", D.hall.x, D.hall.z, D.nav.width(), D.nav.height(), D.nav.open_count(), D.flow.goal_cells(),
 			D.flow.reachable_cells(), int(D.spawns.size()), sp));
 }
 
@@ -489,7 +485,7 @@ void FestivalGame::defend_gather(std::vector<Damageable *> &out) {
 void FestivalGame::defend_shop() {
 	// The hall menu comes with the build loop (phase 3). Until then the button says where it will be.
 	Array t;
-	if (defend_ && defend_->arena && flat_distance(player_->get_global_position(), defend_->hall) < HALL_R + 6.0f) {
+	if (defend_ && defend_->arena && rect_distance(defend_->layout.steps_rect, player_->get_global_position()) < 6.0f) {
 		t.push_back(String("The Town Hall's shop isn't open yet tonight."));
 	} else {
 		t.push_back(String("The shop is at the Town Hall."));
@@ -569,13 +565,25 @@ void FestivalGame::defend_step(float dt) {
 		}
 	}
 	const Vector3 pp = player_->get_global_position();
-	// The arena stays loaded: wandering far off brings the kid back to the square.
-	if (!menu_open_ && teleport_t_ < 0.0f && !defend_test_ && flat_distance(pp, D.hall) > LEASH) {
-		player_->teleport(D.kid + Vector3(0, 0.4f, 0), D.kid_yaw);
-		camera_->snap();
-		Array t;
-		t.push_back(String("The Town Hall needs you!"));
-		call_ui("toast", t);
+	// The soft wall (section 2), about 25 m behind the shops: past it the kid is eased back in, harder the further
+	// out; well past it (a launch off something) brought back to the hall. The arena never unloads.
+	D.wall_t -= dt;
+	const float out = rect_distance(D.layout.boundary, pp);
+	if (out > 0.0f && !menu_open_ && teleport_t_ < 0.0f) {
+		if (out > WALL_HARD && !defend_test_) {
+			player_->teleport(D.kid + Vector3(0, 0.4f, 0), D.kid_yaw);
+			camera_->snap();
+		} else {
+			const Rect2 &B = D.layout.boundary;
+			const Vector3 in = Vector3(Math::clamp(pp.x, B.position.x, B.get_end().x) - pp.x, 0.0f, Math::clamp(pp.z, B.position.y, B.get_end().y) - pp.z).normalized();
+			player_->set_global_position(pp + in * Math::min(out, (2.5f + 6.0f * out) * dt));
+		}
+		if (D.wall_t <= 0.0f) {
+			D.wall_t = 6.0f;
+			Array t;
+			t.push_back(String("The woods are too dark tonight. The Town Hall needs you!"));
+			call_ui("toast", t);
+		}
 	}
 	switch (D.phase) {
 		case Defend::SETUP:

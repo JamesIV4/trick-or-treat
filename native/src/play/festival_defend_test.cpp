@@ -3,15 +3,23 @@
 // keys and buttons go in through Input (a key press is parsed like the player's, never short-cut). Prints
 // "DEFEND_TEST" lines: each check (OK / FAIL) and a summary, then quits.
 //
-//   plumbing  mode 2; the arena loaded (a town, its square's gazebo the hall, every other region woods); the walk
-//             grid has cells and the flow field reaches the spawn points; nothing of Save the Town is built (no
-//             nests, vines, wild monsters, gate or cart); the frame loop's mode branches (N, shop, car); saving is
+//   plumbing  mode 2; the arena loaded (the crescent map, a Town; every other region woods); the walk grid has
+//             cells and the flow field reaches the 12 spawn points; nothing of Save the Town is built (no nests,
+//             vines, wild monsters, gate or cart); the frame loop's mode branches (N, shop, car); saving is
 //             refused (the save path itself is called) and no save file is written; after 30 s, still no
 //             monsters (wave 1 waits for the flag).
 //   siege     wave 1 started from the flag with the real key (J still spins there, E starts the wave and does not
 //             spin); with no player input (the monsters do not see the kid) every monster reaches the hall
 //             within 60 s of appearing, its hit points fall and the loss fires; then a fresh night, where a
 //             small defend bot clears wave 1 (candy drops, the clear bonus, the profile's wave total).
+//   map       the crescent map (phase 2, section 13's spike): the crescent's two halves meet end to end at the
+//             apex and Main Street at both mouths (stock junctions: curb cuts and fillets, asphalt all the way
+//             round); 14 shops from the town builder stand on the hand-made lots facing the crescent, boarded up
+//             (CLOSED boards, no doorbell in reach); WorldPlan::height and the settlement's ground agree all over
+//             the footprint, and a bot walk out to the spawn points never floats or sinks. Then on 20 seeds (the
+//             live one and 19 more planned off the tree): every spawn routes to the hall, every gate is reachable,
+//             the build zone is level open ground, no shop lots overlap (or reach into a road). Prints the walk
+//             from each spawn point to the porch and the time it takes at each monster's speed.
 //
 // The Defend profile goes to user://defend_profile_test.cfg (deleted first), never the player's own.
 
@@ -25,15 +33,20 @@
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <map>
 
+#include "gen/context.h"
+#include "gen/defend_map.h"
+#include "gen/neighborhood_generator.h"
 #include "play/defend_waves.h"
 #include "play/dragon_controller.h"
 #include "play/festival_camera.h"
 #include "play/loose_candy.h"
+#include "world/world_plan.h"
 #include "world/world_streamer.h"
 
 using namespace godot;
@@ -84,7 +97,136 @@ struct FestivalGame::DefendTest {
 	std::map<const Monster *, MonsterType> kinds; // the type march's monsters
 	int hits_before[int(MonsterType::Count)] = {};
 	int loose_max = 0, wallet_before = 0;
+	// map: the bot's walk out to the spawn points and back (waypoints), how high or low the kid stood
+	std::vector<Vector3> walk;
+	size_t walk_i = 0;
+	float dev_lo = 1e9f, dev_hi = -1e9f, sink = 1e9f;
+	int floor_frames = 0;
 };
+
+namespace {
+// What the map check finds on one planned arena (settlement-local plan, the region's origin from r).
+struct MapReport {
+	int spawns = 0, routed = 0;
+	std::vector<float> walks; // metres from each spawn point to the porch
+	int gates = 0, gates_ok = 0;
+	int zone_samples = 0, zone_sloped = 0, zone_blocked = 0;
+	int lots = 0, overlaps = 0, corridor = 0;
+	bool seam = false;
+	int asphalt_gaps = 0, main_cuts = 0, fillets = 0;
+	int shops = 0, facing = 0, doors = 0, closed = 0, bells = 0;
+};
+
+MapReport map_report(const GenContext &ctx, const RegionPlan &r) {
+	MapReport R;
+	const DefendLayout L = defend_layout_at(r.origin);
+	NavGrid nav;
+	nav.build(ctx, r);
+	const std::vector<float> cost = defend_flow_cost(nav, L);
+	FlowField flow;
+	flow.build(nav, L.hall_center, 0.0f, 2.2f, L.steps_rect.size * 0.5f, &cost);
+	// Every spawn routes to the hall; every gate is reachable.
+	for (const Vector3 &s : L.spawns) {
+		R.spawns++;
+		const float w = defend_flow_walk(flow, s);
+		if (w > 0.0f && w < 1000.0f) {
+			R.routed++;
+		}
+		R.walks.push_back(w);
+	}
+	for (const DefendGate &g : L.gates) {
+		R.gates++;
+		int gx, gz;
+		R.gates_ok += flow.distance(g.pos) < FlowField::UNREACHED && nav.cell_of(g.pos, gx, gz) && !nav.blocked(gx, gz) ? 1 : 0;
+	}
+	// The build zone is level open ground: no slope, no road band, nothing solid standing on it (the porch's deck
+	// and treads are buildable: turrets and devices stand there).
+	std::vector<Transform3D> inv;
+	for (const OBox &b : ctx.boxes) {
+		inv.push_back(b.xf.affine_inverse());
+	}
+	float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+	for (const Vector2 &q : L.build_zone) {
+		x0 = Math::min(x0, q.x);
+		x1 = Math::max(x1, q.x);
+		z0 = Math::min(z0, q.y);
+		z1 = Math::max(z1, q.y);
+	}
+	for (float z = z0 + 0.25f; z < z1; z += 1.5f) {
+		for (float x = x0 + 0.25f; x < x1; x += 1.5f) {
+			if (!defend_in_build_zone(L, Vector2(x, z))) {
+				continue;
+			}
+			R.zone_samples++;
+			const Vector3 lp(x - r.origin.x, 0.0f, z - r.origin.z);
+			const float g = ctx.ground(lp.x, lp.z);
+			if (std::abs(g) > 0.005f || std::abs(ctx.ground(lp.x + 1.0f, lp.z) - g) > 0.005f || std::abs(ctx.ground(lp.x, lp.z + 1.0f) - g) > 0.005f) {
+				R.zone_sloped++;
+			}
+			bool blocked = ctx.roads.zone(lp) != RoadZone::Off;
+			const bool porch = L.steps_rect.has_point(Vector2(x, z));
+			for (size_t k = 0; k < ctx.boxes.size() && !blocked && !porch; ++k) {
+				const OBox &b = ctx.boxes[k];
+				const float bottom = b.xf.origin.y - b.half.y, top = b.xf.origin.y + b.half.y;
+				if (top < 0.25f || bottom > 1.5f) {
+					continue;
+				}
+				const Vector3 l = inv[k].xform(Vector3(lp.x, b.xf.origin.y, lp.z));
+				const Vector3 sc = b.xf.basis.get_scale();
+				blocked = b.cylinder ? Vector2(l.x * sc.x, l.z * sc.z).length() < b.half.x : (std::abs(l.x) * sc.x < b.half.x && std::abs(l.z) * sc.z < b.half.z);
+			}
+			R.zone_blocked += blocked ? 1 : 0;
+		}
+	}
+	// No shop lots overlap, nor reach into a road.
+	R.lots = int(ctx.lots.size());
+	for (size_t i = 0; i < ctx.lots.size(); ++i) {
+		for (size_t j = i + 1; j < ctx.lots.size(); ++j) {
+			R.overlaps += lot_overlap(ctx.lots[i], ctx.lots[j]) > 0.01f ? 1 : 0;
+		}
+		float own, other;
+		lot_corridor_reach(ctx, ctx.lots[i], own, other);
+		R.corridor += own > 0.02f || other > -0.3f ? 1 : 0;
+	}
+	// The crescent: its halves meet end to end at the apex, asphalt all the way round, a stock junction at each mouth.
+	const RoadNet &net = ctx.roads;
+	if (net.roads.size() == 3) {
+		const Road &A = net.roads[1], &B = net.roads[2];
+		R.seam = A.pts.back().distance_to(B.pts.back()) < 0.01f && A.tangent_at(A.s_end()).dot(B.tangent_at(B.s_end())) < -0.999f && A.parent == 0 && B.parent == 0 &&
+				A.parent_side == 1 && B.parent_side == 1;
+		for (const Road *C : { &A, &B }) {
+			for (float s = C->s_begin(); s <= C->s_end(); s += 1.0f) {
+				R.asphalt_gaps += net.zone(C->at(s)) == RoadZone::Asphalt ? 0 : 1;
+			}
+		}
+		for (const BandCut &c : net.roads[0].cuts) {
+			R.main_cuts += c.side == 1 ? 1 : 0;
+		}
+		for (const RoadFillet &f : net.fillets) {
+			R.fillets += f.bulb ? 0 : 1;
+		}
+	}
+	// The shops: the town builder's, facing the crescent, boarded up.
+	for (const Lot &lot : ctx.lots) {
+		if (lot.shop < 0) {
+			continue;
+		}
+		R.shops++;
+		const Vector3 toward = lot.xf.basis.get_column(2);
+		const Road &road = net.roads[lot.road];
+		const RoadHit h = net.nearest(lot.to_world(0.0f, 0.0f, 2.0f));
+		R.facing += lot.road >= 1 && (road.at(lot.s) - lot.xf.origin).dot(toward) > 0.0f && h.road == lot.road ? 1 : 0;
+		R.bells += lot.doorbell.y < -10.0f ? 0 : 1;
+	}
+	for (const DoorSpec &d : ctx.doors) {
+		R.doors += d.lot >= 0 ? 1 : 0;
+	}
+	for (const SignSpec &s : ctx.signs) {
+		R.closed += s.text == "CLOSED" ? 1 : 0;
+	}
+	return R;
+}
+} // namespace
 
 void FestivalGame::defend_test_start(const String &name) {
 	if (defend_test_) {
@@ -185,16 +327,16 @@ void FestivalGame::defend_test_step(float dt) {
 					}
 				}
 				check(woods == others, vformat("every other region is woods (%d of %d)", woods, others));
-				check(D.square, "the hall stands on the town square's gazebo");
+				check(D.map && a != nullptr && a->plan.hood_port == GenContext::DEFEND_MAP, "the arena is the crescent map, its Town Hall at the centre");
 				check(D.nav.cell_count() > 0 && D.nav.open_count() > 0, vformat("the walk grid has cells (%dx%d, %d open)", D.nav.width(), D.nav.height(), D.nav.open_count()));
 				int routed = 0;
 				for (const Vector3 &s : D.spawns) {
 					routed += D.flow.distance(s) < FlowField::UNREACHED ? 1 : 0;
 				}
-				check(D.spawns.size() >= 2 && routed == int(D.spawns.size()), vformat("%d spawn points, all routed to the hall by the flow field", int(D.spawns.size())));
+				check(D.spawns.size() == 12 && routed == int(D.spawns.size()), vformat("%d spawn points, all routed to the hall by the flow field", int(D.spawns.size())));
 				check(infest_.empty(), vformat("no Infestation built (%d)", int(infest_.size())));
 				check(freed_.empty(), "no travel gate joined the network");
-				check(player_->get_global_position().distance_to(D.kid) < 3.0f, "the kid starts in the square, by the hall");
+				check(player_->get_global_position().distance_to(D.kid) < 3.0f, "the kid starts in the forecourt, by the flag");
 				check(wallet_ == (defend_candy_ >= 0 ? defend_candy_ : DEFEND_START_CANDY), vformat("the night starts with its own wallet (%d)", wallet_));
 				// Saving: refused in the game and through the save path itself; Continue would never load one.
 				check(save_state().is_empty(), "save_state is empty in mode 2");
@@ -471,7 +613,141 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege)");
+	if (T.name == "map") {
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				Area *a = streamer_->area(home);
+				if (!a) {
+					check(false, "the arena is loaded");
+					finish();
+					return;
+				}
+				const GenContext &ctx = *a->gen->context();
+				const RegionPlan &r = a->plan;
+				check(D.map && ctx.defend && r.kind == RegionKind::Town && r.hood_port == GenContext::DEFEND_MAP, "the arena is the crescent map (a Town, its flag in the port side)");
+				// The spike (section 13): the crescent meets Main Street cleanly, shops on the hand-made lots, the ground.
+				const MapReport M = map_report(ctx, r);
+				check(M.seam, "the crescent's two halves branch north off Main Street and meet end to end at the apex (no gap, no overlap)");
+				check(M.asphalt_gaps == 0, vformat("asphalt all the way round the crescent (%d gaps in 1 m steps)", M.asphalt_gaps));
+				check(M.main_cuts == 2 && M.fillets == 4, vformat("both mouths are stock junctions: Main Street's curb cut twice, 4 rounded corners (%d cuts, %d corners)", M.main_cuts, M.fillets));
+				check(M.shops == 14 && M.facing == 14 && M.doors == 14,
+						vformat("14 shops by build_shop on the hand-made lots, all facing the crescent (%d shops, %d facing, %d doors)", M.shops, M.facing, M.doors));
+				check(M.closed == 14 && M.bells == 0, vformat("every shop boarded up: a CLOSED board on each (%d), no doorbell in reach (%d)", M.closed, M.bells));
+				float worst = 0.0f;
+				int samples = 0;
+				for (float x = r.x0; x <= r.x1; x += 3.0f) {
+					for (float z = r.z0; z <= r.z1; z += 3.0f) {
+						worst = Math::max(worst, std::abs(streamer_->ground(x, z) - (r.origin.y + ctx.ground(x - r.origin.x, z - r.origin.z))));
+						samples++;
+					}
+				}
+				check(worst < 0.01f, vformat("WorldPlan::height and the arena's ground agree over the footprint (%d samples, worst %.4f m)", samples, worst));
+				// The live arena's layout is the one the mode uses.
+				check(D.layout.spawns.size() == 12 && D.layout.gates.size() == 9 && D.layout.footpaths.size() == 15 && D.layout.avenues.size() == 3 && D.layout.columns.size() == 24,
+						vformat("the layout: %d spawn points, %d gates, %d footpaths, %d avenues, %d columns", int(D.layout.spawns.size()), int(D.layout.gates.size()),
+								int(D.layout.footpaths.size()), int(D.layout.avenues.size()), int(D.layout.columns.size())));
+				// The walks from the spawn points to the porch (section 2: 55 to 65 m), and the time at each monster's speed.
+				float lo = 1e9f, hi = 0.0f;
+				String each;
+				for (float w : M.walks) {
+					lo = Math::min(lo, w);
+					hi = Math::max(hi, w);
+					each += vformat(" %.0f", w);
+				}
+				UtilityFunctions::print(vformat("DEFEND_TEST walk from the spawn points to the porch: %.0f to %.0f m (each:%s)", lo, hi, each));
+				for (int k = 0; k < int(MonsterType::Count); ++k) {
+					const float v = tuning(MonsterType(k)).speed;
+					UtilityFunctions::print(vformat("DEFEND_TEST   %-20s %.1f m/s: Normal %.0f-%.0f s, Big %.0f-%.0f s, Huge %.0f-%.0f s", String(monster_name(MonsterType(k))), v, lo / v, hi / v,
+							lo / (v * 0.75f), hi / (v * 0.75f), lo / (v * 0.55f), hi / (v * 0.55f)));
+				}
+				// The section 13 map check on 20 seeds: this one, then 19 more arenas planned off the tree (each with its
+				// own dressing; the layout is fixed).
+				int bad_routes = 0, bad_gates = 0, sloped = 0, blocked = 0, zone_samples = 0, overlaps = 0, corridor = 0, seeds = 0;
+				auto add = [&](const MapReport &R, int64_t s) {
+					seeds++;
+					bad_routes += R.spawns - R.routed;
+					bad_gates += R.gates - R.gates_ok;
+					sloped += R.zone_sloped;
+					blocked += R.zone_blocked;
+					zone_samples += R.zone_samples;
+					overlaps += R.overlaps;
+					corridor += R.corridor;
+					if (R.routed < R.spawns || R.gates_ok < R.gates || R.zone_sloped || R.zone_blocked || R.overlaps || R.corridor || R.spawns != 12) {
+						UtilityFunctions::print(vformat("DEFEND_TEST   seed %d: routed %d/%d, gates %d/%d, zone %d samples (%d sloped, %d blocked), lots %d (%d overlaps, %d in a road)", s,
+								R.routed, R.spawns, R.gates_ok, R.gates, R.zone_samples, R.zone_sloped, R.zone_blocked, R.lots, R.overlaps, R.corridor));
+					}
+				};
+				add(M, seed_);
+				const uint64_t t0 = Time::get_singleton()->get_ticks_msec();
+				for (int64_t s = seed_ + 1; s < seed_ + 20; ++s) {
+					WorldPlan wp;
+					wp.reset(uint64_t(s), true);
+					const RegionPlan &rr = wp.region(0, 0);
+					SettlementPlan sp = plan_settlement(&gen_->assets(), settlement_seed(rr), SettlementKind::Town, true, rr.lane_open, rr.hood_port, false);
+					if (!sp.ctx || !sp.ctx->defend) {
+						check(false, vformat("seed %d plans the crescent map", s));
+						continue;
+					}
+					add(map_report(*sp.ctx, rr), s);
+				}
+				UtilityFunctions::print(vformat("DEFEND_TEST (19 arenas planned in %d ms)", int(Time::get_singleton()->get_ticks_msec() - t0)));
+				check(seeds == 20 && bad_routes == 0, vformat("%d seeds: every spawn routes to the hall (%d unrouted)", seeds, bad_routes));
+				check(bad_gates == 0, vformat("%d seeds: every gate is reachable (%d not)", seeds, bad_gates));
+				check(zone_samples > 0 && sloped == 0 && blocked == 0,
+						vformat("%d seeds: the build zone is level open ground (%d samples, %d sloped, %d blocked)", seeds, zone_samples, sloped, blocked));
+				check(overlaps == 0 && corridor == 0, vformat("%d seeds: no shop lots overlap (%d overlaps, %d reach into a road)", seeds, overlaps, corridor));
+				// The walk: out to the west wide alley's spawn point, across to the one by the apex on the east, back to
+				// the forecourt (the walk grid's routes), watching the kid's feet against the ground.
+				std::vector<Vector3> legs = { D.kid, D.spawns[0], D.spawns[6], D.kid };
+				for (size_t k = 0; k + 1 < legs.size(); ++k) {
+					std::vector<Vector3> path;
+					D.nav.route(legs[k], legs[k + 1], path);
+					T.walk.insert(T.walk.end(), path.begin(), path.end());
+				}
+				player_->set_bot(true);
+				Engine::get_singleton()->set_time_scale(3.0);
+				T.t = 0.0f;
+				T.phase = 1;
+				return;
+			}
+			case 1: {
+				const Vector3 pp = player_->get_global_position();
+				const float g = streamer_->ground(pp.x, pp.z);
+				T.sink = Math::min(T.sink, pp.y - g);
+				if (player_->is_on_floor()) {
+					T.dev_lo = Math::min(T.dev_lo, pp.y - g);
+					T.dev_hi = Math::max(T.dev_hi, pp.y - g);
+					T.floor_frames++;
+				}
+				while (T.walk_i < T.walk.size() && Vector2(T.walk[T.walk_i].x - pp.x, T.walk[T.walk_i].z - pp.z).length() < 1.2f) {
+					T.walk_i++;
+				}
+				if (T.walk_i < T.walk.size() && T.t < 150.0f) {
+					const Vector3 to = T.walk[T.walk_i] - pp;
+					player_->bot_input(Vector3(to.x, 0.0f, to.z).normalized(), false, false, false, false);
+					return;
+				}
+				player_->bot_input(Vector3(), false, false, false, false);
+				player_->set_bot(false);
+				Engine::get_singleton()->set_time_scale(1.0);
+				check(T.walk_i >= T.walk.size(), vformat("the bot walked out to the spawn points and back (%d of %d waypoints, %.0f s)", int(T.walk_i), int(T.walk.size()), T.t));
+				check(T.floor_frames > 0 && T.dev_lo > -0.12f && T.dev_hi < 0.15f && T.sink > -0.3f,
+						vformat("the kid never floats or sinks on the way (feet %.3f to %.3f m from the ground over %d frames on the floor; lowest %.3f)", T.dev_lo, T.dev_hi, T.floor_frames, T.sink));
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, map)");
 	check(false, "a known test");
 	finish();
 }

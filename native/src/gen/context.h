@@ -107,7 +107,12 @@ struct GenContext {
 	// Towns (Stage 4c): TOWN_PORTS + a mask of the N/S port roads to build (1: north, 2: south), decided by
 	// WorldPlan so every one meets a road; PORT_FROM_SEED: the seed decides (standalone).
 	static constexpr int TOWN_PORTS = 16;
+	// Defend Town Hall (game mode 2): the arena's fixed layout (gen/defend_map.cpp) instead of a generated town;
+	// WorldPlan passes it as the region's port side, so the streamer needs no new parameter. kind stays Town, so
+	// every town rule (wide sidewalks, brick verges, shops) still applies.
+	static constexpr int DEFEND_MAP = 64;
 	int port_side = PORT_FROM_SEED;
+	bool defend = false; // the Defend Town Hall arena (plan_defend_map)
 	// Stage 4c: the town's layout template, size class and square (plan_street / plan_town_lots).
 	TownTemplate town_template = TownTemplate::Cross;
 	TownSize town_size = TownSize::Medium;
@@ -166,6 +171,10 @@ struct GenContext {
 
 // Stages (implemented across street.cpp, houses.cpp, yards.cpp, candy.cpp).
 void plan_street(GenContext &ctx); // builds ctx.roads (needs no assets: WorldPlan calls it)
+// A road from a dense centreline (resampled evenly, stations from 0), and the junction fillets, band cuts and
+// asphalt starts of a finished net (the hood and town planners' own steps; gen/defend_map.cpp uses them).
+void road_from_points(Road &R, const std::vector<Vector3> &dense);
+void finish_road_net(RoadNet &net);
 // Stage 4c: a town's roads (template, size, ports, spawn); plan_street calls it for towns.
 void plan_town_roads(GenContext &ctx);
 // A 30 m stretch of road M within ~10 degrees of its direction at station st starts within 32 m of it (the

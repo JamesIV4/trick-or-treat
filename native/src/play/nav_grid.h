@@ -7,6 +7,7 @@
 // FlowField (Defend Town Hall phase 1): walking distances over a NavGrid from a goal ring (the cells round
 // the Town Hall) to every open cell, so any number of marching monsters find their way with one lookup.
 
+#include <godot_cpp/variant/vector2.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
 #include <cstdint>
@@ -56,8 +57,12 @@ private:
 class FlowField {
 public:
 	// Walking distance (metres) to the goal ring: the open cells between r_in and r_out of `centre`
-	// (flat distance). The ring grows until it holds an open cell.
-	void build(const NavGrid &nav, const godot::Vector3 &centre, float r_in, float r_out);
+	// (flat distance). The ring grows until it holds an open cell. half (x, z): the centre is an axis-aligned
+	// rectangle of these half extents instead of a point (the Town Hall's porch), the ring measured from its edge.
+	// cost (per grid cell, optional): what a metre walked into the cell counts (the crescent map's footpaths count
+	// less than the grass, so the marchers keep to them); distance() then returns that weighted walk.
+	void build(const NavGrid &nav, const godot::Vector3 &centre, float r_in, float r_out, godot::Vector2 half = godot::Vector2(),
+			const std::vector<float> *cost = nullptr);
 	bool empty() const { return dist_.empty(); }
 	// Metres to walk from p (its cell, or the nearest open one within 4); a huge value when p is off the
 	// grid or cut off from the goal.

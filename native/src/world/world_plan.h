@@ -67,8 +67,8 @@ public:
 	static constexpr float REGION = float(int((2.0f * (HOOD_ENVELOPE * 0.5f + 8.0f + BLEND) + 2.0f * JITTER) / 10.0f + 0.999f) * 10);
 	static constexpr float ROAD_HALF = 3.4f;
 
-	// defend (Defend Town Hall, game mode 2): region (0, 0) is the arena (for now a stock town, its square
-	// standing in for the Town Hall) and every other region is woods.
+	// defend (Defend Town Hall, game mode 2): region (0, 0) is the arena (a Town planned as the fixed crescent
+	// map, gen/defend_map.h; its hood_port is GenContext::DEFEND_MAP) and every other region is woods.
 	void reset(uint64_t seed, bool defend = false);
 	uint64_t seed() const { return seed_; }
 	bool defend() const { return defend_; }

@@ -10,6 +10,7 @@
 
 #include <vector>
 
+#include "gen/defend_map.h"
 #include "play/defend_waves.h"
 #include "play/festival_game.h"
 #include "play/monsters.h"
@@ -19,15 +20,20 @@ namespace tot {
 
 struct FestivalGame::Defend {
 	uint64_t seed = 0;
-	// The arena (the home area): the hall stands where the town square's gazebo is.
-	bool arena = false, loaded = false, square = false;
+	// The arena (the home area): the fixed crescent map (gen/defend_map.h), its Town Hall at the centre.
+	bool arena = false, loaded = false, map = false; // map: the area is the crescent map (ctx.defend)
 	uint64_t key = 0;
-	godot::Vector3 hall, fwd, flag, kid; // fwd: from the hall toward the street (the gazebo's opening)
+	// The map's layout in world space (hall, porch, columns, hedges, gates, footpaths, build zone, spawns, avenues):
+	// what the siege, the director and the placement phase read.
+	DefendLayout layout;
+	godot::Vector3 hall, fwd, flag, kid; // fwd: the way the hall's door faces (north, toward the fields)
 	float kid_yaw = 0.0f;
 	NavGrid nav;
 	FlowField flow;
+	std::vector<float> flow_cost; // per walk-grid cell: the footpaths count less than the grass
 	std::vector<godot::Vector3> spawns;
-	std::vector<float> spawn_walk, spawn_end_walk; // walking metres to the hall: the spawn point, its road end
+	std::vector<float> spawn_walk; // walking metres from each spawn point to the hall's porch (along the flow field)
+	float wall_t = 0.0f; // the soft wall's toast (not again for a while)
 	MonsterSiege siege;
 	MonsterWorld world;
 	godot::Node3D *root = nullptr; // the wave's monsters and the flag
@@ -67,5 +73,13 @@ struct FestivalGame::Defend {
 		return n;
 	}
 };
+
+// Metres walked from p to the flow field's goal ring, following its waypoints (FlowField::next) as a marcher
+// does; a huge value when p is cut off.
+float defend_flow_walk(const FlowField &flow, godot::Vector3 p);
+// The walk-grid cost layer for the crescent map: a metre on a footpath or an avenue counts this much of one on
+// the grass (section 2: monsters prefer the footpaths, so traps placed on them get the most use).
+constexpr float DEFEND_PATH_COST = 0.8f;
+std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layout);
 
 } // namespace tot

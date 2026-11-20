@@ -8,6 +8,7 @@
 
 #include "core/movement.h"
 #include "gen/context.h"
+#include "gen/defend_map.h"
 #include "gen/neighborhood_generator.h"
 #include "play/monsters.h"
 #include "world/world_plan.h"
@@ -1785,8 +1786,14 @@ void sweep_world_stats(int64_t seed, Dictionary &st) {
 				g.kind = town ? SettlementKind::Town : SettlementKind::Neighborhood;
 				g.embedded = true;
 				g.port_side = r.hood_port;
-				plan_street(g);
-				if (town) {
+				if (r.hood_port == GenContext::DEFEND_MAP) {
+					plan_defend_map(g); // Defend Town Hall's arena (a defend world's region 0, 0), as WorldPlan::base plans it
+				} else {
+					plan_street(g);
+				}
+				if (g.defend) {
+					// (the arena: its footprint and ports are the fixed map's; no town review spots)
+				} else if (town) {
 					plan_town_lots(g);
 					// Stage 4c: the pads too (as WorldPlan::base does), for the review spots below.
 					assign_shops(g);

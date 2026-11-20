@@ -74,6 +74,9 @@ class Monster;
 struct MonsterSiege {
 	godot::Vector3 hall; // the hall's centre, on the ground
 	float hall_radius = 3.2f; // its footprint: the point attacked is the nearest one on this circle
+	// Or (x > 0) an axis-aligned rectangle of these half extents (x, z) round `hall` (the crescent map's Town Hall
+	// on its porch): the point attacked is the nearest one on its edge.
+	godot::Vector2 hall_half;
 	float engage = 5.0f; // the player within this (flat): fight them; 2 m further and they carry on
 	float hall_damage = 2.0f; // per landed hit
 	bool party = false; // the hall fell: everyone stops where they are and bounces

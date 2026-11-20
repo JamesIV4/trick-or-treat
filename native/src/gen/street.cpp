@@ -1622,6 +1622,15 @@ void town_fallback(bool embedded, int ports, RoadNet &net) {
 } // namespace
 } // namespace (the planners' helpers; reopened below for the lot footprints)
 
+// Defend Town Hall's fixed arena (gen/defend_map.cpp) draws its own roads with the planners' helpers.
+void road_from_points(Road &R, const std::vector<Vector3> &dense) {
+	set_road_points(R, dense);
+}
+
+void finish_road_net(RoadNet &net) {
+	finish_hood_net(net);
+}
+
 bool town_straight_near(const Road &M, float st) {
 	const Vector3 t0 = M.tangent_at(st);
 	for (float off : { 0.0f, -8.0f, 8.0f, -16.0f, 16.0f, -24.0f, 24.0f, -32.0f, 32.0f }) {
