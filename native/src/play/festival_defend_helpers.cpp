@@ -847,7 +847,7 @@ void FestivalGame::defend_open_helpers(const String &focus) {
 	Ref<StandardMaterial3D> dark;
 	dark.instantiate();
 	dark->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
-	dark->set_albedo(Color(0.09f, 0.07f, 0.2f));
+	dark->set_albedo(Color(0.2f, 0.17f, 0.36f)); // (a shade lighter than the stage, so the shape reads)
 	const bool full = int(D.helpers.size()) >= D.room();
 	for (const HelperCostume &c : HELPER_COSTUME) {
 		const String id = c.id;

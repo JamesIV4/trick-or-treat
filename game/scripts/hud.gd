@@ -682,7 +682,7 @@ func open_helpers(kids: Array, wallet: int, info: Dictionary, previews: Array = 
 ## A tile's press emits helper_pick(id): the game hires an unlocked kid, or unlocks a costume it can.
 func _build_helpers_panel(parent: Control, kids: Array, info: Dictionary, previews: Array) -> Array[Button]:
 	var line := _label(19, Color(1.0, 0.85, 0.55))
-	line.text = "Room for %d of %d   Next hire %d candy   Waves cleared in total: %d   Carry %d" % [
+	line.text = "Hired %d of %d   Next hire %d candy   Waves cleared in total: %d   Carry %d" % [
 		int(info.get("hired", 0)), int(info.get("room", 2)), int(info.get("price", 80)), int(info.get("waves", 0)), int(info.get("cap", 20))]
 	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	parent.add_child(line)

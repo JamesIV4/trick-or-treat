@@ -63,6 +63,8 @@ public:
 	void set_highlight(bool on); // the outline glow on what X will act on
 	void set_prompt(const godot::String &text); // the bubble over it (empty: none)
 	const godot::String &costume() const { return costume_; }
+	// The bucket's candy heap: its height scale (tests), -1 when the costume has no bucket_candy part.
+	float bucket_heap() const { return bucket_candy_ ? bucket_candy_->get_transform().basis.get_scale().y : -1.0f; }
 	KidRig &rig() { return rig_; }
 
 protected:

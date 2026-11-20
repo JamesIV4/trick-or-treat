@@ -903,6 +903,21 @@ void FestivalGame::defend_test_step(float dt) {
 					high = Math::max(high, p.y - streamer_->ground(p.x, p.z));
 				}
 				check(all && low > -0.1f && high < 0.15f, vformat("every kid came out of the door and down the steps onto the forecourt (%.1f s; feet %.2f to %.2f m off the ground)", T.phase_t, low, high));
+				// The bucket fills with what it carries (each costume's bucket_candy heap).
+				String heaps;
+				bool fills = true;
+				for (DefendHelper &h : D.helpers) {
+					h.node->set_carry(0, 20, false);
+					const float empty = h.node->bucket_heap();
+					h.node->set_carry(10, 20, true);
+					const float half = h.node->bucket_heap();
+					h.node->set_carry(20, 20, true);
+					const float full = h.node->bucket_heap();
+					fills = fills && empty >= 0.0f && half > empty && full > half;
+					heaps += vformat(" %s %.2f/%.2f/%.2f", h.costume, empty, half, full);
+					h.shown_carry = -1; // (the game shows its real carry again)
+				}
+				check(fills, "each kid's bucket heap grows with its candy (empty/half/full):" + heaps);
 				next(2);
 				return;
 			}
@@ -947,7 +962,41 @@ void FestivalGame::defend_test_step(float dt) {
 				check(loose_->value_total() == 0, "nothing left on the ground");
 				DefendHelper &K = D.helpers[1];
 				check(K.job < 0 && flat(K.node->get_global_position(), K.post) < 1.5f && flat(K.post, T.post) < 0.5f, "with no crew jobs, a crew helper waits at its post");
+				// Home early: candy out there again, a little in the bucket, then a monster close by.
+				loose_->spill(T.spot, 10, false);
+				Engine::get_singleton()->set_time_scale(1.0);
+				next(19, 1.0f); // (the pieces land and can be seen)
+				return;
+			}
+			case 19:
+				defend_->helpers[0].carry = 3;
+				defend_->helpers[0].banking = false;
+				next(20, 0.4f);
+				return;
+			case 20: {
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				check(!C.banking && C.carry >= 3 && C.carry < D.carry_cap(), vformat("a collector with room left heads for the candy (carrying %d)", C.carry));
+				const Vector3 p = C.node->get_global_position();
+				T.mon = spawn_monster(MonsterType::Gremlin, open_near(p + D.fwd * 4.0f));
+				next(21, 0.25f);
+				return;
+			}
+			case 21: {
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				check(C.banking && C.spooks == 0, vformat("a monster comes within 6 m: it heads home to bank early (carrying %d)", C.carry));
+				if (T.mon) {
+					T.mon->vanish();
+				}
+				loose_->clear();
+				next(22, 1.0f);
+				return;
+			}
+			case 22: {
 				// The spook: a Gremlin by the crew helper's post.
+				Defend &D = *defend_;
+				DefendHelper &K = D.helpers[1];
 				K.carry = 10;
 				T.loose_before = loose_->value_total();
 				Vector3 toward = D.hall - T.post;
@@ -1089,12 +1138,49 @@ void FestivalGame::defend_test_step(float dt) {
 			case 15: {
 				Defend &D = *defend_;
 				check(!menu_open_ && D.helpers[2].role == HELPER_FOLLOW, "letting go of X picks the job pointed at (Follow)");
+				// The player's own way to hire: X at the hall door, the Helpers panel, a kid's button.
+				const Vector3 at = D.layout.door_pos + D.fwd * 0.9f;
+				player_->teleport(at + Vector3(0, 0.3f, 0), std::atan2(-D.fwd.x, -D.fwd.z));
+				camera_->snap();
+				next(30, 0.6f);
+				return;
+			}
+			case 30:
+				check(defend_->highlight == 3, vformat("on the porch facing the door, the hall door is highlighted (%d)", defend_->highlight));
+				press_key(KEY_E, true);
+				T.frames_mark = T.frames;
+				next(31);
+				return;
+			case 31:
+				if (T.frames - T.frames_mark < 6) {
+					return;
+				}
+				press_key(KEY_E, false);
+				next(32, 0.3f);
+				return;
+			case 32: {
+				Defend &D = *defend_;
+				check(menu_open_ && D.helpers_panel, "a tap of X at the door opens the Helpers panel");
+				D.waves_total = 12; // (Skeleton can be unlocked now)
+				T.wallet_before = wallet_;
+				hud_->emit_signal("helper_pick", String("kid_skeleton"));
+				check(D.unlocked("kid_skeleton") && wallet_ == T.wallet_before - 250, vformat("the panel's button unlocks the Skeleton at 12 waves (paid %d)", T.wallet_before - wallet_));
+				T.wallet_before = wallet_;
+				hud_->emit_signal("helper_pick", String("kid_skeleton"));
+				check(D.hired("kid_skeleton") && D.helpers.size() == 4 && wallet_ == T.wallet_before - 320 && menu_open_,
+						vformat("and again hires it: the fourth hire costs 320 (paid %d), the panel stays open", T.wallet_before - wallet_));
+				press_key(KEY_ESCAPE, true);
+				next(33, 0.2f);
+				return;
+			}
+			case 33:
+				press_key(KEY_ESCAPE, false);
+				check(!menu_open_ && !defend_->helpers_panel, "the panel closes");
 				start_world(seed_); // a new night: the profile again
 				T.t = 0.0f;
 				T.frames = 0;
 				next(16);
 				return;
-			}
 			case 16: {
 				if (!arena_ready()) {
 					if (T.t > 30.0f) {
@@ -1104,8 +1190,8 @@ void FestivalGame::defend_test_step(float dt) {
 					return;
 				}
 				Defend &D = *defend_;
-				check(D.unlocked("kid_ghost") && D.waves_total == 5 && D.helpers.empty() && !D.unlocked("kid_pumpkin"),
-						"a new night: the Ghost's unlock and the wave total are still in the profile, no helpers hired yet");
+				check(D.unlocked("kid_ghost") && D.unlocked("kid_skeleton") && D.waves_total == 12 && D.helpers.empty() && !D.unlocked("kid_pumpkin"),
+						"a new night: the Ghost's and the Skeleton's unlocks and the wave total are still in the profile, no helpers hired yet");
 				finish();
 				return;
 			}
