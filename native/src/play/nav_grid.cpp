@@ -91,6 +91,15 @@ void NavGrid::clear_overlay() {
 	}
 }
 
+void NavGrid::open_cells(const std::vector<int> &cells) {
+	for (int i : cells) {
+		if (i >= 0 && i < int(cells_.size())) {
+			cells_[size_t(i)] = 0;
+		}
+	}
+	labels_.clear();
+}
+
 int NavGrid::open_count() const {
 	int n = 0;
 	for (uint8_t c : cells_) {

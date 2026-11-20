@@ -623,13 +623,11 @@ void build_hall(GenContext &ctx, const DefendLayout &L) {
 	// either side on iron brackets.
 	{
 		m.set_transform(wall_frame(0, 0.0f, 0.0f));
-		m.box(Vector3(0, DECK_H + 1.75f, 0.0f), Vector3(1.32f, 1.75f, 0.03f), pal::SHADOW_NAVY);
+		m.box(Vector3(0, DECK_H + 1.75f, 0.0f), Vector3(1.32f, 1.75f, 0.03f), pal::SHADOW_NAVY); // the dark doorway
+		// (The two leaves are their own nodes, built by the mode on hinges at x = +-1.18 so they can swing out as a
+		// hired helper comes through: festival_defend_helpers.cpp, defend_make_door.)
+		(void)wood;
 		for (float sx : { -1.0f, 1.0f }) {
-			m.rounded_box(Vector3(sx * 0.6f, DECK_H + 1.45f, 0.05f), Vector3(0.58f, 1.45f, 0.05f), 0.02f, wood);
-			for (float py : { 0.75f, 2.1f }) {
-				m.box(Vector3(sx * 0.6f, DECK_H + py, 0.1f), Vector3(0.38f, py < 1.0f ? 0.45f : 0.62f, 0.02f), mat_cell(pal::WOOD, mat::WOOD));
-			}
-			m.blob(Vector3(sx * 0.14f, DECK_H + 1.4f, 0.14f), Vector3(0.07f, 0.07f, 0.05f), gold, 0); // ring handles
 			m.rounded_box(Vector3(sx * 1.48f, DECK_H + 2.0f, 0.08f), Vector3(0.18f, 2.0f, 0.1f), 0.02f, marble_lt); // the architrave
 		}
 		m.box(Vector3(0, DECK_H + 2.98f, 0.06f), Vector3(1.32f, 0.07f, 0.06f), marble_lt);
@@ -865,6 +863,9 @@ void build_hedges(GenContext &ctx, const DefendLayout &L, Rng &rng) {
 			m.blob(p, along_x ? Vector3(r, 0.24f, HEDGE_T - 0.42f) : Vector3(HEDGE_T - 0.42f, 0.24f, r), mat_cell(rng.chance(0.3f) ? pal::HEDGE_DARK : pal::HEDGE, mat::HEDGE), 1);
 		}
 		ctx.add_box(-1, Vector3(h.c.x, HEDGE_H * 0.5f, h.c.y), Vector3(h.half.x, HEDGE_H * 0.5f, h.half.y), true);
+		// Section 5: hedges block walking but not shots (fireballs and turret shots pass over), like yard fences: the
+		// "Fences" body, which a Ghost also drifts through (Defend::hedge_body).
+		ctx.boxes.back().shot_through = true;
 	}
 	// A light over each avenue gate (the jack-o'-lanterns on the piers glow by themselves).
 	for (const DefendGate &g : L.gates) {

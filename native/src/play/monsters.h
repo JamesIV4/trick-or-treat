@@ -84,6 +84,8 @@ struct MonsterSiege {
 	bool party = false; // the hall fell: everyone stops where they are and bounces
 	// The next waypoint from pos toward the hall (the flow field); fallback when off the grid.
 	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow;
+	// The same for a monster that drifts through hedges (role ignores_hedges: the Ghost); unset: flow.
+	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow_phase;
 	std::function<void(const godot::Vector3 &from, float damage, MonsterType type)> hit_hall;
 	// Phase 3: something chewable in the way (a Hay Barricade). blocker: from pos, heading for the waypoint wp,
 	// is one right in front (within about a metre)? Its id and the point on it to attack. hit_blocker: a landed
@@ -118,6 +120,16 @@ struct MonsterSiege {
 	// Spider (can_leap, not slowed): is there a trap tile or barricade just ahead on its way (pos, heading
 	// `dir`, flat unit)? True and where to land (the far side, on the ground) in `land`. Asked 4 times a second.
 	std::function<bool(const Monster &m, const godot::Vector3 &pos, const godot::Vector3 &dir, godot::Vector3 &land)> leap_over;
+
+	// Friendly targets (the hired helpers, phase 4): the player's "swing at them when they come close" path,
+	// generalised. With the player not close, a friend within friend_engage (2 m further once picked) is the foe:
+	// chased, attacked, and a landed hit calls hit_friend (it is never hurt: it is spooked). friend_near: the
+	// nearest one within `radius` of pos (its id and position; false: none); friend_at: where friend `id` is now
+	// (false: gone, or not to be targeted any more). Unset: no friends.
+	float friend_engage = 5.0f;
+	std::function<bool(const godot::Vector3 &pos, float radius, int &id, godot::Vector3 &at)> friend_near;
+	std::function<bool(int id, godot::Vector3 &at)> friend_at;
+	std::function<void(int id, const godot::Vector3 &from)> hit_friend;
 };
 // How far from the hall's footprint a monster stops to attack it (its attack's reach), at scale x1.
 float siege_standoff(const MonsterTuning &t);
@@ -264,6 +276,10 @@ private:
 	godot::Vector3 siege_foe(const godot::Vector3 &pos, const godot::Vector3 &player);
 	const MonsterSiege *siege_ = nullptr;
 	bool foe_hall_ = false; // the siege's foe is the hall (locked through a wind-up and its attack)
+	int foe_friend_ = -1; // ... or this friend (MonsterSiege::friend_near), locked the same way
+	int friend_hit_id_ = -1; // a thrown bone or goo on its way to that friend (lands after friend_hit_t_)
+	float friend_hit_t_ = -1.0f;
+	godot::Vector3 friend_hit_at_;
 	godot::Vector3 foe_; // what the AI targets this tick (the player's position without a siege)
 	godot::Vector3 flow_wp_;
 	float flow_t_ = 0.0f, hall_hit_t_ = -1.0f, age_ = 0.0f, reached_at_ = -1.0f;

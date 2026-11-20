@@ -338,6 +338,12 @@ void Monster::land_hit(const Vector3 &from) {
 		}
 		return;
 	}
+	if (siege_ && foe_friend_ >= 0) {
+		if (siege_->hit_friend && !siege_->party) {
+			siege_->hit_friend(foe_friend_, from);
+		}
+		return;
+	}
 	world_->hurt_player(from);
 }
 
@@ -347,13 +353,25 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 		// A boss never turns aside for the kid; a Gremlin only when they are right on it (role engage).
 		const float engage = is_boss() ? -1.0f : Math::min(siege_->engage, role().engage);
 		const float dp = Vector2(player.x - pos.x, player.z - pos.z).length();
-		// Section 3: it takes a swing at the kid, then carries on. After a swing (or kid_engage_max s of chasing) it
-		// leaves the kid be for kid_rest s, unless the kid is right on top of it.
+		// Section 3: it takes a swing at the kid (or a helper), then carries on. After a swing (or kid_engage_max s of
+		// chasing) it leaves them be for kid_rest s, unless one is right on top of it.
 		const float reach_now = kid_rest_t_ > 0.0f ? Math::min(engage, 1.2f * k_) : engage;
-		const bool near = !siege_->party && engage > 0.0f && dp < reach_now + (foe_hall_ || foe_turret_ ? 0.0f : 2.0f * (kid_rest_t_ > 0.0f ? 0.0f : 1.0f)) &&
+		const bool near = !siege_->party && engage > 0.0f && dp < reach_now + (foe_hall_ || foe_turret_ || foe_friend_ >= 0 ? 0.0f : 2.0f * (kid_rest_t_ > 0.0f ? 0.0f : 1.0f)) &&
 				std::abs(player.y - pos.y) < 3.0f;
+		// Not the kid: a friend close by (a hired helper; the one already picked keeps it 2 m further).
+		const int was = foe_friend_;
+		foe_friend_ = -1;
+		if (!near && !siege_->party && engage > 0.0f && siege_->friend_near) {
+			const float f_engage = kid_rest_t_ > 0.0f ? Math::min(siege_->friend_engage, 1.2f * k_) : Math::min(siege_->friend_engage, role().engage);
+			int fid = -1;
+			Vector3 fat;
+			if (siege_->friend_near(pos, f_engage + 2.0f, fid, fat) && std::abs(fat.y - pos.y) < 3.0f &&
+					(fid == was || Vector2(fat.x - pos.x, fat.z - pos.z).length() < f_engage)) {
+				foe_friend_ = fid;
+			}
+		}
 		// Rattlebones, Mummy and Slime go after a turret when the defenses say one is in range (MonsterSiege::find_turret).
-		const bool may_turret = !near && !siege_->party && !is_boss() && role().targets_turrets && siege_->find_turret && turret_rest_t_ <= 0.0f;
+		const bool may_turret = !near && foe_friend_ < 0 && !siege_->party && !is_boss() && role().targets_turrets && siege_->find_turret && turret_rest_t_ <= 0.0f;
 		if (!may_turret) {
 			foe_turret_ = false;
 		} else if (turret_look_t_ <= 0.0f) {
@@ -364,7 +382,7 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 				turret_ = tp;
 			}
 		}
-		foe_hall_ = !near && !foe_turret_;
+		foe_hall_ = !near && !foe_turret_ && foe_friend_ < 0;
 		// Phase 3: a barricade right in the way is attacked before the hall. Flyers and Ghosts pass it (role:
 		// ignores_barricades); a boss tramples it (MonsterSiege::trample); a Hopper or Spider leaps it when it can
 		// (MonsterSiege::leap_over, which looks further ahead), and chews it only when it cannot.
@@ -380,6 +398,14 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 	}
 	if (foe_turret_) {
 		return turret_;
+	}
+	if (foe_friend_ >= 0) {
+		Vector3 at;
+		if (siege_->friend_at && siege_->friend_at(foe_friend_, at)) {
+			return at;
+		}
+		foe_friend_ = -1; // (gone mid-swing: the hall again)
+		foe_hall_ = true;
 	}
 	if (!foe_hall_) {
 		return player;
@@ -457,6 +483,11 @@ void Monster::begin_attack() {
 				pending_turret_ = foe_turret_;
 				pending_block_ = foe_turret_ ? -1 : foe_block_;
 				hit_landed_ = true;
+			} else if (siege_ && foe_friend_ >= 0) {
+				friend_hit_t_ = tt; // (the same for a friend: hit if it is still about where the throw lands)
+				friend_hit_id_ = foe_friend_;
+				friend_hit_at_ = player;
+				hit_landed_ = true;
 			}
 			break;
 		}
@@ -512,7 +543,7 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 			if (done) {
 				world_->combat->puff(pos + Vector3(0, 0.1f, 0), Color(0.8f, 0.82f, 0.95f), int(10 * k_), 2.0f * jump_k_);
 				if (d < t.reach + 0.4f * k_ && !hit_landed_ && !(siege_ && foe_hall_)) {
-					land_hit(pos); // (the kid; in a siege perhaps a turret)
+					land_hit(pos); // (the kid, a helper; in a siege perhaps a turret)
 					hit_landed_ = true;
 				}
 				if (leaping_) {
@@ -548,7 +579,7 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 	const bool at_hall = siege_ && foe_hall_;
 	if (!at_hall && close && !hit_landed_ && (t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::SWOOP ||
 										 t.attack == MonsterTuning::CHARGE || (airborne_attack_ && !is_on_floor()))) {
-		land_hit(pos); // (the kid; in a siege perhaps a turret)
+		land_hit(pos); // (the kid, a helper; in a siege perhaps a turret)
 		hit_landed_ = true;
 	}
 	set_velocity(v);
@@ -636,6 +667,14 @@ void Monster::physics_step(double delta) {
 				}
 				pending_turret_ = false;
 				pending_block_ = -1;
+			}
+		}
+		if (friend_hit_t_ >= 0.0f) {
+			friend_hit_t_ -= dt;
+			Vector3 at;
+			if (friend_hit_t_ < 0.0f && !dead_ && siege_->hit_friend && !siege_->party && siege_->friend_at && siege_->friend_at(friend_hit_id_, at) &&
+					Vector2(at.x - friend_hit_at_.x, at.z - friend_hit_at_.z).length() < 1.6f) {
+				siege_->hit_friend(friend_hit_id_, pos);
 			}
 		}
 		if (slow_t_ > 0.0f) {
@@ -731,7 +770,8 @@ void Monster::physics_step(double delta) {
 					} else {
 						flow_t_ -= dt;
 						if (flow_t_ <= 0.0f || Vector2(flow_wp_.x - pos.x, flow_wp_.z - pos.z).length() < 0.7f * k_) {
-							flow_wp_ = !siege_->flow ? player : siege_->flow(pos, player);
+							const auto &field = role().ignores_hedges && siege_->flow_phase ? siege_->flow_phase : siege_->flow; // (a Ghost: through the hedges)
+							flow_wp_ = !field ? player : field(pos, player);
 							flow_t_ = 0.22f + float(anim_seed_ % 5u) * 0.02f;
 						}
 					}

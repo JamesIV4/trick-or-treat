@@ -14,6 +14,9 @@ const KEYS := {
 	"drop": [KEY_CTRL], # let go of a ledge (B on the gamepad, shared with roll)
 	"attack": [KEY_F, KEY_R],
 	"summon_car": [KEY_V],
+	# Defend Town Hall: the whistle calls every helper to follow (again: back to their jobs). The car's button: there
+	# is no car in that mode, and the whistle does nothing in the others.
+	"whistle": [KEY_V],
 	"next_costume": [KEY_T],
 	"shop": [KEY_TAB],
 	"cam_left": [KEY_Q, KEY_LEFT],
@@ -43,6 +46,7 @@ const BUTTONS := {
 	"interact": [JOY_BUTTON_X],
 	"attack": [JOY_BUTTON_Y], # and RT (TRIGGERS)
 	"summon_car": [JOY_BUTTON_LEFT_SHOULDER],
+	"whistle": [JOY_BUTTON_LEFT_SHOULDER],
 	"next_costume": [JOY_BUTTON_RIGHT_SHOULDER],
 	"shop": [JOY_BUTTON_START],
 	"pause": [JOY_BUTTON_BACK],

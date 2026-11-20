@@ -8,6 +8,7 @@
 #include "play/dragon_controller.h"
 #include "play/festival_camera.h"
 #include "play/festival_game.h"
+#include "play/helper.h"
 #include "play/storm_sky.h"
 #include "play/combat.h"
 #include "play/loose_candy.h"
@@ -35,6 +36,7 @@ void initialize_totnative(ModuleInitializationLevel level) {
 	GDREGISTER_CLASS(tot::ThornVine);
 	GDREGISTER_CLASS(tot::VineTendril);
 	GDREGISTER_CLASS(tot::RideOnCar);
+	GDREGISTER_CLASS(tot::Helper); // Defend Town Hall's hired kids
 	GDREGISTER_CLASS(tot::Vfx);
 	GDREGISTER_CLASS(tot::FestivalGame);
 }

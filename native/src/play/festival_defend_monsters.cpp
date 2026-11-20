@@ -6,13 +6,13 @@
 //     and its siege, and holds the alive cap of 40;
 //   - the siege's role and boss hooks that need no defenses (the Toadstool's healing puff, the Slime's split,
 //     the Broodmother's packs, King Pumpkin's landing ring, The Wrapped One's wrap pulse, every boss's trample);
-//   - the boss avenues (on the stock town: three road routes from spread-out spawn points, pushed off the walls);
+//   - the boss avenues (the crescent map's three, N, W, E: from behind the shops down the avenues to the porch);
 //   - the next-wave preview (beacons on the spawn points the wave will use, a tall one on the boss's avenue, the
 //     HUD's "Next:" line) and the HUD's boss bar;
 //   - the per-wave tally line (DEFEND_WAVE) the night check prints and balance is tuned from.
 //
-// The hooks a defense must answer are stubs on Defend at the bottom of this file ("hooks"), and the role hooks
-// on MonsterSiege (find_turret, hit_turret, leap_over) are left empty: the defenses merge fills both.
+// The boss hooks act on the real defenses (Defend::items, "hooks" below), as do the role hooks on MonsterSiege
+// (find_turret, hit_turret, leap_over: set in defend_monsters_begin). Jams and unjams are here too.
 
 #include "play/festival_defend.h"
 
@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "gen/neighborhood_generator.h"
+#include "mesh/mesh_builder.h"
 #include "play/combat.h"
 #include "play/dragon_controller.h"
 #include "play/festival_camera.h"
@@ -45,22 +47,245 @@ const Color BANDAGE(1.0f, 0.94f, 0.78f);
 } // namespace
 
 // ---------------------------------------------------------------- hooks (defenses)
-// No-op stubs until the defenses exist; the defenses merge fills them in. Each is called from the boss's physics
-// tick; the effects that need no defense (the ring on the ground, the swirl, the shake) are already played.
+// The boss abilities on the real defenses (Defend::items). Each is called from the boss's physics tick; the
+// effects that need no defense (the ring on the ground, the swirl, the shake) are already played.
+namespace {
+// Flat distance from p to an item's footprint (0 on it): a trap's 3 m square, a barricade's 3 x 1 m, a base's disc.
+float footprint_distance(const DefendItem &it, const Vector3 &p) {
+	if (it.solid()) {
+		return Math::max(0.0f, flat_distance(it.pos, p) - DEFENSE_BASE_R);
+	}
+	const Vector3 l = Basis(Vector3(0, 1, 0), it.yaw).inverse().xform(p - it.pos);
+	const float hx = it.kind == DefenseKind::SnapTrap ? TRAP_HALF : BARRICADE_HALF_X, hz = it.kind == DefenseKind::SnapTrap ? TRAP_HALF : BARRICADE_HALF_Z;
+	return Vector2(Math::max(0.0f, std::abs(l.x) - hx), Math::max(0.0f, std::abs(l.z) - hz)).length();
+}
+} // namespace
+
 void FestivalGame::Defend::on_boss_shockwave(const Vector3 &pos, float radius) {
-	(void)pos; // spring every trap (Snap Trap, Pumpkin Mine, ...) whose footprint is within `radius` of pos
-	(void)radius;
+	// King Pumpkin's landing ring springs every armed Snap Trap it reaches: the click is cut short, it slams on its
+	// next step (on whatever stands on it then, the boss included).
+	for (DefendItem &it : items) {
+		if (!it.dead && it.kind == DefenseKind::SnapTrap && it.trap == DefendItem::ARMED && footprint_distance(it, pos) <= radius) {
+			it.trap = DefendItem::CLICK;
+			it.trap_t = 0.22f;
+			shock_springs++;
+		}
+	}
 }
 
 void FestivalGame::Defend::on_wrap_turrets(const Vector3 &pos, float radius, float secs) {
-	(void)pos; // wrap every turret within `radius` (as a Mummy's grab does): jammed until unwrapped, or `secs`
-	(void)radius;
-	(void)secs;
+	// The Wrapped One wraps every turret within `radius`, as a Mummy's grab does: jammed until someone fixes it (X,
+	// the urgent rule; a crew helper) or until `secs` run out.
+	for (DefendItem &it : items) {
+		if (!it.dead && it.turret() && footprint_distance(it, pos) <= radius) {
+			game->defend_wrap(it, secs);
+		}
+	}
 }
 
 void FestivalGame::Defend::on_boss_trample(const Vector3 &pos, float radius) {
-	(void)pos; // destroy (flatten, no refund) every barricade and decoy whose footprint is within `radius`
-	(void)radius;
+	// A boss's footprint flattens every barricade it walks into (no refund); traps and turrets are never destroyed.
+	for (DefendItem &it : items) {
+		if (!it.dead && it.kind == DefenseKind::Barricade && footprint_distance(it, pos) <= radius) {
+			it.hp = 0.0f;
+			it.dead = true; // (removed at the next step, the flow field rebuilt)
+			flattened++;
+			game->combat_->puff(it.pos + Vector3(0, 0.5f, 0), Color(0.95f, 0.8f, 0.4f), 46, 4.5f);
+			game->popup(it.pos + Vector3(0, 1.8f, 0), "Flattened!", Color(1.0f, 0.6f, 0.4f), 1.0f, 1.3f);
+			game->call_audio("play_nest_break");
+		}
+	}
+}
+
+// A wrap (a Mummy's grab, The Wrapped One's pulse): the kid on it is thrown off, a crew helper on it gets down to
+// unwind it. secs < 0: until fixed.
+void FestivalGame::defend_wrap(DefendItem &it, float secs) {
+	Defend &D = *defend_;
+	if (!it.turret()) {
+		return;
+	}
+	const bool fresh = !it.wrapped;
+	it.wrapped = true;
+	if (secs < 0.0f) {
+		it.wrap_t = -1.0f; // (a Mummy's own wrap lasts until someone fixes it)
+	} else if (fresh) {
+		it.wrap_t = secs;
+	} else if (it.wrap_t >= 0.0f) {
+		it.wrap_t = Math::max(it.wrap_t, secs);
+	}
+	it.wraps++;
+	D.wrapped_turrets += fresh ? 1 : 0;
+	it.target = nullptr;
+	if (D.manning == it.id) {
+		defend_man(it.id, false);
+		Array t;
+		t.push_back(String("Your turret is wrapped up! Press {interact} by it to fix it."));
+		call_ui("toast", t);
+	}
+	if (fresh) {
+		combat_->puff(it.pos + Vector3(0, 1.2f, 0), Color(1.0f, 0.94f, 0.78f), 24, 2.4f);
+		popup(it.pos + Vector3(0, 2.4f, 0), "Wrapped!", Color(1.0f, 0.94f, 0.78f), 1.0f, 1.2f);
+	}
+	defend_jam_looks(it);
+}
+
+void FestivalGame::defend_unjam(int id, bool by_player) {
+	Defend &D = *defend_;
+	DefendItem *it = D.item(id);
+	if (!it || !it->wrapped) {
+		return;
+	}
+	it->wrapped = false;
+	it->wrap_t = -1.0f;
+	it->fixes++;
+	D.unjams++;
+	if (it->claimed_kind == 0) {
+		it->claimed = -1; // (the crew job is done)
+		it->claimed_kind = -1;
+		it->work_t = 0.0f;
+	}
+	combat_->puff(it->pos + Vector3(0, 1.2f, 0), Color(1.0f, 0.94f, 0.78f), 30, 3.2f); // (the bandages fly off)
+	if (Vfx *v = Vfx::get()) {
+		v->sparkles(it->pos + Vector3(0, 1.2f, 0), Color(0.5f, 1.0f, 0.85f), 16, 2.2f, 0.8f, 1.0f);
+	}
+	call_audio(by_player ? "play_purchase" : "play_throw");
+	popup(it->pos + Vector3(0, 2.4f, 0), "Fixed!", Color(0.6f, 1.0f, 0.85f), 1.0f, 1.2f);
+	defend_jam_looks(*it);
+	D.highlight = -1; // (the prompt changes from "Fix turret")
+}
+
+// The jams' looks, fitted to the part they cover (its meshes' box): cream bandages wound round the turret's head
+// (they turn with it), bands hugging its shape at a slant with a loose end hanging; green goo heaped over the
+// cauldron's goo (or the head) and dripping down its sides. Built once when a jam starts, gone when it ends.
+namespace {
+// The box (in to_local's space) of the meshes under n whose middles stand at least min_y up (a turret head's own
+// shape, not the gunner's stool that swings round with it), the jam looks themselves left out.
+void jam_box(Node *n, const Transform3D &to_local, AABB &box, bool &any, float min_y = -1e9f) {
+	if (n->get_name() == StringName("Bandages") || n->get_name() == StringName("Goo")) {
+		return;
+	}
+	if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(n)) {
+		if (mi->get_mesh().is_valid()) {
+			const AABB b = (to_local * mi->get_global_transform()).xform(mi->get_aabb());
+			if (b.get_center().y >= min_y) {
+				box = any ? box.merge(b) : b;
+				any = true;
+			}
+		}
+	}
+	for (int i = 0; i < n->get_child_count(); ++i) {
+		jam_box(n->get_child(i), to_local, box, any, min_y);
+	}
+}
+} // namespace
+
+void FestivalGame::defend_jam_looks(DefendItem &it) {
+	Node3D *at = it.model.head ? it.model.head : it.model.root;
+	if (!at || !at->is_inside_tree()) {
+		return;
+	}
+	const Ref<Material> toon = gen_->get_toon_material();
+	if (it.wrapped && !it.wrap_node) {
+		// The Blaster's pumpkin head (it turns with the aim); the cauldron's own belly under its goo (it stays put).
+		Node3D *wrap_on = at;
+		AABB box;
+		bool any = false;
+		if (it.model.goo) {
+			wrap_on = it.model.root;
+			jam_box(it.model.goo, wrap_on->get_global_transform().affine_inverse(), box, any);
+			if (any) {
+				const float belly = box.size.x * 0.5f;
+				box.position.y -= belly;
+				box.size.y += belly;
+			}
+		} else {
+			jam_box(at, at->get_global_transform().affine_inverse(), box, any, -0.3f);
+		}
+		if (!any) {
+			box = AABB(Vector3(-0.35f, -0.35f, -0.35f), Vector3(0.7f, 0.7f, 0.7f));
+		}
+		const Vector3 c = box.get_center(), h = box.size * 0.5f;
+		const float R = Math::max(h.x, h.z) * 1.03f + 0.015f, band = Math::max(0.05f, h.y * 0.2f);
+		MeshBuilder m;
+		const int linen = mat_cell(pal::LINEN, mat::FABRIC), shade = mat_cell(pal::LINEN_SHADE, mat::FABRIC);
+		const float rows[5] = { -0.62f, -0.3f, 0.02f, 0.34f, 0.62f };
+		for (int k = 0; k < 5; ++k) {
+			// Each band round the shape at its height (a sphere's profile, never thinner than a third), a little
+			// slanted one way and the next the other, light and shade by turns.
+			const float t = rows[k];
+			const float r = R * Math::max(0.38f, std::sqrt(Math::max(0.0f, 1.0f - t * t)));
+			const Basis tilt = Basis(Vector3(1, 0, 0), (k % 2 ? 0.2f : -0.16f)).rotated(Vector3(0, 1, 0), 0.9f * float(k));
+			m.set_transform(Transform3D(tilt, Vector3(c.x, c.y + t * h.y, c.z)));
+			m.cylinder(Vector3(0, -band * 0.5f, 0), r, band, 14, k % 2 ? shade : linen, r * 0.97f);
+		}
+		// One band across the top, over the stem, and the loose end hanging off the side.
+		m.set_transform(Transform3D(Basis(Vector3(0, 0, 1), float(Math_PI) * 0.5f).rotated(Vector3(0, 1, 0), 0.5f), c));
+		m.cylinder(Vector3(0, -band * 0.45f, 0), R * 0.98f, band * 0.9f, 14, linen, R * 0.96f);
+		m.set_transform(Transform3D());
+		m.beam(c + Vector3(R * 0.72f, h.y * 0.05f, R * 0.62f), c + Vector3(R * 1.02f, -h.y * 1.15f, R * 0.85f), band * 0.5f, band * 0.12f, linen, Vector3(0, 0, 1));
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		mi->set_mesh(m.build());
+		mi->set_material_override(toon);
+		mi->set_instance_shader_parameter("rim_color", Color(1.0f, 0.94f, 0.78f));
+		mi->set_instance_shader_parameter("rim_strength", 0.35f); // (glows: X fixes it)
+		mi->set_name("Bandages");
+		wrap_on->add_child(mi);
+		it.wrap_node = mi;
+	} else if (!it.wrapped && it.wrap_node) {
+		it.wrap_node->queue_free();
+		it.wrap_node = nullptr;
+	}
+	const bool gummed = it.gum_t > 0.0f;
+	if (gummed && !it.gum_node) {
+		Node3D *on = it.model.goo ? it.model.goo : at; // (the cauldron: over its own goo)
+		AABB box;
+		bool any = false;
+		jam_box(on, on->get_global_transform().affine_inverse(), box, any, it.model.goo ? -1e9f : -0.3f);
+		if (!any) {
+			box = AABB(Vector3(-0.3f, -0.1f, -0.3f), Vector3(0.6f, 0.2f, 0.6f));
+		}
+		const Vector3 c = box.get_center(), h = box.size * 0.5f;
+		const float R = Math::max(h.x, h.z);
+		const Vector3 top(c.x, c.y + h.y, c.z);
+		MeshBuilder m;
+		const int goo = mat_cell(pal::GOO_LIME, mat::VINYL), dark = mat_cell(pal::SLIME_GREEN, mat::VINYL);
+		m.blob(top, Vector3(R * 0.95f, Math::max(0.08f, R * 0.32f), R * 0.95f), goo, 1, 0.04f, 31u); // the heap
+		m.blob(top + Vector3(R * 0.25f, R * 0.18f, -R * 0.2f), Vector3(R * 0.42f, R * 0.25f, R * 0.4f), dark, 1, 0.03f, 32u);
+		for (int k = 0; k < 6; ++k) {
+			// Drips over the edge, each a little longer than the last.
+			const float a = float(k) * 1.05f + 0.3f, len = R * (0.35f + 0.09f * float(k % 3));
+			const Vector3 rim = top + Vector3(std::cos(a) * R * 0.9f, -len * 0.5f, std::sin(a) * R * 0.9f);
+			m.blob(rim, Vector3(R * 0.13f, len, R * 0.13f), k % 2 ? dark : goo, 1);
+		}
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		mi->set_mesh(m.build());
+		mi->set_material_override(toon);
+		mi->set_instance_shader_parameter("rim_color", Color(0.55f, 1.0f, 0.4f));
+		mi->set_instance_shader_parameter("rim_strength", 0.2f);
+		mi->set_name("Goo");
+		on->add_child(mi);
+		it.gum_node = mi;
+	} else if (!gummed && it.gum_node) {
+		it.gum_node->queue_free();
+		it.gum_node = nullptr;
+	}
+}
+
+// Ghosts (role ignores_barricades, ignores_hedges) drift through the barricades and the hedges: no collision with
+// their bodies (their field, Defend::ghost_flow, routes through the hedges too).
+void FestivalGame::defend_ghost_pass(Monster *m) {
+	Defend &D = *defend_;
+	if (!m || !m->role().ignores_barricades) {
+		return;
+	}
+	for (const DefendItem &it : D.items) {
+		if (!it.dead && it.kind == DefenseKind::Barricade && it.body) {
+			m->add_collision_exception_with(it.body);
+		}
+	}
+	if (m->role().ignores_hedges && D.hedge_body) {
+		m->add_collision_exception_with(D.hedge_body);
+	}
 }
 
 // ---------------------------------------------------------------- setup
@@ -165,7 +390,123 @@ void FestivalGame::defend_monsters_begin() {
 			defend_->on_boss_trample(pos, r);
 		}
 	};
-	// find_turret, hit_turret and leap_over stay empty: they need defenses (the merge).
+	// The roles that act on defenses (section 3), on the real turrets, traps and barricades.
+	// Rattlebones goes after a manned turret (its operator), a Mummy one it has not wrapped yet, a Slime one not
+	// already gummed; the nearest within its range. The aim point: the seat for a sniper, the head for the rest.
+	D.siege.find_turret = [this](const Monster &m, const Vector3 &pos, float range, Vector3 &out) {
+		if (!defend_) {
+			return false;
+		}
+		const MonsterRole role = m.role().role;
+		const DefendItem *best = nullptr;
+		float bd = range;
+		for (const DefendItem &it : defend_->items) {
+			if (it.dead || !it.turret() || it.wrapped) {
+				continue;
+			}
+			if ((role == MonsterRole::Sniper && !it.manned && it.crew < 0) || (role == MonsterRole::Gummer && it.gum_t > 0.0f)) {
+				continue;
+			}
+			const float d = flat_distance(it.pos, pos);
+			if (d < bd) {
+				bd = d;
+				best = &it;
+			}
+		}
+		if (!best) {
+			return false;
+		}
+		out = role == MonsterRole::Sniper && best->model.seat ? best->model.seat->get_global_position() + Vector3(0, 0.6f, 0) : best->pos + Vector3(0, 1.0f, 0);
+		return true;
+	};
+	// Its hit landed (a thrown bone or goo when it arrives, a Mummy's grab at once) on the turret nearest `at`.
+	D.siege.hit_turret = [this](const Monster &m, const Vector3 &at, MonsterRole role) {
+		if (!defend_) {
+			return;
+		}
+		Defend &DD = *defend_;
+		DefendItem *it = nullptr;
+		float bd = 2.5f;
+		for (DefendItem &i : DD.items) {
+			const float d = flat_distance(i.pos, at);
+			if (!i.dead && i.turret() && d < bd) {
+				bd = d;
+				it = &i;
+			}
+		}
+		if (!it) {
+			return;
+		}
+		switch (role) {
+			case MonsterRole::Sniper: // the operator is knocked off
+				it->knocks++;
+				if (DD.manning == it->id) {
+					defend_man(it->id, false);
+					popup(it->pos + Vector3(0, 2.4f, 0), "Knocked off!", Color(1.0f, 0.7f, 0.5f), 1.0f, 1.2f);
+				} else if (it->crew >= 0 && it->crew < int(DD.helpers.size())) {
+					defend_helper_hit(it->crew, m.get_global_position()); // (spooked: off the seat and away)
+				}
+				break;
+			case MonsterRole::Tank: // wrapped in bandages until someone fixes it
+				defend_wrap(*it, -1.0f);
+				break;
+			case MonsterRole::Gummer: // half the fire rate for 8 s
+				it->gum_t = 8.0f;
+				it->gums++;
+				combat_->puff(it->pos + Vector3(0, 1.2f, 0), Color(0.55f, 1.0f, 0.4f), 18, 2.0f);
+				defend_jam_looks(*it);
+				break;
+			default: break;
+		}
+	};
+	// A Spider (traps and barricades) or a Hopper (barricades) about to meet one just ahead jumps it: the landing is
+	// the far side, clear of it, on open ground.
+	D.siege.leap_over = [this](const Monster &m, const Vector3 &pos, const Vector3 &dir, Vector3 &land) {
+		if (!defend_) {
+			return false;
+		}
+		Defend &DD = *defend_;
+		const bool spider = m.role().can_leap;
+		const float pad = m.capsule_radius() + 0.4f;
+		for (const DefendItem &it : DD.items) {
+			const bool trap = it.kind == DefenseKind::SnapTrap, barricade = it.kind == DefenseKind::Barricade;
+			if (it.dead || !(barricade || (trap && spider)) || std::abs(it.pos.y - pos.y) > 1.2f) {
+				continue;
+			}
+			// The ray pos + dir t through the footprint (its own frame): where it enters and leaves.
+			const Basis inv = Basis(Vector3(0, 1, 0), it.yaw).inverse();
+			const Vector3 o = inv.xform(pos - it.pos), d = inv.xform(dir);
+			const float hx = (trap ? TRAP_HALF : BARRICADE_HALF_X) + 0.2f, hz = (trap ? TRAP_HALF : BARRICADE_HALF_Z) + 0.2f;
+			float t0 = -1e9f, t1 = 1e9f;
+			bool miss = false;
+			for (int ax = 0; ax < 2 && !miss; ++ax) {
+				const float oo = ax == 0 ? o.x : o.z, dd = ax == 0 ? d.x : d.z, h = ax == 0 ? hx : hz;
+				if (std::abs(dd) < 1e-4f) {
+					miss = std::abs(oo) > h;
+					continue;
+				}
+				float a = (-h - oo) / dd, b = (h - oo) / dd;
+				if (a > b) {
+					std::swap(a, b);
+				}
+				t0 = Math::max(t0, a);
+				t1 = Math::min(t1, b);
+			}
+			// (just ahead: it meets the footprint within 2.5 m and is not standing on it already)
+			if (miss || t1 < t0 || t0 < 0.1f || t0 > 2.5f) {
+				continue;
+			}
+			Vector3 to = pos + dir * (t1 + pad);
+			int cx = 0, cz = 0;
+			if (!DD.nav.cell_of(to, cx, cz) || DD.nav.blocked(cx, cz)) {
+				continue; // (nowhere to land: it chews or walks round)
+			}
+			to.y = defend_surface(to.x, to.z, pos.y);
+			land = to;
+			return true;
+		}
+		return false;
+	};
 }
 
 // ---------------------------------------------------------------- spawning
@@ -192,6 +533,7 @@ Monster *FestivalGame::defend_spawn_monster(MonsterType type, MonsterTier tier, 
 	m->set_global_position(p);
 	m->init(type, &D.world, nullptr, sub_seed(D.seed, 0x51E6E, uint64_t(D.wave), uint64_t(D.spawned)), Rect2(-1e5f, -1e5f, 2e5f, 2e5f));
 	m->set_siege(&D.siege);
+	defend_ghost_pass(m); // (a Ghost: through the hedges and barricades)
 	if (boss != DefendBoss::None && avenue >= 0 && avenue < int(D.avenues.size())) {
 		m->set_avenue(D.avenues[size_t(avenue)]);
 	}

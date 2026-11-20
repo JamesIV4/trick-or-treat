@@ -69,6 +69,8 @@ const HeroDef HERO[] = {
 	{ "triple", "Triple Flame", "Three fireballs in a fan.", 1, { 800, 0, 0 } },
 };
 const int REINFORCE[3] = { 150, 300, 500 };
+const int BUNK[2] = { 150, 350 }; // section 8: Bunk Beds (room 2, then 4, then 6)
+const int CARRY[3] = { 100, 220, 400 }; // section 7: the carry cap (20, then 35 / 50 / 80)
 
 float flat_dist(const Vector3 &a, const Vector3 &b) {
 	return Vector2(a.x - b.x, a.z - b.z).length();
@@ -109,8 +111,7 @@ String settings_prompts(Node *from, const String &text) {
 }
 
 bool ground_monster(const Monster *m) {
-	const MonsterTuning &t = tuning(m->type());
-	return !t.flying && !t.phase; // flyers and ghosts ignore traps and goop
+	return !m->role().ignores_traps; // (section 5: flyers and Ghosts ignore every trap, and goop)
 }
 // A barricade's health bar (shown while hurt): a dark track and a fill, both facing the camera.
 void make_bar(DefendItem &it) {
@@ -171,6 +172,22 @@ void FestivalGame::defend_set_glow(DefendItem &it, bool on) {
 // The walkable height at (x, z) near y: a ray down through the structures (sidewalks, kerbs) and the ground.
 float FestivalGame::defend_surface(float x, float z, float y) {
 	const float g = streamer_->ground(x, z);
+	if (defend_ && defend_->arena) {
+		// The porch: its deck and two treads are layer-1 solids the ray below does not see; the layout knows their
+		// heights (the deck porch_height up, each tread a third of it lower).
+		const DefendLayout &L = defend_->layout;
+		const Vector2 q(x, z);
+		const float tread = (L.steps_rect.size.x - L.porch_rect.size.x) * 0.5f;
+		if (L.porch_rect.has_point(q)) {
+			return L.hall_center.y + L.porch_height;
+		}
+		if (L.steps_rect.has_point(q)) {
+			return L.hall_center.y + L.porch_height * (2.0f / 3.0f);
+		}
+		if (L.steps_rect.grow(tread).has_point(q)) {
+			return L.hall_center.y + L.porch_height * (1.0f / 3.0f);
+		}
+	}
 	const Ref<World3D> w3 = get_world_3d();
 	if (PhysicsDirectSpaceState3D *space = w3.is_valid() ? w3->get_direct_space_state() : nullptr) {
 		Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(Vector3(x, Math::max(y, g) + 1.2f, z), Vector3(x, Math::min(y, g) - 1.0f, z), 4 | 8);
@@ -199,7 +216,9 @@ void FestivalGame::defend_open_menu() {
 	if (D.build) {
 		defend_build_enter(false);
 	}
-	Array items, previews;
+	Array items, previews, helper_kids;
+	Dictionary helper_info;
+	bool helpers_tab = false;
 	float stage = 0.0f;
 	auto item = [&](const String &id, const String &name, const String &status, const String &desc, bool enabled, Node3D *preview) {
 		Dictionary d;
@@ -230,7 +249,9 @@ void FestivalGame::defend_open_menu() {
 			}
 			break;
 		case 1:
-			item("helpers:soon", "Helpers", "coming soon", "Kids from the neighborhood will help hold the hall: crew, collectors and gunners.", false, nullptr);
+			// The Helpers panel (festival_defend_helpers.cpp): the six kids on the stage, hire or unlock.
+			helpers_tab = true;
+			defend_helpers_data(helper_kids, previews, helper_info);
 			break;
 		case 2: {
 			const int missing = int(std::ceil(D.hall_max - D.hall_hp));
@@ -244,6 +265,14 @@ void FestivalGame::defend_open_menu() {
 					"+100 hit points for the Town Hall.", !maxed && wallet_ >= REINFORCE[Math::min(D.reinforce, 2)], nullptr);
 			const bool big = D.kit_cap >= DEFEND_KIT_BIG;
 			item("hall:kit", "Bigger Kit", big ? String("(done)") : vformat("%d candy", DEFEND_KIT_COST), "Carry 5 defenses out at once instead of 3.", !big && wallet_ >= DEFEND_KIT_COST, nullptr);
+			// Section 8: Bunk Beds (room for 2, then 4 and 6 helpers), and the carry cap for every collector (section 7).
+			const bool bunks = D.bunk >= 2;
+			item("hall:bunk", "Bunk Beds", bunks ? vformat("Lv %d/2   (done)", D.bunk) : vformat("Lv %d/2   %d candy", D.bunk, BUNK[D.bunk]),
+					vformat("Room for %d helpers (now %d).", helper_room(D.bunk + 1), D.room()), !bunks && wallet_ >= BUNK[Math::min(D.bunk, 1)], nullptr);
+			const bool carry = D.carry_level >= 3;
+			item("hall:carry", "Bigger Buckets", carry ? vformat("Lv %d/3   (done)", D.carry_level) : vformat("Lv %d/3   %d candy", D.carry_level, CARRY[D.carry_level]),
+					carry ? vformat("Collectors carry %d candy.", D.carry_cap()) : vformat("Collectors carry %d candy (now %d).", helper_carry_cap(D.carry_level + 1), D.carry_cap()),
+					!carry && wallet_ >= CARRY[Math::min(D.carry_level, 2)], nullptr);
 			break;
 		}
 		default:
@@ -268,7 +297,14 @@ void FestivalGame::defend_open_menu() {
 	a.push_back(stage);
 	a.push_back(shop_focus_);
 	a.push_back(String("Town Hall"));
+	Dictionary helpers;
+	if (helpers_tab) {
+		helpers["kids"] = helper_kids;
+		helpers["info"] = helper_info;
+	}
+	a.push_back(helpers);
 	call_ui("open_shop", a);
+	D.helpers_panel = helpers_tab;
 	if (!D.menu) {
 		call_audio("play_menu");
 	}
@@ -287,6 +323,7 @@ void FestivalGame::defend_menu_tab(int dir) {
 void FestivalGame::defend_menu_closed() {
 	if (defend_) {
 		defend_->menu = false;
+		defend_->helpers_panel = false;
 	}
 }
 
@@ -294,11 +331,8 @@ void FestivalGame::defend_purchase(const String &id) {
 	Defend &D = *defend_;
 	shop_focus_ = id;
 	auto paid = [&](int cost) {
-		wallet_ -= cost;
+		D.pay(cost); // (the night's wallet: Defend::pay, as every helper price is)
 		D.spent_total += cost;
-		Array w;
-		w.push_back(wallet_);
-		call_ui("set_candy", w);
 		call_audio("play_purchase");
 	};
 	if (id.begins_with("def:")) {
@@ -348,6 +382,21 @@ void FestivalGame::defend_purchase(const String &id) {
 		}
 		paid(DEFEND_KIT_COST);
 		D.kit_cap = DEFEND_KIT_BIG;
+	} else if (id == "hall:bunk") {
+		if (D.bunk >= 2 || wallet_ < BUNK[D.bunk]) {
+			call_audio("play_denied");
+			return;
+		}
+		paid(BUNK[D.bunk]);
+		D.bunk++;
+	} else if (id == "hall:carry") {
+		if (D.carry_level >= 3 || wallet_ < CARRY[D.carry_level]) {
+			call_audio("play_denied");
+			return;
+		}
+		paid(CARRY[D.carry_level]);
+		D.carry_level++;
+		defend_roster(true);
 	} else if (id.begins_with("hero:")) {
 		const String h_id = id.substr(5);
 		for (const HeroDef &h : HERO) {
@@ -596,6 +645,11 @@ DefendItem *FestivalGame::defend_place(const DefendKitItem &k, const Vector3 &at
 		mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
 	}
 	D.items.push_back(it);
+	if (k.kind == DefenseKind::Barricade) {
+		for (Monster *m : D.alive) {
+			defend_ghost_pass(m); // (Ghosts drift through it)
+		}
+	}
 	// It lands at once with a poof (no build timers).
 	combat_->puff(at + Vector3(0, 0.5f, 0), Color(0.95f, 0.85f, 0.65f), 26, 3.0f);
 	if (Vfx *v = Vfx::get()) {
@@ -641,6 +695,12 @@ void FestivalGame::defend_remove(int id) {
 		}
 		if (D.manning == id) {
 			defend_man(id, false);
+		}
+		for (DefendHelper &H : D.helpers) {
+			if (H.job >= 0 && H.job / 4 == id) {
+				D.crew_release(H.job); // (off its seat, its job gone with it)
+				H.job = -1;
+			}
 		}
 		if (D.hl_item == id) {
 			D.hl_item = -1;
@@ -1016,8 +1076,7 @@ void FestivalGame::defend_blocker_hit(int id, float damage, MonsterType type, co
 	if (!it) {
 		return;
 	}
-	(void)type;
-	it->hp -= damage;
+	it->hp -= damage * role_info(type).barricade_mult; // (a Scarecrow: x3)
 	it->hit_flash = 0.25f;
 	D.barricade_hits++;
 	combat_->puff(Vector3(from.x, it->pos.y + 0.6f, from.z).lerp(it->pos + Vector3(0, 0.6f, 0), 0.6f), Color(0.95f, 0.8f, 0.4f), 10, 2.0f);
@@ -1170,6 +1229,22 @@ void FestivalGame::defend_items_step(float dt) {
 				auto fits = [&](const Monster *m) {
 					return m && D.is_alive(m) && flat_dist(m->get_global_position(), it.pos) <= range && (flyers || ground_monster(m));
 				};
+				// Jams (section 3): goo wears off; a boss's wrap runs out; a wrapped turret neither turns nor fires.
+				if (it.gum_t > 0.0f) {
+					it.gum_t = Math::max(0.0f, it.gum_t - dt);
+				}
+				if (it.wrapped && it.wrap_t > 0.0f) {
+					it.wrap_t -= dt;
+					if (it.wrap_t <= 0.0f) {
+						defend_unjam(it.id, false);
+					}
+				}
+				defend_jam_looks(it);
+				if (it.wrapped) {
+					it.target = nullptr;
+					it.cd = Math::max(it.cd, 0.2f);
+					break;
+				}
 				if (!it.manned) {
 					// The monster nearest the hall within range (the flow field's distance).
 					it.retarget -= dt;
@@ -1198,7 +1273,9 @@ void FestivalGame::defend_items_step(float dt) {
 					it.model.head->set_rotation(Vector3(0, it.aim - it.yaw, 0));
 				}
 				// Fire: unmanned at the listed rate when lined up; manned at the boosted rate while fire is held.
-				const float rate = (goop ? 1.0f / goop_stats(it.tier).every : blaster_stats(it.tier).rate) * (it.manned ? MANNED_BOOST : 1.0f);
+				// (manned by the kid or a crew helper: x1.75; gummed by a Slime: half)
+				const float rate = (goop ? 1.0f / goop_stats(it.tier).every : blaster_stats(it.tier).rate) * (it.manned || it.crew >= 0 ? MANNED_BOOST : 1.0f) *
+						(it.gum_t > 0.0f ? 0.5f : 1.0f);
 				it.cd -= dt;
 				bool fire = false;
 				if (it.manned) {
@@ -1210,6 +1287,7 @@ void FestivalGame::defend_items_step(float dt) {
 				if (fire && it.cd <= 0.0f) {
 					it.cd = 1.0f / rate;
 					defend_fire(it);
+					it.crew_shots += it.crew >= 0 ? 1 : 0;
 				}
 				it.cd = Math::max(it.cd, -0.1f);
 				// Recoil and the goo heaving.
@@ -1232,8 +1310,8 @@ void FestivalGame::defend_items_step(float dt) {
 				const SnapStats st = snap_stats(it.tier);
 				const Basis inv = Basis(Vector3(0, 1, 0), it.yaw).inverse();
 				auto on_it = [&](const Monster *m) {
-					if (!m->target_alive() || !ground_monster(m)) {
-						return false;
+					if (!m->target_alive() || !ground_monster(m) || m->leaping()) {
+						return false; // (flyers and Ghosts never set it off; nor a Spider pouncing over it)
 					}
 					const Vector3 l = inv.xform(m->get_global_position() - it.pos);
 					return std::abs(l.x) < TRAP_HALF && std::abs(l.z) < TRAP_HALF && std::abs(l.y) < 1.2f;
@@ -1385,7 +1463,10 @@ void FestivalGame::defend_items_step(float dt) {
 					}
 					done = true;
 				} else {
-					s.vel = s.vel.lerp(to.normalized() * SHOT_SPEED, Math::min(1.0f, dt * 10.0f)); // homing
+					// Homing; a Runner (the Gremlin, role slips_turrets) jinks: an unmanned turret's shot turns after it
+					// far more lazily, so a fast one often slips past.
+					const float turn = s.target->role().slips_turrets && !s.by_player ? 2.5f : 10.0f;
+					s.vel = s.vel.lerp(to.normalized() * SHOT_SPEED, Math::min(1.0f, dt * turn));
 				}
 			}
 			if (!done) {
@@ -1459,8 +1540,16 @@ void FestivalGame::defend_man(int id, bool on) {
 	Defend &D = *defend_;
 	DefendItem *it = D.item(id);
 	if (on) {
-		if (!it || !it->turret() || !it->model.seat || D.manning >= 0) {
+		if (!it || !it->turret() || !it->model.seat || D.manning >= 0 || it->wrapped) {
 			return;
+		}
+		if (it->crew >= 0 && it->crew < int(D.helpers.size())) {
+			// A crew helper on it hops off and finds other work: the kid takes the seat.
+			DefendHelper &H = D.helpers[size_t(it->crew)];
+			if (H.job >= 0) {
+				D.crew_release(H.job);
+				H.job = -1;
+			}
 		}
 		D.manning = id;
 		it->manned = true;
@@ -1488,13 +1577,14 @@ void FestivalGame::defend_man(int id, bool on) {
 	call_audio("play_car_off");
 }
 
-void FestivalGame::defend_radial_open(int id, bool held) {
+void FestivalGame::defend_radial_open(int id, bool held, int helper) {
 	Defend &D = *defend_;
-	if (!D.item(id)) {
+	if (helper >= 0 ? helper >= int(D.helpers.size()) : !D.item(id)) {
 		return;
 	}
 	D.radial = true;
-	D.radial_item = id;
+	D.radial_item = helper >= 0 ? -1 : id;
+	D.radial_helper = helper;
 	D.radial_sel = -1;
 	D.radial_release = held;
 	player_->set_input_enabled(false);
@@ -1516,6 +1606,7 @@ void FestivalGame::defend_radial_close() {
 	}
 	D.radial = false;
 	D.radial_item = -1;
+	D.radial_helper = -1;
 	for (Label3D *l : D.radial_labels) {
 		if (l) {
 			l->set_visible(false);
@@ -1528,8 +1619,19 @@ void FestivalGame::defend_radial_close() {
 
 void FestivalGame::defend_radial_choose(int option) {
 	Defend &D = *defend_;
-	const int id = D.radial_item;
+	const int id = D.radial_item, helper = D.radial_helper;
 	defend_radial_close();
+	if (helper >= 0) {
+		// A helper's job (Follow up, Crew right, Collect down).
+		if (option >= 0 && option < int(HELPER_ROLE_COUNT) && helper < int(D.helpers.size())) {
+			D.set_role(helper, option);
+			call_audio("play_purchase");
+			static const char *ROLES[HELPER_ROLE_COUNT] = { "Follow", "Crew", "Collect" };
+			popup(D.helpers[size_t(helper)].node->get_global_position() + Vector3(0, 2.4f, 0), ROLES[option], Color(0.75f, 1.0f, 0.9f), 1.1f, 1.1f);
+			defend_roster(true);
+		}
+		return;
+	}
 	switch (option) {
 		case 0: defend_upgrade(id); break;
 		case 1: defend_sell(id); break;
@@ -1594,22 +1696,40 @@ void FestivalGame::defend_field_step(float dt) {
 			}
 		}
 	}
-	// The radial menu: Upgrade (up), Sell (right), Move (down), Man (left), picked with the stick or WASD.
+	// The radial menu, one for everything: a defense's Upgrade (up), Sell (right), Move (down), Man (left); a
+	// helper's Follow (up), Crew (right), Collect (down). Picked with the stick or WASD.
 	if (D.radial) {
-		DefendItem *it = D.item(D.radial_item);
-		if (!it || menu_open_) {
+		const bool for_helper = D.radial_helper >= 0;
+		DefendItem *it = for_helper ? nullptr : D.item(D.radial_item);
+		DefendHelper *hp = for_helper && D.radial_helper < int(D.helpers.size()) ? &D.helpers[size_t(D.radial_helper)] : nullptr;
+		if ((!it && !hp) || (hp && !hp->node) || menu_open_) {
 			defend_radial_close();
 			return;
 		}
-		const bool can[4] = { it->tier < 3 && wallet_ >= defense_upgrade_cost(it->kind, it->tier + 1), true,
-			D.phase == Defend::SETUP && int(D.kit.size()) < D.kit_cap, it->turret() };
-		const bool undo = D.phase == Defend::SETUP && it->bought_setup == D.setup_id;
-		const String text[4] = {
-			it->tier >= 3 ? String("Upgrade\n(max)") : vformat("Upgrade\n%d candy", defense_upgrade_cost(it->kind, it->tier + 1)),
-			vformat("Sell\n+%d%s", defense_refund(it->spent, undo), undo ? " (undo)" : ""),
-			D.phase == Defend::SETUP ? String("Move") : String("Move\n(setup only)"),
-			it->turret() ? String("Man") : String("-"),
-		};
+		bool can[4];
+		String text[4];
+		Vector3 c;
+		if (hp) {
+			static const char *ROLES[HELPER_ROLE_COUNT] = { "Follow", "Crew", "Collect" };
+			for (int k = 0; k < 3; ++k) {
+				can[k] = true;
+				text[k] = k == hp->role ? vformat("%s\n(now)", ROLES[k]) : String(ROLES[k]);
+			}
+			can[3] = false;
+			text[3] = vformat("%s's job", hp->name);
+			c = hp->node->get_global_position() + Vector3(0, 1.3f, 0);
+		} else {
+			const bool undo = D.phase == Defend::SETUP && it->bought_setup == D.setup_id;
+			can[0] = it->tier < 3 && wallet_ >= defense_upgrade_cost(it->kind, it->tier + 1);
+			can[1] = true;
+			can[2] = D.phase == Defend::SETUP && int(D.kit.size()) < D.kit_cap;
+			can[3] = it->turret() && !it->wrapped;
+			text[0] = it->tier >= 3 ? String("Upgrade\n(max)") : vformat("Upgrade\n%d candy", defense_upgrade_cost(it->kind, it->tier + 1));
+			text[1] = vformat("Sell\n+%d%s", defense_refund(it->spent, undo), undo ? " (undo)" : "");
+			text[2] = D.phase == Defend::SETUP ? String("Move") : String("Move\n(setup only)");
+			text[3] = it->turret() ? String("Man") : String("-");
+			c = it->pos + Vector3(0, it->solid() ? 1.6f : 1.1f, 0);
+		}
 		const Vector2 stick = in->get_vector("move_left", "move_right", "move_forward", "move_back");
 		if (stick.length() > 0.5f) {
 			int sel;
@@ -1625,7 +1745,6 @@ void FestivalGame::defend_field_step(float dt) {
 			right = cam->get_global_transform().basis.get_column(0);
 			up = cam->get_global_transform().basis.get_column(1);
 		}
-		const Vector3 c = it->pos + Vector3(0, it->solid() ? 1.6f : 1.1f, 0);
 		const Vector3 off[4] = { up * 1.1f, right * 1.6f, -up * 0.9f, -right * 1.6f };
 		for (int k = 0; k < 4; ++k) {
 			Label3D *l = D.radial_labels[k];
