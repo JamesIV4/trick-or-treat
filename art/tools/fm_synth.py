@@ -166,14 +166,18 @@ def fnum_for(midi: float, block: int) -> int:
     return int(round(note_freq(midi) * (2 ** (20 - block)) / OPL_CLOCK))
 
 
-def write_wav(path, samples: np.ndarray, rate: int = RATE, gain: float = 0.6) -> None:
+def write_wav(path, samples: np.ndarray, rate: int = RATE, gain: float = 0.6, loop: bool = False) -> None:
+    """loop: the sound is a seamless loop, so the smoothing wraps round its ends (no click at the seam)."""
     import wave as wv
 
     s = np.asarray(samples, dtype=np.float64)
     peak = max(np.max(np.abs(s)), 1e-6)
     s = s / peak * gain
     # A touch of the AdLib card's analogue warmth: gentle low-pass (3-tap smoothing).
-    out = np.convolve(s, [0.25, 0.5, 0.25], mode="same")
+    if loop:
+        out = np.convolve(np.concatenate([s[-1:], s, s[:1]]), [0.25, 0.5, 0.25], mode="valid")
+    else:
+        out = np.convolve(s, [0.25, 0.5, 0.25], mode="same")
     pcm = (np.clip(out, -1, 1) * 32767).astype("<i2")
     with wv.open(str(path), "wb") as f:
         f.setnchannels(1)
