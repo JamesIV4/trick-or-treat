@@ -183,7 +183,9 @@ public:
 	bool siege_on_hall() const { return siege_ && foe_hall_ && foe_block_ < 0 && !foe_turret_; }
 	// Phase 3: a hit with a given knock speed (the player's: 5 m/s; turrets: 2 m/s) under the tier's flinch
 	// rule; take_hit on a marching monster is siege_hit(damage, from, 5, true). True when it popped.
-	bool siege_hit(float damage, const godot::Vector3 &from, float knock, bool by_player);
+	// soft: a steady damage-over-time tick (the Moonbeam's beam, four a second) tints it a dim moonlight blue instead
+	// of the white hit flash, which would otherwise hold it blown out white the whole time it is lit.
+	bool siege_hit(float damage, const godot::Vector3 &from, float knock, bool by_player, bool soft = false);
 	// (the tier is the spec's: set_siege_tier before init is set_spec with only the tier)
 	void set_siege_tier(SiegeTier t) { spec_.tier = t; }
 	SiegeTier siege_tier() const { return spec_.tier; }

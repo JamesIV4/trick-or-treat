@@ -1342,7 +1342,7 @@ bool FestivalGame::defend_catalogue_test(const String &name, float dt, const std
 			}
 			case 1:
 				shot("01_wave_overview");
-				cam(at0 + along * 16.0f - across * 4.0f + Vector3(0, 6.0f, 0), at0 - along * 4.0f + Vector3(0, 1.0f, 0));
+				cam(at0 + along * 9.0f - across * 12.0f + Vector3(0, 6.0f, 0), at0 - along * 3.0f + Vector3(0, 1.0f, 0)); // (low, from the hall's side)
 				next(5.0f);
 				return false;
 			case 2:

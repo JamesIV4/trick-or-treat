@@ -1209,12 +1209,17 @@ void Monster::siege_slow(float factor, float seconds, bool sticky) {
 	}
 }
 
-bool Monster::siege_hit(float damage, const Vector3 &from, float knock, bool by_player) {
+bool Monster::siege_hit(float damage, const Vector3 &from, float knock, bool by_player, bool soft) {
 	if (dead_) {
 		return false;
 	}
 	hp_ -= damage;
-	flash(Color(1.0f, 0.95f, 0.85f) * (anim_ ? anim_->hit_flash_gain() : 1.0f), true);
+	const float gain = anim_ ? anim_->hit_flash_gain() : 1.0f;
+	if (soft) {
+		flash(Color(0.22f, 0.3f, 0.5f) * gain, false); // (a beam's tick: a dim moonlit tint, no white peak)
+	} else {
+		flash(Color(1.0f, 0.95f, 0.85f) * gain, true);
+	}
 	Vector3 away = get_global_position() - from;
 	away.y = 0.0f;
 	away = away.length() > 0.01f ? away.normalized() : Vector3(0, 0, 1);
