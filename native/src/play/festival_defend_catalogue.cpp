@@ -629,10 +629,16 @@ bool FestivalGame::defend_taunt(const Vector3 &pos, int &id, Vector3 &point) {
 		if (d > decoy_stats(it.tier).radius || std::abs(pos.y - it.pos.y) > 3.0f || d >= best) {
 			continue;
 		}
-		best = d;
-		id = it.id;
 		Vector3 out(pos.x - it.pos.x, 0, pos.z - it.pos.z);
 		out = out.length() > 0.01f ? out.normalized() : Vector3(0, 0, 1);
+		// Only in plain sight on the walk grid (a taunted monster walks straight at it: never into a hedge or a
+		// wall), tested to just outside its base's stamped disc.
+		const Vector3 reach = it.pos + out * (DEFENSE_BASE_R + 0.45f + NavGrid::CELL);
+		if (!D.nav.empty() && !D.nav.line(Vector3(pos.x, it.pos.y, pos.z), Vector3(reach.x, it.pos.y, reach.z))) {
+			continue;
+		}
+		best = d;
+		id = it.id;
 		point = it.pos + out * DEFENSE_BASE_R;
 		point.y = pos.y;
 	}

@@ -636,6 +636,22 @@ bool FestivalGame::defend_catalogue_test(const String &name, float dt, const std
 				return false;
 			}
 			case 35: {
+				// Only in plain sight: a wall of solid bases between a monster and the decoy and it is not taunted.
+				clear_all();
+				S.item = put(DefenseKind::Decoy, 1, S.lane + S.side * 4.0f, lane_yaw);
+				const Vector3 probe = S.lane - S.side * 2.0f;
+				int tid = -1;
+				Vector3 tpt;
+				const bool open = defend_taunt(probe, tid, tpt);
+				std::vector<int> wall;
+				for (float o : { -1.5f, 0.0f, 1.5f }) {
+					wall.push_back(put(DefenseKind::Lantern, 1, S.lane + S.side * 1.0f + S.dir * o, lane_yaw));
+				}
+				const bool walled = defend_taunt(probe, tid, tpt);
+				for (int w : wall) {
+					defend_remove(w);
+				}
+				check(open && !walled, vformat("the decoy taunts only in plain sight (open: %s; behind a wall of bases: %s)", open ? "yes" : "no", walled ? "yes" : "no"));
 				clear_all();
 				S.item = put(DefenseKind::Decoy, 3, S.lane + S.side * 4.0f, lane_yaw);
 				if (DefendItem *it = it_of(S.item)) {
