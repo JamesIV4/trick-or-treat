@@ -1162,7 +1162,9 @@ void DragonController::physics_step(double delta) {
 	}
 	const bool jump_pressed = (input_enabled_ && in->is_action_just_pressed("jump")) || (bot_ && bot_jump_);
 	const bool jump_held = (input_enabled_ && in->is_action_pressed("jump")) || (bot_ && bot_hold_);
-	const bool spin_pressed = (input_enabled_ && in->is_action_just_pressed("spin")) || (bot_ && bot_spin_);
+	// (Defend Town Hall: the game holds the spin back while X / E would interact with something; the press
+	// is not consumed, and a key bound to spin alone, J, still spins.)
+	const bool spin_pressed = (input_enabled_ && in->is_action_just_pressed("spin") && !(spin_hold_ && in->is_action_just_pressed("interact"))) || (bot_ && bot_spin_);
 	bot_jump_ = false;
 	bot_spin_ = false;
 	const bool roll_pressed = (input_enabled_ && in->is_action_just_pressed("roll")) || (bot_ && bot_roll_);

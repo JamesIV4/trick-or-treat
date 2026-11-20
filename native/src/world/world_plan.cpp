@@ -33,8 +33,9 @@ const char *NAME_TOWN[] = { "ville", " Falls", " Crossing", " Market", " Junctio
 
 } // namespace
 
-void WorldPlan::reset(uint64_t seed) {
+void WorldPlan::reset(uint64_t seed, bool defend) {
 	seed_ = seed;
+	defend_ = defend;
 	base_.clear();
 	regions_.clear();
 	roads_.clear();
@@ -64,6 +65,9 @@ uint64_t region_seed(uint64_t world, int i, int j) {
 } // namespace
 
 RegionKind WorldPlan::kind_of(int i, int j) const {
+	if (defend_) {
+		return i == 0 && j == 0 ? RegionKind::Town : RegionKind::Woods; // Defend Town Hall: the arena in the woods
+	}
 	if (i == 0 && j == 0) {
 		return RegionKind::Neighborhood;
 	}
@@ -161,6 +165,9 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 		const float roll = rng.f();
 		r.kind = roll < 0.35f ? RegionKind::Woods : (roll < 0.75f ? RegionKind::Neighborhood : RegionKind::Town);
 	}
+	if (defend_) {
+		r.kind = kind_of(i, j); // (the same draws as ever: only the kind differs)
+	}
 	Vector3 center(float(i) * REGION + rng.range(-JITTER, JITTER), 0.0f, float(j) * REGION + rng.range(-JITTER, JITTER));
 	if (r.kind == RegionKind::Neighborhood || r.kind == RegionKind::Town) {
 		// Stage 3b: on the terrain lattice, so the settlement's heightfield is the terrain's own triangles (towns
@@ -252,7 +259,7 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 }
 
 void WorldPlan::adopt_regions(const WorldPlan &from) {
-	if (from.seed_ != seed_) {
+	if (from.seed_ != seed_ || from.defend_ != defend_) {
 		return;
 	}
 	for (const auto &kv : from.base_) {

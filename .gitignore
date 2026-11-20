@@ -50,3 +50,5 @@ art/team/world/**/*.out
 art/team/world/stage0/**/*.png
 art/team/world/stage0/geo*/
 art/team/world/houses/*.png
+# Defend Town Hall headless test logs (tools\defend_test.ps1)
+native/defend_*.log

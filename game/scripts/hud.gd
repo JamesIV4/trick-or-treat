@@ -14,6 +14,7 @@ const NAVY := Color(0.07, 0.08, 0.2, 0.78)
 const ORANGE := Color(1.0, 0.62, 0.25)
 const CREAM := Color(1.0, 0.93, 0.8)
 const TEAL := Color(0.45, 1.0, 0.85)
+const DEFEND_GOLD := Color(1.0, 0.8, 0.38) # Defend Town Hall's accent
 const CALLOUT_COLORS := [Color(1.0, 0.6, 0.85), Color(1.0, 0.78, 0.35), Color(0.55, 1.0, 0.8),
 	Color(0.75, 0.6, 1.0), Color(1.0, 0.5, 0.45), Color(1.0, 0.9, 0.35), Color(0.6, 0.85, 1.0)]
 
@@ -48,6 +49,17 @@ var _last_value := 0
 var _seed := 0
 var _prompt_nodes := [] # [Control, template or Callable]: texts that name keys or buttons
 var _toast_template := ""
+# Defend Town Hall (set_defend): wave, monsters left, the hall's bar and the setup line, where the area panel is.
+var _defend_on := false
+var _defend_panel: PanelContainer
+var _defend_wave: Label
+var _defend_left: Label
+var _defend_bar: Control
+var _defend_fill: ColorRect
+var _defend_hall: Label
+var _defend_line: Label
+var _defend_template := ""
+var _defend_hp := -1.0
 
 
 func _ready() -> void:
@@ -114,6 +126,7 @@ func _ready() -> void:
 	col.add_child(_area_houses)
 	_area_candy = _label(16, Color(0.9, 0.85, 1.0, 0.8))
 	col.add_child(_area_candy)
+	_build_defend_panel()
 
 	# Callout (milestones) and the area banner.
 	_callout = _display_label(64, Color(1, 1, 1))
@@ -301,6 +314,12 @@ func _moon_image() -> Image:
 # ---------------------------------------------------------------- game -> HUD
 func world_started(seed: int) -> void:
 	_seed = seed
+	if _defend_on:
+		# (a new night: Defend Town Hall sends set_defend again if it is still the mode)
+		_defend_on = false
+		_defend_panel.visible = false
+		_area_panel.visible = _candy_panel.visible
+		_defend_hp = -1.0
 	_last_value = 0
 	_hint_t = 10.0
 	_hint.modulate.a = 1.0
@@ -372,6 +391,138 @@ func set_area(d: Dictionary) -> void:
 		_area_line.add_theme_color_override("font_color", Color(1.0, 0.72, 0.55))
 	_area_houses.text = "%s trick-or-treated %d/%d   Cleared %d/%d" % [places, rung, total, cleared, total]
 	_area_candy.text = "Candy %d/%d" % [d.get("candy", 0), d.get("candy_total", 0)]
+
+
+# ---------------------------------------------------------------- Defend Town Hall
+func _build_defend_panel() -> void:
+	_defend_panel = _pill(DEFEND_GOLD)
+	_defend_panel.anchor_left = 1.0
+	_defend_panel.anchor_right = 1.0
+	_defend_panel.offset_left = -400
+	_defend_panel.offset_right = -28
+	_defend_panel.offset_top = 22
+	_defend_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_defend_panel.visible = false
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	_defend_panel.add_child(col)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	col.add_child(head)
+	head.add_child(_icon(_hall_image(), 34))
+	_defend_wave = _display_label(26, Color(1.0, 0.9, 0.65))
+	head.add_child(_defend_wave)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(spacer)
+	_defend_left = _label(19, Color(1.0, 0.75, 0.6))
+	head.add_child(_defend_left)
+	# The hall's bar: a rounded dark track with the fill inside it.
+	_defend_bar = PanelContainer.new()
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.03, 0.03, 0.1, 0.85)
+	track.set_corner_radius_all(9)
+	track.border_color = Color(DEFEND_GOLD, 0.6)
+	track.set_border_width_all(2)
+	_defend_bar.add_theme_stylebox_override("panel", track)
+	_defend_bar.custom_minimum_size = Vector2(340, 22)
+	_defend_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_defend_bar)
+	var inner := Control.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.clip_contents = true
+	_defend_bar.add_child(inner)
+	_defend_fill = ColorRect.new()
+	_defend_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_defend_fill.anchor_bottom = 1.0
+	_defend_fill.offset_left = 3
+	_defend_fill.offset_top = 3
+	_defend_fill.offset_bottom = -3
+	inner.add_child(_defend_fill)
+	_defend_hall = _label(18, Color(0.95, 0.92, 1.0))
+	col.add_child(_defend_hall)
+	_defend_line = _label(17, Color(1.0, 0.85, 0.55))
+	_defend_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_defend_line.custom_minimum_size = Vector2(340, 0)
+	col.add_child(_defend_line)
+
+
+## Defend Town Hall's HUD (the game sends it a few times a second): {wave, phase (setup / wave / clear / lost),
+## timer, waiting (wave 1: the flag starts it), bonus (start-now candy), hall, hall_max, hit, left}.
+func set_defend(d: Dictionary) -> void:
+	if not _defend_on:
+		_defend_on = true
+		_area_panel.visible = false
+		_defend_panel.visible = _candy_panel.visible
+	var phase := str(d.get("phase", "setup"))
+	_defend_wave.text = "Wave %d" % int(d.get("wave", 1))
+	match phase:
+		"setup":
+			_defend_left.text = "Setup"
+		"wave":
+			_defend_left.text = "Monsters left: %d" % int(d.get("left", 0))
+		"clear":
+			_defend_left.text = "Cleared!"
+		_:
+			_defend_left.text = "The hall fell"
+	var hp := float(d.get("hall", 0.0))
+	var mx := maxf(1.0, float(d.get("hall_max", 300.0)))
+	var f := clampf(hp / mx, 0.0, 1.0)
+	_defend_fill.anchor_right = f # (inside the track's inset: offsets 3 px each side)
+	_defend_fill.offset_right = -3.0 if f > 0.02 else 0.0
+	# Section 9: teal while healthy, orange below half, red and pulsing below a quarter; a hit flashes it.
+	var c := Color(0.45, 1.0, 0.7)
+	if f < 0.25:
+		c = Color(1.0, 0.32, 0.3).lerp(Color(1.0, 0.6, 0.55), 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.009))
+	elif f < 0.5:
+		c = ORANGE
+	if bool(d.get("hit", false)):
+		c = c.lerp(Color(1, 1, 1), 0.55)
+	_defend_fill.color = c
+	if _defend_hp >= 0.0 and hp < _defend_hp:
+		# A small shake of the bar as the hall is hit.
+		_defend_bar.position.x = 3.0 if int(Time.get_ticks_msec() / 40) % 2 == 0 else -3.0
+		create_tween().tween_property(_defend_bar, "position:x", 0.0, 0.12)
+	_defend_hp = hp
+	_defend_hall.text = "Town Hall  %d / %d" % [int(ceil(hp)), int(mx)]
+	var line := ""
+	if phase == "setup":
+		if bool(d.get("waiting", false)):
+			line = "Press {interact} at the flag to start the first wave."
+		else:
+			var t := maxi(0, int(ceil(float(d.get("timer", 0.0)))))
+			line = "Setup %d:%02d   {interact} at the flag: start now (+%d)" % [t / 60, t % 60, int(d.get("bonus", 0))]
+	# (set straight from the template every update: it follows the controller in use within a tenth of a second)
+	_defend_template = line
+	_defend_line.text = Settings.prompts(line)
+	_defend_line.visible = line != ""
+
+
+## The Town Hall: a little columned hall with a pediment and steps (the mode card and the HUD).
+func _hall_image() -> Image:
+	var s := 64
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var stone := Color(1.0, 0.93, 0.8)
+	var shade := Color(0.82, 0.74, 0.62)
+	var roof := DEFEND_GOLD
+	var ink := Color(0.25, 0.12, 0.2)
+	for y in s:
+		for x in s:
+			var c := Color(0, 0, 0, 0)
+			var dx := absf(x - 31.5)
+			if y >= 8 and y < 22 and dx < (y - 8) * 2.1 + 2.0: # the pediment
+				c = roof if dx < (y - 8) * 2.1 - 1.0 and y < 20 else ink
+			elif y >= 22 and y < 26 and dx < 28: # the entablature
+				c = stone if y < 25 else shade
+			elif y >= 26 and y < 50 and dx < 25: # the colonnade: five columns, dark between
+				var cx := int(x - 7) % 12
+				c = (stone if cx < 4 else shade) if cx < 6 else Color(0.16, 0.12, 0.3)
+				if dx < 4.5 and y > 34: # the door
+					c = Color(0.95, 0.62, 0.28)
+			elif y >= 50 and y < 58 and dx < 25 + (y - 50) * 0.6: # the steps
+				c = stone if (y - 50) % 3 != 2 else shade
+			img.set_pixel(x, y, c)
+	return img
 
 
 func banner(title: String, sub: String) -> void:
@@ -800,10 +951,15 @@ func show_main_menu(focus_id := "") -> void:
 	col.add_child(cards)
 	var treat := _mode_card("Trick or Treat", "A cozy candy hunt. No monsters, no thorns:\njust doorbells, treats and trampolines.", _candy_image(), ORANGE, 0)
 	var save := _mode_card("Save the Town", "Monsters have overrun the neighborhoods.\nDestroy their nests and free every town!", _moon_image(), Color(0.7, 0.55, 1.0), 1)
+	var defend := _mode_card("Defend Town Hall", "Monsters are marching on the Town Hall.\nBuild traps, hire friends, hold the line!", _hall_image(), DEFEND_GOLD, 2)
 	cards.add_child(treat)
 	cards.add_child(save)
-	treat.focus_neighbor_right = treat.get_path_to(save)
-	save.focus_neighbor_left = save.get_path_to(treat)
+	cards.add_child(defend)
+	var card_row: Array[Button] = [treat, save, defend]
+	for i in card_row.size():
+		var c: Button = card_row[i]
+		c.focus_neighbor_left = c.get_path_to(card_row[i - 1] if i > 0 else c)
+		c.focus_neighbor_right = c.get_path_to(card_row[i + 1] if i + 1 < card_row.size() else c)
 	var gap2 := Control.new()
 	gap2.custom_minimum_size = Vector2(0, 26)
 	col.add_child(gap2)
@@ -840,14 +996,16 @@ func show_main_menu(focus_id := "") -> void:
 			"quit":
 				b.pressed.connect(func(): get_tree().quit())
 	var nav := buttons.filter(func(b: Button) -> bool: return not b.disabled)
+	# The row under the cards: up goes to the card above (by thirds), each card's down to the button below it.
 	for i in nav.size():
 		var b: Button = nav[i]
-		b.focus_neighbor_top = b.get_path_to(treat if i < nav.size() / 2 else save)
+		b.focus_neighbor_top = b.get_path_to(card_row[clampi(i * card_row.size() / nav.size(), 0, card_row.size() - 1)])
 		b.focus_neighbor_bottom = b.get_path_to(b)
 		b.focus_neighbor_left = b.get_path_to(nav[i - 1] if i > 0 else b)
 		b.focus_neighbor_right = b.get_path_to(nav[i + 1] if i + 1 < nav.size() else b)
-	treat.focus_neighbor_bottom = treat.get_path_to(nav[0])
-	save.focus_neighbor_bottom = save.get_path_to(nav[nav.size() - 1] if nav.size() < 3 else nav[nav.size() - 2])
+	for i in card_row.size():
+		var c: Button = card_row[i]
+		c.focus_neighbor_bottom = c.get_path_to(nav[clampi(int(round(float(i) * float(nav.size() - 1) / float(card_row.size() - 1))), 0, nav.size() - 1)])
 	var help := _label(18, Color(0.8, 0.82, 1.0, 0.8))
 	_prompt(help, func() -> String:
 		if Settings.prompt_style() == "kb":
@@ -974,6 +1132,9 @@ func _set_play_hud(on: bool) -> void:
 	for c in [_candy_panel, _area_panel, _hint, _toast_panel]:
 		if c:
 			c.visible = on
+	if _defend_panel:
+		_area_panel.visible = on and not _defend_on # (Defend Town Hall: its own panel instead of the area goals)
+		_defend_panel.visible = on and _defend_on
 	# No controls line in trailer and screenshot runs (scripted): it clutters the gameplay clips.
 	_hint.visible = on and bool(Settings.get_value("gameplay", "hint")) and not Settings.scripted
 	if on:

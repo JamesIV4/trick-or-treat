@@ -8,6 +8,8 @@ const KEYS := {
 	"move_back": [KEY_S],
 	"jump": [KEY_SPACE],
 	"spin": [KEY_E, KEY_J],
+	# Defend Town Hall: shares E / X with the spin (the game holds the spin back while it would interact); J is always the spin.
+	"interact": [KEY_E],
 	"roll": [KEY_SHIFT, KEY_K],
 	"drop": [KEY_CTRL], # let go of a ledge (B on the gamepad, shared with roll)
 	"attack": [KEY_F, KEY_R],
@@ -31,6 +33,7 @@ const BUTTONS := {
 	"roll": [JOY_BUTTON_B],
 	"drop": [JOY_BUTTON_B],
 	"spin": [JOY_BUTTON_X],
+	"interact": [JOY_BUTTON_X],
 	"attack": [JOY_BUTTON_Y], # and RT (TRIGGERS)
 	"summon_car": [JOY_BUTTON_LEFT_SHOULDER],
 	"next_costume": [JOY_BUTTON_RIGHT_SHOULDER],

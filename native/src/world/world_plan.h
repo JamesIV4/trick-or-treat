@@ -67,8 +67,11 @@ public:
 	static constexpr float REGION = float(int((2.0f * (HOOD_ENVELOPE * 0.5f + 8.0f + BLEND) + 2.0f * JITTER) / 10.0f + 0.999f) * 10);
 	static constexpr float ROAD_HALF = 3.4f;
 
-	void reset(uint64_t seed);
+	// defend (Defend Town Hall, game mode 2): region (0, 0) is the arena (for now a stock town, its square
+	// standing in for the Town Hall) and every other region is woods.
+	void reset(uint64_t seed, bool defend = false);
 	uint64_t seed() const { return seed_; }
+	bool defend() const { return defend_; }
 	const RegionPlan &region(int i, int j);
 	static void region_of(float x, float z, int &i, int &j);
 	// The road between two 4-neighbouring regions (nullptr if they are not connected).
@@ -109,6 +112,7 @@ private:
 	static uint64_t key(int i, int j) { return (uint64_t(uint32_t(i)) << 32) | uint64_t(uint32_t(j)); }
 
 	uint64_t seed_ = 1;
+	bool defend_ = false;
 	std::unordered_map<uint64_t, RegionPlan> base_;
 	std::unordered_map<uint64_t, RegionPlan> regions_;
 	std::unordered_map<uint64_t, std::unique_ptr<RoadPlan>> roads_; // null entry: no road

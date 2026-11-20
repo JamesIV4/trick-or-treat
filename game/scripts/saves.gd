@@ -8,7 +8,7 @@ const DIR := "user://saves/"
 const SLOTS := 8 # manual slots, plus the autosave
 const AUTOSAVE_EVERY := 180.0 # seconds of play
 const THUMB := Vector2i(320, 180)
-const MODE_NAMES := ["Trick or Treat", "Save the Town"]
+const MODE_NAMES := ["Trick or Treat", "Save the Town", "Defend Town Hall"] # (Defend Town Hall nights are never saved)
 
 var play_time := 0.0 # seconds played in the current game
 var last_error := "" # why the last load_slot failed: "outdated" (an older version's save), "" otherwise
@@ -27,7 +27,7 @@ func _process(delta: float) -> void:
 	if g.is_playing():
 		play_time += delta
 		_auto_t += delta
-		if _auto_t >= AUTOSAVE_EVERY:
+		if _auto_t >= AUTOSAVE_EVERY and can_save():
 			_auto_t = 0.0
 			save_slot("autosave", "Autosave")
 
@@ -39,7 +39,9 @@ func game() -> Node:
 
 
 func can_save() -> bool:
-	return game() != null
+	var g := game()
+	# Defend Town Hall (mode 2) refuses saves and autosaves (only its small profile is kept, by the game).
+	return g != null and (not g.has_method("can_save_now") or g.can_save_now())
 
 
 ## A new game from the title screen: the clock starts again.
@@ -120,6 +122,8 @@ func latest() -> String:
 			var cfg := ConfigFile.new()
 			cfg.load(DIR + id + ".cfg")
 			var t := float(cfg.get_value("save", "time", 0.0))
+			if int(cfg.get_value("save", "mode", 1)) == 2:
+				continue # (never written; Continue never loads a Defend Town Hall night all the same)
 			if t > best_t:
 				best_t = t
 				best = id
@@ -128,7 +132,7 @@ func latest() -> String:
 
 func save_slot(id: String, name: String) -> bool:
 	var g := game()
-	if g == null:
+	if g == null or not can_save():
 		return false
 	var state: Dictionary = g.save_state()
 	if state.is_empty():

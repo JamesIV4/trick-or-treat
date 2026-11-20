@@ -232,10 +232,50 @@ Vector3 Monster::pick_goal(const Vector3 &player, bool chasing) {
 	return home + Vector3(std::cos(a) * r, 0, std::sin(a) * r);
 }
 
+float siege_standoff(const MonsterTuning &t) {
+	switch (t.attack) {
+		case MonsterTuning::LUNGE:
+		case MonsterTuning::GRAB: return 0.5f + t.reach * 0.5f;
+		case MonsterTuning::HOP: return 1.6f;
+		case MonsterTuning::POUNCE: return 3.0f;
+		case MonsterTuning::SWOOP: return 2.5f;
+		case MonsterTuning::THROW: return 7.0f;
+		case MonsterTuning::CHARGE: return 4.5f;
+		case MonsterTuning::PUFF: return 1.2f;
+	}
+	return 1.0f;
+}
+
+void Monster::land_hit(const Vector3 &from) {
+	if (siege_ && foe_hall_) {
+		if (siege_->hit_hall && !siege_->party) {
+			siege_->hit_hall(from, siege_->hall_damage, type_);
+		}
+		return;
+	}
+	world_->hurt_player(from);
+}
+
+Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
+	// (the choice holds through a wind-up and its attack: no swinging at the hall and hitting the kid)
+	if (state_ != State::Windup && state_ != State::Attack) {
+		const float dp = Vector2(player.x - pos.x, player.z - pos.z).length();
+		const bool near = !siege_->party && dp < siege_->engage + (foe_hall_ ? 0.0f : 2.0f) && std::abs(player.y - pos.y) < 3.0f;
+		foe_hall_ = !near;
+	}
+	if (!foe_hall_) {
+		return player;
+	}
+	Vector3 d = pos - siege_->hall;
+	d.y = 0.0f;
+	d = d.length() > 0.01f ? d.normalized() : Vector3(0, 0, 1);
+	return siege_->hall + d * siege_->hall_radius;
+}
+
 void Monster::begin_attack() {
 	const MonsterTuning &t = tuning(type_);
 	const Vector3 pos = get_global_position();
-	const Vector3 player = world_->player_pos();
+	const Vector3 player = siege_ ? foe_ : world_->player_pos();
 	Vector3 to = player - pos;
 	to.y = 0.0f;
 	attack_dir_ = to.length() > 0.01f ? to.normalized() : Vector3(std::sin(yaw_), 0, std::cos(yaw_));
@@ -267,6 +307,10 @@ void Monster::begin_attack() {
 			if (world_->event) {
 				world_->event("throw", origin);
 			}
+			if (siege_ && foe_hall_) {
+				hall_hit_t_ = tt; // (thrown things only test the player: the hall takes the hit as it lands)
+				hit_landed_ = true;
+			}
 			break;
 		}
 		case MonsterTuning::PUFF: {
@@ -276,7 +320,7 @@ void Monster::begin_attack() {
 				world_->event("puff", pos);
 			}
 			if (Vector2(player.x - pos.x, player.z - pos.z).length() < t.reach && std::abs(player.y - pos.y) < 2.0f) {
-				world_->hurt_player(pos);
+				land_hit(pos);
 			}
 			hit_landed_ = true;
 			break;
@@ -311,7 +355,7 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 			done = state_t_ > 0.15f && is_on_floor();
 			if (done) {
 				world_->combat->puff(pos + Vector3(0, 0.1f, 0), Color(0.8f, 0.82f, 0.95f), 10, 2.0f);
-				if (d < t.reach + 0.4f && !hit_landed_) {
+				if (d < t.reach + 0.4f && !hit_landed_ && !(siege_ && foe_hall_)) {
 					world_->hurt_player(pos);
 					hit_landed_ = true;
 				}
@@ -335,12 +379,18 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 		default:
 			done = state_t_ > 0.3f;
 	}
-	if (close && !hit_landed_ && (t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::SWOOP ||
+	const bool at_hall = siege_ && foe_hall_;
+	if (!at_hall && close && !hit_landed_ && (t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::SWOOP ||
 										 t.attack == MonsterTuning::CHARGE || (airborne_attack_ && !is_on_floor()))) {
 		world_->hurt_player(pos);
 		hit_landed_ = true;
 	}
 	set_velocity(v);
+	if (done && at_hall && !hit_landed_) {
+		// The hall stands still and is big: an attack made from the ring lands as it completes.
+		land_hit(pos);
+		hit_landed_ = true;
+	}
 	if (done) {
 		cooldown_ = t.cooldown + rng_.range(0.0f, 0.8f) + (t.attack == MonsterTuning::CHARGE ? 1.2f : 0.0f);
 		set_state(State::Recover);
@@ -361,15 +411,31 @@ void Monster::physics_step(double delta) {
 	state_t_ += dt;
 	cooldown_ = Math::max(0.0f, cooldown_ - dt);
 	const Vector3 pos = get_global_position();
-	const Vector3 player = world_->player_pos();
+	// (a siege's foe is the player close by, else the hall; without one, always the player)
+	const Vector3 player = siege_ ? siege_foe(pos, world_->player_pos()) : world_->player_pos();
+	foe_ = player;
 	Vector3 to = player - pos;
 	const float dist = Vector2(to.x, to.z).length();
 	Vector3 v = get_velocity();
 	const Vector3 v_before = v;
 	Vector3 desired;
 	float accel = 18.0f;
-	const bool chasing = dist < t.aggro;
+	const bool chasing = siege_ ? true : dist < t.aggro; // (a siege marches at full speed)
 	chasing_ = chasing;
+	const bool at_hall = siege_ && foe_hall_;
+	const float standoff = siege_ ? siege_standoff(t) : 0.0f;
+	if (siege_) {
+		age_ += dt;
+		if (at_hall && reached_at_ < 0.0f && dist <= standoff + 0.6f && state_ != State::Dying) {
+			reached_at_ = age_;
+		}
+		if (hall_hit_t_ >= 0.0f) {
+			hall_hit_t_ -= dt;
+			if (hall_hit_t_ < 0.0f && !dead_ && siege_->hit_hall && !siege_->party) {
+				siege_->hit_hall(pos, siege_->hall_damage, type_); // the thrown bone or goo arrives
+			}
+		}
+	}
 
 	switch (state_) {
 		case State::Dying:
@@ -415,29 +481,49 @@ void Monster::physics_step(double delta) {
 			break;
 		case State::Recover:
 		case State::Roam: {
-			goal_t_ -= dt;
-			if (goal_t_ <= 0.0f || Vector2(goal_.x - pos.x, goal_.z - pos.z).length() < 0.8f) {
-				goal_ = pick_goal(player, chasing);
-				goal_t_ = chasing ? rng_.range(0.8f, 1.6f) : rng_.range(2.5f, 4.5f);
-			}
-			Vector3 target = goal_;
-			// Stay near home turf.
-			if (!leash_.has_point(Vector2(pos.x, pos.z))) {
-				target = home_ ? home_->get_global_position() : pos;
-			}
-			if (t.attack == MonsterTuning::THROW && chasing) {
-				// Keep a throwing distance: back off when crowded, close in when far.
-				if (dist < 4.5f) {
-					target = pos - Vector3(to.x, 0, to.z).normalized() * 3.0f;
-				} else if (dist < 9.0f) {
-					target = pos + Vector3(-to.z, 0, to.x).normalized() * 2.0f;
+			Vector3 go;
+			if (at_hall || (siege_ && siege_->party)) {
+				// Marching on the hall: down the flow field, then hold at the ring. (Flyers too, for now: a Bat at its
+			// hover height can't clear the stock town's shops. The field's waypoint is the furthest cell in plain
+			// sight, so in the open they still fly straight; on the crescent map they will go over the hedges.)
+				if (siege_->party) {
+					go = Vector3();
+					if (is_on_floor() && !t.flying && rng_.chance(Math::min(1.0f, dt * 1.2f))) {
+						v.y = 4.2f; // the monsters celebrate
+					}
+				} else if (dist > standoff) {
+					flow_t_ -= dt;
+					if (flow_t_ <= 0.0f || Vector2(flow_wp_.x - pos.x, flow_wp_.z - pos.z).length() < 0.7f) {
+						flow_wp_ = !siege_->flow ? player : siege_->flow(pos, player);
+						flow_t_ = 0.22f + float(anim_seed_ % 5u) * 0.02f;
+					}
+					go = flow_wp_ - pos;
 				}
+			} else {
+				goal_t_ -= dt;
+				if (goal_t_ <= 0.0f || Vector2(goal_.x - pos.x, goal_.z - pos.z).length() < 0.8f) {
+					goal_ = pick_goal(player, chasing);
+					goal_t_ = chasing ? rng_.range(0.8f, 1.6f) : rng_.range(2.5f, 4.5f);
+				}
+				Vector3 target = goal_;
+				// Stay near home turf.
+				if (!leash_.has_point(Vector2(pos.x, pos.z))) {
+					target = home_ ? home_->get_global_position() : pos;
+				}
+				if (t.attack == MonsterTuning::THROW && chasing) {
+					// Keep a throwing distance: back off when crowded, close in when far.
+					if (dist < 4.5f) {
+						target = pos - Vector3(to.x, 0, to.z).normalized() * 3.0f;
+					} else if (dist < 9.0f) {
+						target = pos + Vector3(-to.z, 0, to.x).normalized() * 2.0f;
+					}
+				}
+				if (t.attack == MonsterTuning::SWOOP && chasing) {
+					orbit_ += dt * 1.3f;
+					target = player + Vector3(std::cos(orbit_) * 3.8f, 0, std::sin(orbit_) * 3.8f);
+				}
+				go = steer_toward(pos, target, dt) - pos;
 			}
-			if (t.attack == MonsterTuning::SWOOP && chasing) {
-				orbit_ += dt * 1.3f;
-				target = player + Vector3(std::cos(orbit_) * 3.8f, 0, std::sin(orbit_) * 3.8f);
-			}
-			Vector3 go = steer_toward(pos, target, dt) - pos;
 			go.y = 0.0f;
 			const float speed = (state_ == State::Recover ? 0.4f : 1.0f) * t.speed * (chasing ? 1.0f : 0.5f);
 			desired = go.length() > 0.3f ? go.normalized() * speed : Vector3();
@@ -469,6 +555,11 @@ void Monster::physics_step(double delta) {
 				case MonsterTuning::PUFF:
 					in_range = dist < 2.4f;
 					break;
+			}
+			if (at_hall) {
+				in_range = !siege_->party && dist <= standoff + 0.6f; // in the ring round the hall
+			} else if (siege_ && siege_->party) {
+				in_range = false;
 			}
 			if (state_ == State::Roam && cooldown_ <= 0.0f && in_range && std::abs(to.y) < 3.0f) {
 				set_state(State::Windup);
@@ -612,7 +703,7 @@ void Monster::_process(double delta) {
 		in.speed = Vector2(vel.x, vel.z).length();
 		in.vel_local = facing.xform_inv(vel);
 		in.accel_local = facing.xform_inv(accel_);
-		in.player_local = facing.xform_inv(world_->player_pos() - get_global_position());
+		in.player_local = facing.xform_inv((siege_ ? foe_ : world_->player_pos()) - get_global_position()); // (a siege: the hall, or the kid close by)
 		in.attack_dir_local = facing.xform_inv(attack_dir_);
 		in.hit_dir_local = facing.xform_inv(hit_dir_);
 		in.hop_in = t.hops ? Math::max(0.0f, hop_t_) : 0.0f;
@@ -868,253 +959,11 @@ void Infestation::build_nav(const Area &area) {
 	build_nav(*area.gen->context(), area.plan);
 }
 
-// Plain data from the settlement's plan (area preloading runs it on a worker thread, see prepare()).
-void Infestation::build_nav(const GenContext &ctx, const RegionPlan &plan) {
-	constexpr float PAD = 14.0f, R = 0.45f;
-	nav_x0_ = plan.x0 - PAD;
-	nav_z0_ = plan.z0 - PAD;
-	nav_y_ = plan.origin.y;
-	nav_w_ = int((plan.x1 - plan.x0 + PAD * 2.0f) / NAV_CELL) + 1;
-	nav_h_ = int((plan.z1 - plan.z0 + PAD * 2.0f) / NAV_CELL) + 1;
-	nav_.assign(size_t(nav_w_) * nav_h_, 0);
-	for (const OBox &b : ctx.boxes) {
-		const float g = ctx.ground(b.xf.origin.x, b.xf.origin.z); // Stage 3b: heights above the ground under it
-		const float bottom = b.xf.origin.y - b.half.y - g, top = b.xf.origin.y + b.half.y - g;
-		if (top < 0.35f || bottom > 1.3f) {
-			continue; // paths, mats and steps; awnings and roofs overhead
-		}
-		const Transform3D world(b.xf.basis, b.xf.origin + plan.origin); // Area::to_world
-		const Transform3D inv = world.affine_inverse();
-		const float ext = Math::max(b.half.x, b.half.z) * 1.42f + R;
-		const int cx0 = int((world.origin.x - ext - nav_x0_) / NAV_CELL), cx1 = int((world.origin.x + ext - nav_x0_) / NAV_CELL);
-		const int cz0 = int((world.origin.z - ext - nav_z0_) / NAV_CELL), cz1 = int((world.origin.z + ext - nav_z0_) / NAV_CELL);
-		for (int z = std::max(cz0, 0); z <= std::min(cz1, nav_h_ - 1); ++z) {
-			for (int x = std::max(cx0, 0); x <= std::min(cx1, nav_w_ - 1); ++x) {
-				const Vector3 p(nav_x0_ + (x + 0.5f) * NAV_CELL, world.origin.y, nav_z0_ + (z + 0.5f) * NAV_CELL);
-				const Vector3 l = inv.xform(p);
-				// The local frame may be scaled; measure in world units.
-				const Vector3 sc = b.xf.basis.get_scale();
-				const float lx = std::abs(l.x) * sc.x, lz = std::abs(l.z) * sc.z;
-				const bool inside = b.cylinder ? Vector2(l.x * sc.x, l.z * sc.z).length() < b.half.x + R
-											   : (lx < b.half.x + R && lz < b.half.z + R);
-				if (inside) {
-					nav_[z * nav_w_ + x] = 1;
-				}
-			}
-		}
-	}
-	labels_.clear();
-	ensure_labels();
-}
-
-bool Infestation::nav_line(const Vector3 &a, const Vector3 &b) const {
-	const float len = Vector2(b.x - a.x, b.z - a.z).length();
-	const int steps = std::max(1, int(len / (NAV_CELL * 0.5f)));
-	for (int i = 1; i <= steps; ++i) {
-		const Vector3 p = a.lerp(b, float(i) / steps);
-		if (nav_blocked(int((p.x - nav_x0_) / NAV_CELL), int((p.z - nav_z0_) / NAV_CELL))) {
-			return false;
-		}
-	}
-	return true;
-}
-
-// Stage 2a: the bigger neighbourhoods need longer searches (the --sweep nav probe: at 9000 about 1 in 30 chases and 1 in 6
-// walks home from past the leash between connected cells were cut short; at 40000 none, worst ~6 ms in a debug build).
-// A search with no way through (the target in a fenced-off pocket) keeps the old cap: it only wants the nearest approach.
-// Stage 2b (2-3x the houses): at 40000 about 1 in 8 walks home from past the leash was still cut short; 100000.
-int Infestation::route_cap = 100000;
-constexpr int HOPELESS_CAP = 9000;
-
-void Infestation::ensure_labels() const {
-	if (labels_.size() != nav_.size()) {
-		// Flood fill with route()'s moves (8 neighbours, no corner cutting).
-		labels_.assign(nav_.size(), 0);
-		int next = 0;
-		std::vector<int> stack;
-		for (int i = 0; i < int(nav_.size()); ++i) {
-			if (nav_[i] || labels_[i]) {
-				continue;
-			}
-			labels_[i] = ++next;
-			stack.push_back(i);
-			while (!stack.empty()) {
-				const int c = stack.back();
-				stack.pop_back();
-				const int cx = c % nav_w_, cz = c / nav_w_;
-				for (int dz = -1; dz <= 1; ++dz) {
-					for (int dx = -1; dx <= 1; ++dx) {
-						if ((dx == 0 && dz == 0) || nav_blocked(cx + dx, cz + dz) || (dx && dz && (nav_blocked(cx + dx, cz) || nav_blocked(cx, cz + dz)))) {
-							continue;
-						}
-						const int ni = (cz + dz) * nav_w_ + cx + dx;
-						if (!labels_[ni]) {
-							labels_[ni] = next;
-							stack.push_back(ni);
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-int Infestation::nav_label(const Vector3 &p) const {
-	if (nav_.empty()) {
-		return 0;
-	}
-	ensure_labels();
-	const int x = int(std::floor((p.x - nav_x0_) / NAV_CELL)), z = int(std::floor((p.z - nav_z0_) / NAV_CELL));
-	for (int r = 0; r <= 4; ++r) {
-		for (int dz = -r; dz <= r; ++dz) {
-			for (int dx = -r; dx <= r; ++dx) {
-				if ((std::abs(dx) == r || std::abs(dz) == r) && !nav_blocked(x + dx, z + dz)) {
-					return labels_[(z + dz) * nav_w_ + x + dx];
-				}
-			}
-		}
-	}
-	return 0;
-}
-
 bool Infestation::route(const Vector3 &from, const Vector3 &to, std::vector<Vector3> &path) const {
-	if (nav_.empty()) {
-		return false;
-	}
-	auto cell = [&](const Vector3 &p, int &x, int &z) {
-		x = int(std::floor((p.x - nav_x0_) / NAV_CELL));
-		z = int(std::floor((p.z - nav_z0_) / NAV_CELL));
-		return x >= 0 && z >= 0 && x < nav_w_ && z < nav_h_;
-	};
-	int sx, sz, gx, gz;
-	route_expanded_ = 0;
-	route_capped_ = false;
-	if (!cell(from, sx, sz)) {
-		return false;
-	}
-	path.clear();
-	const float y = to.y;
-	auto centre = [&](int x, int z) { return Vector3(nav_x0_ + (x + 0.5f) * NAV_CELL, y, nav_z0_ + (z + 0.5f) * NAV_CELL); };
-	if (!cell(to, gx, gz) || nav_line(from, to)) {
-		path.push_back(to);
-		return true;
-	}
-	// Nearest open cell (a monster squeezed against a fence, a goal inside a hedge).
-	auto nearest_open = [&](int &x, int &z) {
-		for (int r = 0; r <= 4; ++r) {
-			for (int dz = -r; dz <= r; ++dz) {
-				for (int dx = -r; dx <= r; ++dx) {
-					if ((std::abs(dx) == r || std::abs(dz) == r) && !nav_blocked(x + dx, z + dz)) {
-						x += dx;
-						z += dz;
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	};
-	if (!nearest_open(sx, sz) || !nearest_open(gx, gz)) {
-		path.push_back(to);
-		return true;
-	}
-	// A* over 8 neighbours (no corner cutting), capped so a hopeless search can't stall a frame.
-	ensure_labels();
-	const int n = nav_w_ * nav_h_;
-	const int cap = labels_[sz * nav_w_ + sx] == labels_[gz * nav_w_ + gx] ? route_cap : Math::min(route_cap, HOPELESS_CAP);
-	static thread_local std::vector<float> g;
-	static thread_local std::vector<int> parent;
-	static thread_local std::vector<uint32_t> stamp;
-	static thread_local uint32_t gen = 0;
-	if (int(g.size()) < n) {
-		g.assign(n, 0.0f);
-		parent.assign(n, -1);
-		stamp.assign(n, 0);
-	}
-	++gen;
-	struct Node {
-		float f;
-		int i;
-		bool operator<(const Node &o) const { return f > o.f; }
-	};
-	std::priority_queue<Node> open;
-	const int start = sz * nav_w_ + sx, goal = gz * nav_w_ + gx;
-	auto h = [&](int i) {
-		const float dx = float(std::abs(i % nav_w_ - gx)), dz = float(std::abs(i / nav_w_ - gz));
-		return (dx + dz) + (1.4142f - 2.0f) * std::min(dx, dz);
-	};
-	g[start] = 0.0f;
-	parent[start] = -1;
-	stamp[start] = gen;
-	open.push({ h(start), start });
-	int best = start, expanded = 0;
-	float best_h = h(start);
-	while (!open.empty() && expanded < cap) {
-		const Node cur = open.top();
-		open.pop();
-		if (cur.i == goal) {
-			best = goal;
-			break;
-		}
-		const float gc = g[cur.i];
-		if (cur.f - h(cur.i) > gc + 1e-3f) {
-			continue; // stale entry
-		}
-		++expanded;
-		const int cx = cur.i % nav_w_, cz = cur.i / nav_w_;
-		if (h(cur.i) < best_h) {
-			best_h = h(cur.i);
-			best = cur.i;
-		}
-		for (int dz = -1; dz <= 1; ++dz) {
-			for (int dx = -1; dx <= 1; ++dx) {
-				if ((dx == 0 && dz == 0) || nav_blocked(cx + dx, cz + dz) || (dx && dz && (nav_blocked(cx + dx, cz) || nav_blocked(cx, cz + dz)))) {
-					continue;
-				}
-				const int ni = (cz + dz) * nav_w_ + cx + dx;
-				const float ng = gc + ((dx && dz) ? 1.4142f : 1.0f);
-				if (stamp[ni] != gen || ng < g[ni]) {
-					stamp[ni] = gen;
-					g[ni] = ng;
-					parent[ni] = cur.i;
-					open.push({ ng + h(ni), ni });
-				}
-			}
-		}
-	}
-	route_expanded_ = expanded;
-	route_capped_ = best != goal && expanded >= cap;
-	// Walk back (to the goal, or as close as the search got), then pull the string tight.
-	std::vector<Vector3> cells;
-	for (int i = best; i >= 0 && stamp[i] == gen; i = parent[i]) {
-		cells.push_back(centre(i % nav_w_, i / nav_w_));
-		if (i == start) {
-			break;
-		}
-	}
-	std::reverse(cells.begin(), cells.end());
-	if (best == goal) {
-		cells.push_back(to);
-	}
-	Vector3 at = from;
-	size_t k = 0;
-	while (k < cells.size()) {
-		size_t far = k;
-		for (size_t j = cells.size(); j-- > k;) {
-			if (nav_line(at, cells[j])) {
-				far = j;
-				break;
-			}
-		}
-		path.push_back(cells[far]);
-		at = cells[far];
-		k = far + 1;
-	}
-	if (path.empty()) {
-		path.push_back(to);
-	}
-	return true;
+	return nav_.route(from, to, path);
 }
+
+int &Infestation::route_cap = NavGrid::route_cap;
 
 // Follow a route toward `target`, re-planning when the target moves or every so often.
 Vector3 Monster::steer_toward(const Vector3 &pos, const Vector3 &target, float dt) {

@@ -21,6 +21,7 @@
 #include "play/monster_anim.h"
 #include "play/monster_art.h"
 #include "play/monster_rig.h"
+#include "play/nav_grid.h"
 #include "play/tick_smooth.h"
 
 namespace tot {
@@ -63,6 +64,25 @@ const MonsterTuning &tuning(MonsterType t);
 void monster_review_label(godot::Node *parent, const godot::String &text);
 
 class MonsterNest;
+class Monster;
+
+// Defend Town Hall (game mode 2, festival_defend.cpp): the target a marching monster heads for and hits.
+// A monster with one set walks the flow field to the hall at full speed (no nest, no leash), takes a swing
+// at the player only when they come within `engage`, then carries on, and attacks the hall from the ring
+// round it with its usual wind-up and attack; a landed hit there calls hit_hall. A monster with none
+// (every other mode) targets the player exactly as before.
+struct MonsterSiege {
+	godot::Vector3 hall; // the hall's centre, on the ground
+	float hall_radius = 3.2f; // its footprint: the point attacked is the nearest one on this circle
+	float engage = 5.0f; // the player within this (flat): fight them; 2 m further and they carry on
+	float hall_damage = 2.0f; // per landed hit
+	bool party = false; // the hall fell: everyone stops where they are and bounces
+	// The next waypoint from pos toward the hall (the flow field); fallback when off the grid.
+	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow;
+	std::function<void(const godot::Vector3 &from, float damage, MonsterType type)> hit_hall;
+};
+// How far from the hall's footprint a monster stops to attack it (its attack's reach).
+float siege_standoff(const MonsterTuning &t);
 
 class Monster : public godot::CharacterBody3D, public Damageable {
 	GDCLASS(Monster, godot::CharacterBody3D)
@@ -81,6 +101,12 @@ public:
 	MonsterType type() const { return type_; }
 	MonsterNest *home() const { return home_; }
 	std::function<void(Monster *)> on_gone;
+	// Defend Town Hall: march on the hall instead (see MonsterSiege; it must outlive the monster). After init.
+	void set_siege(const MonsterSiege *s) { siege_ = s; }
+	// Seconds since it first stood in the hall's attack ring (-1: not yet), counted from init; and its age.
+	float siege_reached_at() const { return reached_at_; }
+	float siege_age() const { return age_; }
+	bool siege_on_hall() const { return siege_ && foe_hall_; }
 	// Showcase hooks (festival_showcase.cpp records each monster through a fixed timeline). Additive:
 	// nothing in play calls them, and they only set gameplay state (where it may roam, where it is
 	// heading, which way it faces, start a wind-up), never the art or the animation.
@@ -117,6 +143,15 @@ private:
 	void die(bool reward);
 	godot::Vector3 pick_goal(const godot::Vector3 &player, bool chasing);
 	godot::Vector3 steer_toward(const godot::Vector3 &pos, const godot::Vector3 &target, float dt);
+	// What an attack hits: the player (hurt_player), or the hall when marching on it.
+	void land_hit(const godot::Vector3 &from);
+	// The siege's foe this tick: the player close by, else the nearest point of the hall's footprint.
+	godot::Vector3 siege_foe(const godot::Vector3 &pos, const godot::Vector3 &player);
+	const MonsterSiege *siege_ = nullptr;
+	bool foe_hall_ = false; // the siege's foe is the hall (locked through a wind-up and its attack)
+	godot::Vector3 foe_; // what the AI targets this tick (the player's position without a siege)
+	godot::Vector3 flow_wp_;
+	float flow_t_ = 0.0f, hall_hit_t_ = -1.0f, age_ = 0.0f, reached_at_ = -1.0f;
 
 	MonsterType type_ = MonsterType::PumpkinHopper;
 	MonsterWorld *world_ = nullptr;
@@ -351,13 +386,15 @@ public:
 	}
 	// --sweep nav probe: the walk grid alone (as build() makes it), and what the last route() did.
 	void build_nav_only(const Area &area) { build_nav(area); }
+	// (The walk grid lives in NavGrid since Defend Town Hall phase 0; this is its A* cap.)
+	static int &route_cap;
 	// The walk grid from the settlement's plan alone (plain data; plan_infestation's reachability test, Stage 3c).
-	void build_nav(const GenContext &ctx, const RegionPlan &plan);
-	int last_route_expanded() const { return route_expanded_; }
+	void build_nav(const GenContext &ctx, const RegionPlan &plan) { nav_.build(ctx, plan); }
+	int last_route_expanded() const { return nav_.last_route_expanded(); }
 	// Connected piece of the walk grid at p (nearest open cell within 4, as route() snaps; 0: none).
-	int nav_label(const godot::Vector3 &p) const;
-	bool last_route_capped() const { return route_capped_; }
-	static int route_cap; // A* expansions per search (monsters.cpp)
+	int nav_label(const godot::Vector3 &p) const { return nav_.label(p); }
+	bool last_route_capped() const { return nav_.last_route_capped(); }
+	const NavGrid &nav() const { return nav_; }
 	std::function<void()> on_freed;
 	std::function<void(int index)> on_nest_down;
 	std::function<void(int index)> on_vine_down;
@@ -374,17 +411,8 @@ private:
 	godot::Vector3 build_origin_;
 	bool build_peaceful_ = false, building_ = false;
 	size_t build_unit_ = 0;
-	bool nav_blocked(int x, int z) const { return x < 0 || z < 0 || x >= nav_w_ || z >= nav_h_ || nav_[z * nav_w_ + x]; }
-	bool nav_line(const godot::Vector3 &a, const godot::Vector3 &b) const;
-	// Walk grid over the settlement: 1 = blocked (houses, fences, hedges, big props).
-	std::vector<uint8_t> nav_;
-	int nav_w_ = 0, nav_h_ = 0;
-	float nav_x0_ = 0.0f, nav_z0_ = 0.0f, nav_y_ = 0.0f;
-	static constexpr float NAV_CELL = 0.6f;
-	void ensure_labels() const; // connected pieces of the walk grid (built with it)
-	mutable std::vector<int> labels_;
-	mutable int route_expanded_ = 0;
-	mutable bool route_capped_ = false;
+	// Walk grid over the settlement (play/nav_grid.h).
+	NavGrid nav_;
 	void check_freed();
 
 	MonsterWorld *world_ = nullptr;

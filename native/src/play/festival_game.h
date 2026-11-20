@@ -38,6 +38,7 @@ class Combat;
 class LooseCandy;
 class RideOnCar;
 struct Area;
+struct DefendGroup;
 
 class FestivalGame : public godot::Node3D {
 	GDCLASS(FestivalGame, godot::Node3D)
@@ -61,6 +62,10 @@ public:
 	int save_version() const; // the save format this build writes and loads (older saves are refused: saves.gd)
 	// A night is under way, with no menu up (play time and autosaves count only then).
 	bool is_playing() const { return started_ && !in_menu_ && !menu_open_ && teleport_t_ < 0.0f && cine_mode_.is_empty(); }
+	// The game mode: 0 Trick or Treat, 1 Save the Town, 2 Defend Town Hall.
+	int get_mode() const { return mode_; }
+	// A save can be made now (Defend Town Hall nights are not saved: scripts/saves.gd asks).
+	bool can_save_now() const { return !defend(); }
 
 protected:
 	static void _bind_methods();
@@ -249,6 +254,39 @@ private:
 	void door_test_step();
 	void door_test_announced(uint64_t key, int lot);
 	void door_test_completed(uint64_t key);
+	// Defend Town Hall (festival_defend.cpp): the arena, the hall, the wave director, the start flag and the
+	// interact button; its headless checks (--defend-test=<name>) in festival_defend_test.cpp.
+	struct Defend;
+	Defend *defend_ = nullptr;
+	bool defend_flag_ = false; // --defend (applied after the mode is picked in _ready)
+	int defend_first_wave_ = 1; // --defend-wave=N
+	int defend_candy_ = -1; // --defend-candy=N (-1: the mode's 120)
+	godot::String defend_profile_path_; // --defend-profile=<path> (default user://defend_profile.cfg)
+	bool defend_restart_ = false; // a lost night starts again (after the frame's defend step)
+	void defend_begin(int64_t seed);
+	void defend_stop();
+	void defend_area_loaded(Area &a);
+	void defend_area_unloading(Area &a);
+	void defend_step(float dt);
+	void defend_gather(std::vector<Damageable *> &out);
+	void defend_shop(); // the shop button in this mode (the hall menu comes with the build loop)
+	void defend_start_wave(bool early);
+	void defend_hall_hit(const godot::Vector3 &from, float damage, MonsterType type);
+	void defend_spawn_group(const DefendGroup &g);
+	void defend_wave_cleared();
+	void defend_lost();
+	void defend_interact();
+	void defend_hud(bool force);
+	void defend_load_profile();
+	bool defend_save_profile();
+	godot::Node3D *defend_make_flag();
+	godot::Vector3 defend_spawn_point() const; // where the kid starts (the square, by the hall)
+	float defend_spawn_yaw() const;
+	struct DefendTest;
+	DefendTest *defend_test_ = nullptr;
+	void defend_test_start(const godot::String &name);
+	void defend_test_step(float dt);
+	void defend_test_bot(float dt);
 	void parse_cmdline();
 	void capture_and_maybe_quit();
 
@@ -272,8 +310,13 @@ private:
 	std::vector<FreedArea> freed_;
 	std::vector<uint64_t> travel_keys_;
 	Upgrades up_;
-	// Game modes: 0 Trick or Treat (no monsters or vines, every gate awake), 1 Save the Town.
+	// Game modes: 0 Trick or Treat (no monsters or vines, every gate awake), 1 Save the Town, 2 Defend Town
+	// Hall (festival_defend.cpp: one arena in the woods, monsters march on its hall in waves; no nests, vines,
+	// wild monsters, travel gates, candy carts, car or saving).
 	int mode_ = 1;
+	static constexpr int MODE_COUNT = 3;
+	bool peaceful() const { return mode_ == 0; }
+	bool defend() const { return mode_ == 2; }
 	bool in_menu_ = false; // the main menu is up over the live world
 	bool started_ = false; // a mode has been picked since the world last loaded
 	uint64_t menu_closed_frame_ = 0;

@@ -33,6 +33,8 @@ public:
 	void hover(const godot::Vector3 &pos, int kind, float ttl);
 	// How far beyond the pickup radius pieces start flying to the kid (trailer shots turn it off).
 	void set_reach(float extra) { reach_extra_ = extra; }
+	// How long dropped loot lies before it blinks away (14 s; Defend Town Hall: 40 s). Spills keep 8 s.
+	void set_drop_ttl(float s) { drop_ttl_ = s; }
 	void clear();
 	int count() const { return int(pieces_.size()); }
 	std::function<void(int kind, const godot::Vector3 &pos)> on_pickup;
@@ -58,6 +60,7 @@ private:
 	void remove(size_t i);
 	std::vector<Piece> pieces_;
 	float reach_extra_ = 1.6f;
+	float drop_ttl_ = 14.0f;
 	struct Fountain {
 		godot::Vector3 from;
 		int left = 0;

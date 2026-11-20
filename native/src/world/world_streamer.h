@@ -65,7 +65,8 @@ public:
 	static constexpr float STEP = 2.0f;
 
 	// `templ` provides the materials and the loaded asset library.
-	void setup(NeighborhoodGenerator *templ, uint64_t seed);
+	// defend: the Defend Town Hall world (WorldPlan::reset).
+	void setup(NeighborhoodGenerator *templ, uint64_t seed, bool defend = false);
 	// Streams around `focus`; with `blocking` everything in range is built before returning.
 	void update(const godot::Vector3 &focus, bool blocking = false);
 	WorldPlan &plan() { return plan_; }

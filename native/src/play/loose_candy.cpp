@@ -87,7 +87,7 @@ void LooseCandy::spill(const Vector3 &from, int value, bool spilled) {
 	for (size_t i = 0; i < kinds.size(); ++i) {
 		const float a = a0 + float(i) * Math_TAU / float(kinds.size()) + rng_.range(-0.25f, 0.25f);
 		const float sp = rng_.range(2.5f, 4.5f);
-		launch(from + Vector3(0, 0.6f, 0), kinds[i], Vector3(std::cos(a) * sp, rng_.range(5.0f, 7.0f), std::sin(a) * sp), spilled ? 8.0f : 14.0f);
+		launch(from + Vector3(0, 0.6f, 0), kinds[i], Vector3(std::cos(a) * sp, rng_.range(5.0f, 7.0f), std::sin(a) * sp), spilled ? 8.0f : drop_ttl_);
 	}
 }
 

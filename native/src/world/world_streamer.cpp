@@ -242,7 +242,7 @@ void WorldStreamer::wait_all() {
 	}
 }
 
-void WorldStreamer::setup(NeighborhoodGenerator *templ, uint64_t seed) {
+void WorldStreamer::setup(NeighborhoodGenerator *templ, uint64_t seed, bool defend) {
 	const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
 	if (args.has("--dump-roads")) {
 		WorldPlan p;
@@ -291,12 +291,12 @@ void WorldStreamer::setup(NeighborhoodGenerator *templ, uint64_t seed) {
 	templ_ = templ;
 	toon_ = templ->get_toon_material();
 	grass_ = templ->get_grass_material();
-	plan_.reset(seed);
+	plan_.reset(seed, defend);
 	chunk_plan_ = std::make_unique<WorldPlan>();
-	chunk_plan_->reset(seed);
+	chunk_plan_->reset(seed, defend);
 	adopted_regions_ = 0;
 	region_plan_ = std::make_unique<WorldPlan>();
-	region_plan_->reset(seed);
+	region_plan_->reset(seed, defend);
 	warmed_i_ = 1 << 30;
 	chunk_adopt_pending_ = false;
 	for (auto &kv : chunks_) {

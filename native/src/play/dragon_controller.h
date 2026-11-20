@@ -49,6 +49,8 @@ public:
 	bool is_spinning() const { return spin_t_ > 0.0f; }
 	float get_speed() const;
 	void set_input_enabled(bool e) { input_enabled_ = e; }
+	// Defend Town Hall: set every frame while the shared X / E press should interact instead of spinning.
+	void set_spin_hold(bool h) { spin_hold_ = h; }
 	bool get_input_enabled() const { return input_enabled_; }
 	// Autopilot (review bot): world-space wish direction and buttons replace device input.
 	void set_bot(bool active) { bot_ = active; }
@@ -121,6 +123,7 @@ private:
 	void swish_tail(float sf, bool air);
 
 	bool input_enabled_ = true;
+	bool spin_hold_ = false;
 	bool bot_ = false, bot_jump_ = false, bot_hold_ = false, bot_spin_ = false, bot_fire_ = false, bot_roll_ = false;
 	float fire_cd_ = 0.0f, fire_cooldown_ = 0.45f, knock_t_ = 0.0f;
 	bool mounted_ = false;

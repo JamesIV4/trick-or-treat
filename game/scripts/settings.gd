@@ -53,6 +53,7 @@ const REBIND := [
 	["jump", "Jump, flap and glide", true, true],
 	["attack", "Cast fire", true, true],
 	["spin", "Magic spin", true, true],
+	["interact", "Interact (Defend Town Hall)", true, true],
 	["roll", "Roll / ground pound", true, true],
 	["drop", "Drop from a ledge", true, true],
 	["summon_car", "Car: summon, get in or out", true, true],

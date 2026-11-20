@@ -44,6 +44,7 @@
 #include "mesh/mesh_builder.h"
 #include "play/candy_field.h"
 #include "play/combat.h"
+#include "play/defend_waves.h"
 #include "play/dragon_controller.h"
 #include "play/festival_camera.h"
 #include "play/loose_candy.h"
@@ -118,6 +119,8 @@ void FestivalGame::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("load_state", "state"), &FestivalGame::load_state);
 	ClassDB::bind_method(D_METHOD("save_version"), &FestivalGame::save_version);
 	ClassDB::bind_method(D_METHOD("is_playing"), &FestivalGame::is_playing);
+	ClassDB::bind_method(D_METHOD("get_mode"), &FestivalGame::get_mode);
+	ClassDB::bind_method(D_METHOD("can_save_now"), &FestivalGame::can_save_now);
 	ClassDB::bind_method(D_METHOD("_on_candy", "kind", "value", "lot", "position", "id", "key"), &FestivalGame::on_candy);
 	ClassDB::bind_method(D_METHOD("_on_lot_emptied", "lot", "key"), &FestivalGame::on_lot_emptied);
 	ClassDB::bind_method(D_METHOD("_on_sequence", "size", "position", "key"), &FestivalGame::on_sequence);
@@ -233,6 +236,19 @@ void FestivalGame::parse_cmdline() {
 			fly_test_ = float(a.substr(11).to_float());
 		} else if (a == "--door-test") {
 			start_door_test();
+		} else if (a == "--defend") {
+			defend_flag_ = true; // Defend Town Hall (game mode 2)
+		} else if (a.begins_with("--defend-wave=")) {
+			defend_flag_ = true;
+			defend_first_wave_ = Math::max(1, int(a.substr(14).to_int()));
+		} else if (a.begins_with("--defend-candy=")) {
+			defend_flag_ = true;
+			defend_candy_ = Math::max(0, int(a.substr(15).to_int()));
+		} else if (a.begins_with("--defend-profile=")) {
+			defend_profile_path_ = a.substr(17);
+		} else if (a.begins_with("--defend-test=")) {
+			defend_flag_ = true;
+			defend_test_start(a.substr(14));
 		}
 	}
 }
@@ -405,6 +421,10 @@ void FestivalGame::_ready() {
 		return it == infest_.end() || !it->second || it->second->build_step(deadline_us);
 	};
 	streamer_->on_area_prepare = [this](const RegionPlan &r) -> WorldStreamer::PrepareFn {
+		if (defend()) {
+			// Defend Town Hall builds no Infestation (no nests, vines, travel gate or cart): nothing to prepare.
+			return [](const GenContext &) -> std::shared_ptr<void> { return nullptr; };
+		}
 		const bool peaceful = mode_ == 0;
 		const MonsterArtKit *art = &art_;
 		return [r, art, peaceful](const GenContext &ctx) -> std::shared_ptr<void> {
@@ -526,6 +546,9 @@ void FestivalGame::_ready() {
 	if (door_test_ && OS::get_singleton()->get_cmdline_user_args().has("--peaceful")) {
 		mode_ = 0; // --door-test in Trick or Treat
 	}
+	if (defend_flag_ && !menu) {
+		mode_ = 2; // --defend, --defend-wave=N, --defend-candy=N, --defend-test=<name>
+	}
 	started_ = !menu;
 	in_menu_ = menu; // no area banners under the title
 	start_world(seed_);
@@ -539,6 +562,7 @@ void FestivalGame::_ready() {
 // before the tree frees them.
 void FestivalGame::_exit_tree() {
 	showcase_free();
+	defend_stop();
 	infest_.clear();
 	for (Monster *m : wild_) {
 		m->on_gone = nullptr;
@@ -560,6 +584,8 @@ void FestivalGame::_exit_tree() {
 
 void FestivalGame::start_world(int64_t seed) {
 	seed_ = seed;
+	defend_stop(); // (a Defend night's monsters, flag and director; every mode change comes through here)
+	defend_restart_ = false;
 	infest_.clear();
 	freed_.clear();
 	costume_pickups_.clear(); // their nodes go with the areas
@@ -579,7 +605,12 @@ void FestivalGame::start_world(int64_t seed) {
 		car_ = nullptr;
 	}
 	player_->set_mounted(false);
-	streamer_->setup(gen_, uint64_t(seed));
+	player_->set_spin_hold(false);
+	loose_->set_drop_ttl(defend() ? DEFEND_LOOT_TTL : 14.0f);
+	streamer_->setup(gen_, uint64_t(seed), defend());
+	if (defend()) {
+		defend_begin(seed); // before the arena loads (area_loaded hands it the arena)
+	}
 	if (!pending_states_.is_empty()) {
 		streamer_->import_states(pending_states_); // a save loading: areas come back with its progress
 		pending_states_ = Dictionary();
@@ -591,9 +622,9 @@ void FestivalGame::start_world(int64_t seed) {
 		player_->set_wand(gen_->instantiate_asset("fire_wand"));
 		visual_set_ = true;
 	}
-	Vector3 spawn = home.spawn;
+	Vector3 spawn = defend() ? defend_spawn_point() : home.spawn; // (Defend Town Hall: in the square, by the hall)
 	spawn.y = streamer_->ground(spawn.x, spawn.z) + 0.2f;
-	player_->teleport(spawn, home.spawn_yaw);
+	player_->teleport(spawn, defend() ? defend_spawn_yaw() : home.spawn_yaw);
 	player_->set_input_enabled(true);
 	static const float cooldown[3] = { 0.45f, 0.32f, 0.22f };
 	player_->set_fire_cooldown(cooldown[Math::clamp(up_.quick, 0, 2)]); // Quick Breath carries over
@@ -950,6 +981,10 @@ void FestivalGame::area_loaded(Area &a) {
 	a.extras = memnew(Node3D);
 	a.extras->set_name(String(a.plan.name.c_str()) + " Infestation");
 	streamer_->add_child(a.extras);
+	if (defend()) {
+		defend_area_loaded(a); // no Infestation: no nests, vines, travel gate or candy cart
+		return;
+	}
 	std::unique_ptr<Infestation> inf;
 	if (a.prepared) {
 		inf = std::move(*std::static_pointer_cast<std::unique_ptr<Infestation>>(a.prepared)); // on_area_prepare's
@@ -1001,6 +1036,7 @@ void FestivalGame::area_loaded(Area &a) {
 }
 
 void FestivalGame::area_unloading(Area &a) {
+	defend_area_unloading(a);
 	infest_.erase(a.key);
 	for (size_t i = 0; i < costume_pickups_.size();) {
 		if (costume_pickups_[i].key == a.key) {
@@ -1060,6 +1096,10 @@ void FestivalGame::update_area_hud(bool force) {
 	if (a) {
 		current_area_ = a->key;
 	}
+	if (defend()) {
+		current_region_ = region;
+		return; // Defend Town Hall: no area goals or area banners (its own HUD: defend_hud)
+	}
 	if (!force && !entered && region == current_region_) {
 		return;
 	}
@@ -1116,6 +1156,7 @@ void FestivalGame::gather_targets(std::vector<Damageable *> &out) {
 	for (Monster *m : wild_) {
 		out.push_back(m);
 	}
+	defend_gather(out); // the wave's monsters (never the hall or anything friendly)
 }
 
 // ---------------------------------------------------------------- candy and houses
@@ -1404,7 +1445,7 @@ void FestivalGame::show_main_menu() {
 }
 
 void FestivalGame::on_start_mode(int mode) {
-	mode = Math::clamp(mode, 0, 1);
+	mode = Math::clamp(mode, 0, MODE_COUNT - 1);
 	in_menu_ = false;
 	menu_open_ = false;
 	menu_closed_frame_ = Engine::get_singleton()->get_process_frames();
@@ -1417,8 +1458,13 @@ void FestivalGame::on_start_mode(int mode) {
 	started_ = true;
 	player_->set_input_enabled(true);
 	Array b;
-	b.push_back(String(mode_ == 0 ? "Trick or Treat!" : "Save the Town!"));
-	b.push_back(String(mode_ == 0 ? "Ring every doorbell and fill your bucket." : "Monsters have overrun the neighborhood. Destroy their nests!"));
+	if (defend()) {
+		b.push_back(String("Defend Town Hall!"));
+		b.push_back(String("Monsters are marching on the Town Hall. Press {interact} at the flag when you're ready."));
+	} else {
+		b.push_back(String(mode_ == 0 ? "Trick or Treat!" : "Save the Town!"));
+		b.push_back(String(mode_ == 0 ? "Ring every doorbell and fill your bucket." : "Monsters have overrun the neighborhood. Destroy their nests!"));
+	}
 	call_ui("banner", b);
 }
 
@@ -1491,8 +1537,8 @@ int FestivalGame::save_version() const {
 
 Dictionary FestivalGame::save_state() {
 	Dictionary d;
-	if (!streamer_) {
-		return d;
+	if (!streamer_ || defend()) {
+		return d; // (Defend Town Hall nights are not saved: an empty state, which scripts/saves.gd refuses)
 	}
 	d["version"] = SAVE_VERSION;
 	d["seed"] = seed_;
@@ -1555,8 +1601,12 @@ bool FestivalGame::load_state(const Dictionary &d) {
 	if (!streamer_ || int(d.get("version", 0)) != SAVE_VERSION || !d.has("seed")) {
 		return false;
 	}
+	const int saved_mode = int(d.get("mode", 1));
+	if (saved_mode < 0 || saved_mode > 1) {
+		return false; // (a Defend Town Hall night is never saved, so never loaded: nothing changes)
+	}
 	get_tree()->set_pause(false);
-	mode_ = Math::clamp(int(d.get("mode", 1)), 0, 1);
+	mode_ = saved_mode;
 	wallet_ = Math::max(0, int(d.get("wallet", 0)));
 	told_shop_ = bool(d.get("told_shop", false));
 	const Dictionary u = d.get("upgrades", Dictionary());
@@ -1645,8 +1695,8 @@ void FestivalGame::update_wild(float dt) {
 		return;
 	}
 	wild_t_ = 1.5f;
-	if (mode_ == 0) {
-		return; // Trick or Treat: no monsters anywhere
+	if (mode_ != 1) {
+		return; // Trick or Treat: no monsters anywhere; Defend Town Hall: only the waves
 	}
 	const Vector3 pp = player_->get_global_position();
 	for (Monster *m : std::vector<Monster *>(wild_)) {
@@ -2790,7 +2840,7 @@ void FestivalGame::_process(double delta) {
 		get_tree()->set_pause(true);
 		return;
 	}
-	if (in->is_action_just_pressed("new_night") && !menu_open_) {
+	if (in->is_action_just_pressed("new_night") && !menu_open_ && !defend()) { // (a Defend night is not thrown away on N)
 		start_world(int64_t(Time::get_singleton()->get_ticks_usec() % 1000000) + 1);
 		return;
 	}
@@ -2826,6 +2876,12 @@ void FestivalGame::_process(double delta) {
 	if (door_test_) {
 		door_test_step(); // may stand the kid on a doorbell for the doorbell loop below
 	}
+	if (defend_test_) {
+		defend_test_step(dt);
+		if (!defend_test_) {
+			return; // (finished: the tree is quitting)
+		}
+	}
 	const Vector3 pp = player_->get_global_position();
 	streamer_->update(pp);
 	if (sky_) {
@@ -2837,6 +2893,13 @@ void FestivalGame::_process(double delta) {
 	update_wild(dt);
 	for (auto &kv : infest_) {
 		kv.second->update(dt);
+	}
+	if (defend_) {
+		defend_step(dt);
+		if (defend_restart_) {
+			start_world(int64_t(Time::get_singleton()->get_ticks_usec() % 1000000) + 1); // a lost night starts over
+			return;
+		}
 	}
 	hud_t_ -= dt;
 	if (hud_t_ <= 0.0f) {
@@ -2853,9 +2916,15 @@ void FestivalGame::_process(double delta) {
 	// Inputs that open menus or summon the car.
 	if (!menu_open_ && teleport_t_ < 0.0f) {
 		if (in->is_action_just_pressed("shop")) {
-			open_shop();
+			if (defend()) {
+				defend_shop(); // the hall menu (Defend Town Hall)
+			} else {
+				open_shop();
+			}
 		} else if (in->is_action_just_pressed("summon_car")) {
-			toggle_car();
+			if (!defend()) { // (no car in Defend Town Hall: its button becomes the whistle later)
+				toggle_car();
+			}
 		} else if (in->is_action_just_pressed("next_costume") && !(car_ && car_->driving())) {
 			cycle_costume();
 		}
@@ -2886,6 +2955,9 @@ void FestivalGame::_process(double delta) {
 	const float magnet = up_.magnet ? 1.5f : 0.0f;
 	const float radius = player_->collect_radius() + magnet + (driving ? 0.6f : 0.0f);
 	for (Area *a : streamer_->areas()) {
+		if (defend()) {
+			break; // Defend Town Hall: the shops give no candy (no doorbells, no placed candy) and there are no gates
+		}
 		PackedVector3Array bells = a->gen->get_doorbells();
 		for (int i = 0; i < bells.size() && i < int(a->state->rung.size()); ++i) {
 			if (a->state->rung[i]) {
@@ -2972,7 +3044,7 @@ void FestivalGame::_process(double delta) {
 	// The first time an upgrade becomes affordable, point at the shop. The threshold is the cheapest
 	// next level in the UPGRADES table, so it follows any price change there.
 	int cheapest = -1;
-	if (!told_shop_) {
+	if (!told_shop_ && !defend()) { // (Defend Town Hall: its own prices and its own shop)
 		for (const UpgradeDef &u : UPGRADES) {
 			const int *lvl = up_.level(u.id);
 			if (lvl && *lvl < u.max && (cheapest < 0 || u.cost[*lvl] < cheapest)) {
@@ -3006,7 +3078,7 @@ void FestivalGame::_process(double delta) {
 	}
 	// Idle nudge: after 20 s without a pickup, firefly wisps drift toward the nearest candy.
 	nudge_cooldown_ -= dt;
-	if (since_pickup_ > 20.0f && nudge_cooldown_ <= 0.0f) {
+	if (since_pickup_ > 20.0f && nudge_cooldown_ <= 0.0f && !defend()) { // (no placed candy to point at in Defend Town Hall)
 		nudge_cooldown_ = 6.0f;
 		Vector3 target;
 		float best = 1e18f;
