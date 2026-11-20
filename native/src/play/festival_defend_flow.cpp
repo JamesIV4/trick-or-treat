@@ -529,7 +529,7 @@ void FestivalGame::defend_flow_cleared() {
 	Defend &D = *defend_;
 	D.best_by[D.difficulty] = Math::max(D.best_by[D.difficulty], D.wave);
 	D.reached = Math::max(D.reached, D.wave);
-	if (D.wave >= DEFEND_NIGHT_WAVES && !D.won) {
+	if (D.wave == DEFEND_NIGHT_WAVES && !D.won) {
 		// The night is won: the sky warms to a sunrise, and the celebration (fireworks, the callout), bigger.
 		D.won = true;
 		D.profile_won = true; // (Endless from the menu, and Nightmare)

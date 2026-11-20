@@ -3779,7 +3779,7 @@ void FestivalGame::defend_test_flow(float dt) {
 			}
 			case 2: {
 				Defend &D = *defend_;
-				if (D.results && T.phase_t > 2.5f) {
+				if (D.results && D.timer > 6.8f) { // (the panel faded up, the stars popped in)
 					shoot("flow_results_lost.png");
 					// The card: back to the title screen, the Defend card's night setup open (a win on the profile, so
 					// Nightmare and Endless show unlocked, and a saved night to continue).
@@ -4157,6 +4157,29 @@ void FestivalGame::defend_test_flow(float dt) {
 			check(D.unlock_toasts == (T.unlock_want > 0 ? 1 : 0), vformat("\"New at the hall\" on wave %d (%d unlocks then)", D.wave, T.unlock_want));
 			const Ref<ConfigFile> cfg = profile();
 			check(int(cfg->get_value("profile", "difficulty", -1)) == 2 && int(defend_menu_info().get("difficulty", -1)) == 2, "the card remembers the difficulty");
+			// The card's night setup itself (hud.gd): Continue for the saved night, the three difficulties, Endless.
+			if (hud_) {
+				hud_->set("_defend_diff", -1);
+				hud_->call("_defend_menu");
+			}
+			Object *menu = hud_ ? Object::cast_to<Object>(hud_->get("_menu")) : nullptr;
+			Node *menu_node = Object::cast_to<Node>(menu);
+			int buttons = 0;
+			String texts;
+			if (menu_node) {
+				const TypedArray<Node> all = menu_node->find_children("*", "Button", true, false);
+				for (int64_t i = 0; i < all.size(); ++i) {
+					Object *b = all[i];
+					buttons++;
+					texts += String(b->get("text")) + " | ";
+				}
+			}
+			check(menu_kind() == "sub" && texts.contains("Continue: wave") && texts.contains("> Nightmare <") && texts.contains("Cozy") && texts.contains("Endless | ") &&
+							int(hud_->get("_defend_diff")) == 2,
+					vformat("the Defend card's night setup: %d buttons (%s)", buttons, texts));
+			if (hud_) {
+				hud_->call("_close_menu", false);
+			}
 			defend_test_done();
 			return;
 		}

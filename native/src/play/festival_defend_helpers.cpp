@@ -304,6 +304,11 @@ bool FestivalGame::Defend::unlock(const String &costume, String *why) {
 	}
 	costumes.push_back(costume);
 	game->defend_save_profile(); // (kept for good: the profile outlives the night)
+	if (!snapshot.is_empty()) {
+		// (and paid for good: a retry or a Continue back to this setup's start must not hand the price back)
+		snapshot["wallet"] = Math::max(0, int(snapshot["wallet"]) - c->unlock);
+		game->defend_save_night(snapshot);
+	}
 	Array t;
 	t.push_back(vformat("The %s costume is unlocked for good! Hire them at the hall.", c->name));
 	game->call_ui("toast", t);
