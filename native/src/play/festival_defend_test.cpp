@@ -2678,6 +2678,8 @@ void FestivalGame::defend_test_step(float dt) {
 				D.set_role(0, HELPER_COLLECT);
 				DefendItem *b = D.item(T.blaster_id);
 				defend_wrap(*b, -1.0f);
+				defend_upgrade(T.blaster_id); // (a new model while wrapped: its bandages are fitted again)
+				b = D.item(T.blaster_id);
 				const Vector3 kid = open_crew_spot(b->pos - D.fwd * 1.7f);
 				const Vector3 look = b->pos - kid;
 				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
@@ -2688,6 +2690,8 @@ void FestivalGame::defend_test_step(float dt) {
 			case 7: {
 				Defend &D = *defend_;
 				const String prompt = D.prompt ? D.prompt->get_text() : String();
+				const DefendItem *wb = D.item(T.blaster_id);
+				check(wb && wb->tier == 2 && wb->wrapped && wb->wrap_node != nullptr, "upgraded while wrapped, it is still wrapped, its bandages on the new model");
 				check(D.highlight == Defend::HL_UNJAM && D.hl_item == T.blaster_id && prompt.contains("Fix turret"),
 						vformat("by the wrapped Blaster it is highlighted to fix (%d; \"%s\")", D.highlight, prompt));
 				press_key(KEY_E, true);
@@ -2705,7 +2709,7 @@ void FestivalGame::defend_test_step(float dt) {
 			case 9: {
 				Defend &D = *defend_;
 				const DefendItem *bl = D.item(T.blaster_id);
-				check(!bl->wrapped && !player_->is_spinning() && D.manning < 0, "a tap of X fixes it at once (the kid does not spin, nor sit down)");
+				check(!bl->wrapped && bl->wrap_node == nullptr && !player_->is_spinning() && D.manning < 0, "a tap of X fixes it at once, the bandages gone (the kid does not spin, nor sit down)");
 				// A follower beside the kid: X on the Goop Cauldron sends it there.
 				D.set_role(0, HELPER_FOLLOW);
 				const DefendItem *gp = D.item(T.goop_id);

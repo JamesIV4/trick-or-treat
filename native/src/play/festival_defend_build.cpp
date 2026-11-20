@@ -752,6 +752,8 @@ bool FestivalGame::defend_upgrade(int id) {
 	}
 	it->bar = nullptr;
 	it->bar_fill = nullptr;
+	it->wrap_node = nullptr; // (the jam looks went with the old model: defend_jam_looks fits new ones on the next step)
+	it->gum_node = nullptr;
 	if (it->kind == DefenseKind::Barricade) {
 		make_bar(*it);
 		const float add = barricade_hp(it->tier) - it->hp_max;
