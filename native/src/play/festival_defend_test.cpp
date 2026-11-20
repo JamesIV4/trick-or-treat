@@ -255,6 +255,7 @@ struct FestivalGame::DefendTest {
 	bool saw_warn1 = false, saw_warn2 = false, lights_out = false, dark_on = false;
 	int loose_at1 = 0, loose_at2 = 0, smoke_at1 = 0, flickers_at2 = 0, arrow_far = 0, near0 = 0, unlock_want = -1;
 	float hold_t = -1.0f;
+	String sky0, moon0; // the sky's and the moon's light before the sunrise (they must come back)
 };
 
 namespace {
@@ -3730,6 +3731,32 @@ void FestivalGame::defend_test_flow(float dt) {
 		return o ? String(o->get("text")) : String();
 	};
 	const auto menu_kind = [&]() { return hud_ ? String(hud_->get("_menu_kind")) : String(); };
+	// The sky's four colours and the moon's light, as text.
+	const auto sky_now = [&]() {
+		String s;
+		const Ref<ShaderMaterial> sky = env_ && env_->get_environment().is_valid() && env_->get_environment()->get_sky().is_valid() ? Ref<ShaderMaterial>(env_->get_environment()->get_sky()->get_material())
+																										: Ref<ShaderMaterial>();
+		for (const char *p : { "zenith", "horizon", "cloud_dark", "cloud_light" }) {
+			s += UtilityFunctions::var_to_str(sky.is_valid() ? sky->get_shader_parameter(p) : Variant()) + " ";
+		}
+		return s;
+	};
+	const auto moon_now = [&]() { return moon_ ? vformat("%s %.4f", Variant(moon_->get_color()), float(moon_->get_param(Light3D::PARAM_ENERGY))) : String(); };
+	// A button on the HUD's open menu, by its text.
+	const auto hud_button = [&](const String &text) -> Object * {
+		Node *menu = hud_ ? Object::cast_to<Node>(Object::cast_to<Object>(hud_->get("_menu"))) : nullptr;
+		if (!menu) {
+			return nullptr;
+		}
+		const TypedArray<Node> all = menu->find_children("*", "Button", true, false);
+		for (int64_t i = 0; i < all.size(); ++i) {
+			Object *b = all[i];
+			if (String(b->get("text")) == text) {
+				return b;
+			}
+		}
+		return nullptr;
+	};
 	const auto profile = [&]() {
 		Ref<ConfigFile> cfg;
 		cfg.instantiate();
@@ -3861,6 +3888,8 @@ void FestivalGame::defend_test_flow(float dt) {
 					"monsters left (setup: the wave's count): \"" + hud_text("_defend_left") + "\"");
 			check(!D.hall_lights.empty(), vformat("the hall's own lights found (%d)", int(D.hall_lights.size())));
 			check(D.shutters.size() == 16 && D.dark_panes && D.flash_panes, vformat("the hall's overlay: %d shutters, the dark and bright panes", int(D.shutters.size())));
+			T.sky0 = sky_now();
+			T.moon0 = moon_now();
 			// The build: three defenses (the Blaster to tier III, the trap to II), one more in the kit, two helpers.
 			wallet_ = 5000;
 			const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
@@ -4034,7 +4063,15 @@ void FestivalGame::defend_test_flow(float dt) {
 			check(int(cfg->get_value("profile", "stars_spooky", -1)) == 1 && int(cfg->get_value("profile", "waves_cleared_total", -1)) == 1, "the profile keeps the night's star, and the wave total");
 			Dictionary saved;
 			check(defend_load_night(saved) && bool(saved.get("retried", false)) && int(saved.get("wave", 0)) == 5, "the save is still there (Continue), marked as a retry");
-			on_defend_choice("retry_wave");
+			// The player's own way: the results panel's button (hud.gd's defend_choice signal to the game).
+			Object *retry = hud_button("Try this wave again");
+			check(retry != nullptr, "the results panel has its Try this wave again button");
+			if (retry) {
+				retry->emit_signal("pressed");
+			} else {
+				on_defend_choice("retry_wave");
+			}
+			check(defend_restart_ && !menu_open_ && menu_kind() != "results", "pressing it closes the results and starts the retry");
 			T.frames = 0;
 			T.phase = 5;
 			T.phase_t = 0.0f;
@@ -4128,8 +4165,34 @@ void FestivalGame::defend_test_flow(float dt) {
 			Defend &D = *defend_;
 			same(T.snap, D.snapshot, "Continue brings the saved night back exactly (wave 16, Endless)");
 			check(D.restored && D.wave == 16 && D.endless && D.items.size() == 3 && D.helpers.size() == 2, "wave 16, the defenses and the helpers");
-			// A new night on Cozy.
-			on_defend_start("new", 0);
+			// A sprung trap and a wrapped turret stay that way through a save and a Continue (no free fixes).
+			if (DefendItem *trap = D.item(T.trap_id)) {
+				trap->trap = DefendItem::SPRUNG;
+				trap->trap_t = 1.0f;
+			}
+			if (DefendItem *bl = D.item(T.blaster_id)) {
+				defend_wrap(*bl, -1.0f);
+			}
+			T.snap = defend_state();
+			defend_save_night(T.snap);
+			on_defend_start("continue", 1);
+			T.frames = 0;
+			T.phase = 11;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 11: {
+			if (!arena_ready()) {
+				return;
+			}
+			Defend &D = *defend_;
+			same(T.snap, D.snapshot, "a sprung trap and a wrapped turret come back as they were");
+			check(D.item(T.trap_id) && D.item(T.trap_id)->trap == DefendItem::SPRUNG && D.item(T.blaster_id) && D.item(T.blaster_id)->wrapped, "(the trap still sprung, the Blaster still wrapped)");
+			// A new night on Cozy, chosen on the card (hud.gd's defend_start signal to the game).
+			if (hud_) {
+				hud_->set("_defend_diff", 0);
+				hud_->call("_defend_go", "new");
+			}
 			T.frames = 0;
 			T.phase = 9;
 			T.phase_t = 0.0f;
@@ -4140,6 +4203,7 @@ void FestivalGame::defend_test_flow(float dt) {
 				return;
 			}
 			Defend &D = *defend_;
+			check(sky_now() == T.sky0 && moon_now() == T.moon0, "after the sunrise, a new night's sky and moonlight are the night's own again");
 			check(D.difficulty == 0 && !D.restored && D.hall_max == 2.0f * DEFEND_HALL_HP && D.hall_hp == D.hall_max && wallet_ == DEFEND_START_CANDY && D.items.empty(),
 					vformat("a new night on Cozy: the hall %.0f/%.0f, a fresh wallet", D.hall_hp, D.hall_max));
 			check(D.next.budget == int(std::floor(defend_wave_budget(D.wave) * 0.75f)), vformat("Cozy's waves: budget %d for wave %d", D.next.budget, D.wave));

@@ -220,6 +220,12 @@ Dictionary FestivalGame::defend_state() const {
 		if (it.kind == DefenseKind::Barricade) {
 			e["hp"] = it.hp;
 		}
+		if (it.kind == DefenseKind::SnapTrap && it.trap != DefendItem::ARMED) {
+			e["sprung"] = true; // (a sprung trap comes back sprung: a retry is no free reset)
+		}
+		if (it.wrapped) {
+			e["wrap"] = it.wrap_t; // (and a wrapped turret still wrapped; -1: until fixed)
+		}
 		items.push_back(e);
 	}
 	s["items"] = items;
@@ -357,6 +363,13 @@ void FestivalGame::defend_flow_loaded(Area &a) {
 			DefendItem *it = defend_place(k, Vector3(e.get("pos", Vector3())), float(e.get("yaw", 0.0f)), true);
 			if (it && it->kind == DefenseKind::Barricade && e.has("hp")) {
 				it->hp = Math::clamp(float(e["hp"]), 1.0f, it->hp_max);
+			}
+			if (it && it->kind == DefenseKind::SnapTrap && bool(e.get("sprung", false))) {
+				it->trap = DefendItem::SPRUNG;
+				it->trap_t = 1.0f; // (already down: no slam again)
+			}
+			if (it && it->turret() && e.has("wrap")) {
+				defend_wrap(*it, float(e["wrap"]));
 			}
 			walls = walls || (it && (it->solid() || it->kind == DefenseKind::Barricade));
 		}

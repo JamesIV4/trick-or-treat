@@ -465,6 +465,12 @@ void FestivalGame::defend_start_wave(bool early) {
 	// The plan the preview showed (the same night and wave always give the same one).
 	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()), defend_difficulty_budget(D.difficulty));
 	D.reached = Math::max(D.reached, D.wave);
+	if (!D.snapshot.is_empty()) {
+		// The night's save stays at this setup's start; quitting mid-wave and continuing from it is trying the wave again.
+		Dictionary s = D.snapshot.duplicate(true);
+		s["retried"] = true;
+		defend_save_night(s);
+	}
 	defend_preview_clear();
 	for (auto &row : D.spawned_by) {
 		for (int &n : row) {
