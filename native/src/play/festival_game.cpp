@@ -1319,7 +1319,7 @@ float FestivalGame::fire_damage() const {
 }
 
 void FestivalGame::on_fired() {
-	if (menu_open_) {
+	if (menu_open_ || defend_manning()) { // (on a turret its fire replaces the wand's)
 		return;
 	}
 	const bool driving = car_ && car_->driving();
@@ -1964,12 +1964,20 @@ void FestivalGame::cycle_costume() {
 }
 
 void FestivalGame::on_shop_tab(int dir) {
+	if (defend_) {
+		defend_menu_tab(dir); // the hall menu's four tabs
+		return;
+	}
 	shop_tab_ = (shop_tab_ + dir + 3) % 3;
 	shop_focus_ = String();
 	open_shop();
 }
 
 void FestivalGame::on_purchase(String id) {
+	if (defend_) {
+		defend_purchase(id); // the hall menu (festival_defend_build.cpp)
+		return;
+	}
 	shop_focus_ = id;
 	if (id.begins_with("paint:")) {
 		const int k = id.substr(6).to_int();
@@ -2033,6 +2041,7 @@ void FestivalGame::on_purchase(String id) {
 
 void FestivalGame::on_menu_closed() {
 	menu_open_ = false;
+	defend_menu_closed();
 	player_->set_input_enabled(true);
 	get_tree()->set_pause(false);
 	menu_closed_frame_ = Engine::get_singleton()->get_process_frames();
@@ -3061,6 +3070,7 @@ void FestivalGame::_process(double delta) {
 	const int loose = loose_->collect(player_point(), radius, dt);
 	if (loose > 0) {
 		wallet_ += loose;
+		defend_picked(loose);
 		since_pickup_ = 0.0f;
 		Array w;
 		w.push_back(wallet_);

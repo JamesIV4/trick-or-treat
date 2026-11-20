@@ -42,11 +42,21 @@ public:
 	bool route(const godot::Vector3 &from, const godot::Vector3 &to, std::vector<godot::Vector3> &path) const;
 	int last_route_expanded() const { return route_expanded_; }
 	bool last_route_capped() const { return route_capped_; }
+	// Defend Town Hall phase 3: solid defense bases stamped into the grid as walls, on top of what build() made
+	// (nothing calls these elsewhere, so every other grid is exactly as built). block_disc marks the cells whose
+	// centres lie within r of c (flat); clear_overlay puts the built grid back.
+	void block_disc(const godot::Vector3 &c, float r);
+	void clear_overlay();
+	// The cells a disc would block (the route check stamps a ghost base into a scratch copy).
+	void disc_cells(const godot::Vector3 &c, float r, std::vector<int> &out) const;
+	int index(int x, int z) const { return z * w_ + x; }
+	bool blocked_index(int i) const { return cells_[i] != 0; }
 
 private:
 	void ensure_labels() const; // connected pieces of the walk grid (built with it)
 	// 1 = blocked (houses, fences, hedges, big props).
 	std::vector<uint8_t> cells_;
+	std::vector<uint8_t> built_; // cells_ as build() made them (only kept once an overlay is stamped)
 	int w_ = 0, h_ = 0;
 	float x0_ = 0.0f, z0_ = 0.0f, y_ = 0.0f;
 	mutable std::vector<int> labels_;
@@ -61,8 +71,14 @@ public:
 	// rectangle of these half extents instead of a point (the Town Hall's porch), the ring measured from its edge.
 	// cost (per grid cell, optional): what a metre walked into the cell counts (the crescent map's footpaths count
 	// less than the grass, so the marchers keep to them); distance() then returns that weighted walk.
+	// extra (per grid cell, optional, in cells): added on stepping into the cell (Defend Town Hall's barricades:
+	// monsters chew through or go round). A step costs length * cost + extra.
 	void build(const NavGrid &nav, const godot::Vector3 &centre, float r_in, float r_out, godot::Vector2 half = godot::Vector2(),
-			const std::vector<float> *cost = nullptr);
+			const std::vector<float> *cost = nullptr, const std::vector<float> *extra = nullptr);
+	// Defend Town Hall's route check: every point in `from` reaches the goal ring (the same ring build() seeds,
+	// rectangle and all; a plain flood, no distances) over `nav` with `blocked` cells (grid indices) also shut.
+	static bool all_reach(const NavGrid &nav, const godot::Vector3 &centre, float r_in, float r_out, godot::Vector2 half, const std::vector<int> &blocked,
+			const std::vector<godot::Vector3> &from, int *cut_off = nullptr);
 	bool empty() const { return dist_.empty(); }
 	// Metres to walk from p (its cell, or the nearest open one within 4); a huge value when p is off the
 	// grid or cut off from the goal.

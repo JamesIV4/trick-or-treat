@@ -39,6 +39,8 @@ class LooseCandy;
 class RideOnCar;
 struct Area;
 struct DefendGroup;
+struct DefendItem;
+struct DefendKitItem;
 
 class FestivalGame : public godot::Node3D {
 	GDCLASS(FestivalGame, godot::Node3D)
@@ -275,13 +277,48 @@ private:
 	void defend_spawn_group(const DefendGroup &g);
 	void defend_wave_cleared();
 	void defend_lost();
-	void defend_interact();
+	void defend_interact(float dt);
 	void defend_hud(bool force);
 	void defend_load_profile();
 	bool defend_save_profile();
 	godot::Node3D *defend_make_flag();
 	godot::Vector3 defend_spawn_point() const; // where the kid starts (the square, by the hall)
 	float defend_spawn_yaw() const;
+	// Phase 3 (festival_defend_build.cpp): the hall menu and its wallet, the kit, build mode and the ghost, the
+	// defenses in the field (turrets, the Snap Trap, goop, barricades), trap resets, the radial menu, manning.
+	void defend_open_menu();
+	void defend_menu_tab(int dir);
+	void defend_purchase(const godot::String &id);
+	void defend_menu_closed();
+	void defend_picked(int candy); // loose candy the kid picked up (into the wallet)
+	bool defend_manning() const; // the kid is on a turret (its fire replaces the wand's)
+	void defend_build_step(float dt);
+	void defend_build_enter(bool on);
+	void defend_items_step(float dt);
+	void defend_field_step(float dt); // manning, the radial menu
+	// Section 6's checks for `kind` wanted at `want` facing `yaw`: the zone, slope, overlap (and the slide), the
+	// count limit and (route) the route check. `at` is where it would go; `why` the reason when refused.
+	bool defend_validate(int kind, const godot::Vector3 &want, float yaw, bool route, godot::Vector3 &at, godot::String &why, bool &slid);
+	DefendItem *defend_place(const DefendKitItem &k, const godot::Vector3 &at, float yaw);
+	bool defend_place_kit(int kit_index, const godot::Vector3 &want, float yaw, godot::String *why = nullptr);
+	void defend_remove(int id);
+	bool defend_upgrade(int id);
+	bool defend_move(int id);
+	int defend_sell(int id); // the refund (-1: refused)
+	void defend_man(int id, bool on);
+	bool defend_reset_trap(int id);
+	void defend_rebuild_nav();
+	void defend_ghost_refresh();
+	void defend_radial_open(int id, bool held);
+	void defend_radial_close();
+	void defend_radial_choose(int option);
+	bool defend_blocker(const godot::Vector3 &pos, const godot::Vector3 &wp, int &id, godot::Vector3 &point);
+	void defend_blocker_hit(int id, float damage, MonsterType type, const godot::Vector3 &from);
+	void defend_fire(DefendItem &it);
+	void defend_forget(Monster *m);
+	float defend_surface(float x, float z, float y);
+	godot::Node3D *defend_preview(int kind, int tier);
+	void defend_set_glow(DefendItem &it, bool on);
 	struct DefendTest;
 	DefendTest *defend_test_ = nullptr;
 	void defend_test_start(const godot::String &name);
