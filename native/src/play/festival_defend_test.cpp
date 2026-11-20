@@ -13,7 +13,7 @@
 //             within 60 s of appearing, its hit points fall and the loss fires; then a fresh night, where a
 //             small defend bot clears wave 1 (candy drops, the clear bonus, the profile's wave total).
 //
-// The Defend profile goes to user://defend_profile_test.cfg (deleted first), never the player's own.
+// The Defend profile goes to user://defend_profile_test_<pid>.cfg (deleted first and last), never the player's own.
 
 #include "play/festival_defend.h"
 
@@ -21,13 +21,18 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
+#include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/viewport.hpp>
+#include <godot_cpp/classes/viewport_texture.hpp>
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <map>
 
 #include "play/defend_waves.h"
@@ -41,7 +46,10 @@ using namespace godot;
 namespace tot {
 
 namespace {
-const char *TEST_PROFILE = "user://defend_profile_test.cfg";
+// (one per process: other worktrees run the same checks against the same user:// folder)
+String test_profile() {
+	return vformat("user://defend_profile_test_%d.cfg", int64_t(OS::get_singleton()->get_process_id()));
+}
 const char *SAVES_DIR = "user://saves/";
 const char *PROBE_SLOT = "defend_test_probe";
 
@@ -58,6 +66,10 @@ std::map<std::string, uint64_t> saves_snapshot() {
 		out[std::string(files[i].utf8().get_data())] = FileAccess::get_modified_time(path);
 	}
 	return out;
+}
+
+float flat_distance_test(const Vector3 &a, const Vector3 &b) {
+	return Vector2(a.x - b.x, a.z - b.z).length();
 }
 
 void press_key(Key key, bool pressed) {
@@ -84,6 +96,12 @@ struct FestivalGame::DefendTest {
 	std::map<const Monster *, MonsterType> kinds; // the type march's monsters
 	int hits_before[int(MonsterType::Count)] = {};
 	int loose_max = 0, wallet_before = 0;
+	// build
+	int lane = 0, trap_id = -1, blaster_id = -1, picked_before = 0, start_wallet = 0, spent_before = 0;
+	Vector3 trap_at, blaster_at, lane_dir;
+	float trap_yaw = 0.0f, sprung_at = -1.0f;
+	bool bot_on = false, reset_done = false;
+	int lane_b = -1, slowed_seen = 0, stunned_seen = 0, hall_hits_before = 0, barricades = 0;
 };
 
 void FestivalGame::defend_test_start(const String &name) {
@@ -93,10 +111,10 @@ void FestivalGame::defend_test_start(const String &name) {
 	defend_test_ = new DefendTest();
 	defend_test_->name = name;
 	if (defend_profile_path_.is_empty()) {
-		defend_profile_path_ = TEST_PROFILE; // (a later --defend-profile= still wins)
+		defend_profile_path_ = test_profile(); // (a later --defend-profile= still wins)
 	}
-	if (FileAccess::file_exists(TEST_PROFILE)) {
-		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(TEST_PROFILE));
+	if (FileAccess::file_exists(test_profile())) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(test_profile()));
 	}
 }
 
@@ -151,8 +169,8 @@ void FestivalGame::defend_test_step(float dt) {
 		UtilityFunctions::print(vformat("DEFEND_TEST %s done: %d checks, %d failures", T.name, T.checks, T.failures));
 		Engine::get_singleton()->set_time_scale(1.0);
 		const int code = T.failures == 0 ? 0 : 1;
-		if (FileAccess::file_exists(TEST_PROFILE)) {
-			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(TEST_PROFILE)); // (leave nothing behind)
+		if (FileAccess::file_exists(test_profile())) {
+			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(test_profile())); // (leave nothing behind)
 		}
 		delete defend_test_; // (T is gone after this)
 		defend_test_ = nullptr;
@@ -224,7 +242,11 @@ void FestivalGame::defend_test_step(float dt) {
 				press_key(KEY_TAB, false);
 				press_key(KEY_V, false);
 				check(seed_ == T.seed_before && defend_ != nullptr, "N does not throw the night away");
-				check(!menu_open_, "the shop button opens no Save the Town shop");
+				check(menu_open_ && defend_->menu && defend_->menu_tab == 0, "the shop button by the door opens the hall menu (not Save the Town's shop)");
+				if (hud_) {
+					hud_->call("_close_menu", true);
+				}
+				check(!menu_open_ && !defend_->menu, "and it closes");
 				check(car_ == nullptr, "the car button summons no car");
 				Engine::get_singleton()->set_time_scale(4.0);
 				T.t = 0.0f;
@@ -471,7 +493,624 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege)");
+	if (T.name == "build") {
+		Defend &D0 = *defend_;
+		(void)D0;
+		switch (T.phase) {
+			case 0: { // the rules on their own, then the lane, then the hall menu
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				D.ignore_player = true; // (the monsters march past the kid: nothing is spilled, the wallet is plain arithmetic)
+				D.hall_max = D.hall_hp = 1e6f; // (the hall holds: the wave ends when the defenses and the bot have popped it)
+				check(defense_upgrade_cost(DefenseKind::Blaster, 2) == 75 && defense_upgrade_cost(DefenseKind::Blaster, 3) == 150 && defense_total_cost(DefenseKind::Blaster, 3) == 285,
+						"tier prices: x1.25 and x2.5 (a Blaster 60 / 75 / 150, 285 in all)");
+				check(defense_refund(60, true) == 60 && defense_refund(60, false) == 42 && defense_refund(135, false) == 94, "refunds: all of it in the same setup, else 70% rounded down");
+				check(!siege_flinches(SiegeTier::Normal, 1.0f, false, 0.5f) && siege_flinches(SiegeTier::Normal, 1.0f, false, 1.0f) && !siege_flinches(SiegeTier::Big, 1.0f, false, 3.0f) &&
+								siege_flinches(SiegeTier::Big, 3.0f, false, 2.0f) && siege_flinches(SiegeTier::Big, 1.0f, true, 2.0f) && !siege_flinches(SiegeTier::Big, 5.0f, true, 1.5f) &&
+								!siege_flinches(SiegeTier::Huge, 50.0f, true, 9.0f) && !siege_flinches(SiegeTier::Boss, 50.0f, true, 9.0f),
+						"the flinch rule per tier (Normal 1/s; Big from 3+ or the player, 1 per 2 s; Huge and Boss never)");
+				{
+					std::vector<Footprint> fp = { { Vector2(0, 0), true }, { Vector2(5, 0), false } };
+					check(footprint_overlaps(fp, Vector2(0.9f, 0), false) && !footprint_overlaps(fp, Vector2(1.05f, 0), true) && !footprint_overlaps(fp, Vector2(5, 1.1f), false),
+							"the overlap rule: only centres within 1 m (or cores touching) clash");
+				}
+				// Lane 0: the busiest spawn point of wave 1, its walk down the flow field.
+				const DefendWavePlan plan = defend_plan_wave(1, int(D.spawns.size()), D.seed);
+				std::vector<int> per(D.spawns.size(), 0);
+				for (const DefendGroup &g : plan.groups) {
+					per[size_t(g.spawn) % per.size()] += int(g.members.size());
+				}
+				T.lane = int(std::max_element(per.begin(), per.end()) - per.begin());
+				int &lane_b = T.lane_b; // the next busiest: the Blaster's
+				for (int s = 0; s < int(per.size()); ++s) {
+					if (s != T.lane && per[size_t(s)] > 0 && (lane_b < 0 || per[size_t(s)] > per[size_t(lane_b)])) {
+						lane_b = s;
+					}
+				}
+				auto lane_walk = [&](int s) {
+					std::vector<Vector3> out;
+					Vector3 p = D.spawns[size_t(Math::max(0, s))];
+					for (int i = 0; i < 600 && flat_distance_test(p, D.hall) > 6.0f; ++i) {
+						const Vector3 q = D.flow.next(p, D.hall);
+						Vector3 step = q - p;
+						step.y = 0.0f;
+						if (step.length() < 0.05f) {
+							break;
+						}
+						p += step.normalized() * Math::min(0.6f, step.length());
+						out.push_back(p);
+					}
+					return out;
+				};
+				const std::vector<Vector3> walk = lane_walk(T.lane), walk_b = lane_walk(lane_b < 0 ? T.lane : lane_b);
+				// The Blaster beside the second lane where it is nearest the hall (beside the trap's own lane if there
+				// is no other); the trap on the busiest lane, out of the Blaster's reach (so each gets monsters).
+				bool bfound = false, found = false;
+				for (size_t i = walk_b.size(); i-- > 1 && !bfound;) {
+					Vector3 dir = walk_b[i] - walk_b[i - 1];
+					dir.y = 0.0f;
+					dir = dir.normalized();
+					const Vector3 side(-dir.z, 0, dir.x);
+					for (float off : { 3.0f, -3.0f, 4.0f, -4.0f, 5.5f, -5.5f }) {
+						Vector3 at;
+						String why;
+						bool slid = false;
+						if (!bfound && defend_validate(int(DefenseKind::Blaster), walk_b[i] + side * off, 0.0f, true, at, why, slid) && !slid) {
+							T.blaster_at = at;
+							bfound = true;
+						}
+					}
+				}
+				for (size_t i = walk.size(); i-- > 1 && !found && bfound;) {
+					const Vector3 w = walk[i];
+					if (flat_distance_test(w, T.blaster_at) < blaster_stats(1).range + 2.0f) {
+						continue;
+					}
+					Vector3 dir = walk[i] - walk[i - 1];
+					dir.y = 0.0f;
+					dir = dir.normalized();
+					const Vector3 side(-dir.z, 0, dir.x);
+					for (float off : { 0.0f, 0.6f, -0.6f, 1.1f, -1.1f }) {
+						const Vector3 c = w + side * off;
+						const float yaw = std::atan2(dir.x, dir.z);
+						Vector3 at;
+						String why;
+						bool slid = false;
+						if (defend_validate(int(DefenseKind::SnapTrap), c, yaw, true, at, why, slid) && !slid) {
+							const Vector3 l = Basis(Vector3(0, 1, 0), yaw).inverse().xform(w - at);
+							if (std::abs(l.x) < 1.2f && std::abs(l.z) < 1.2f) {
+								T.trap_at = at;
+								T.trap_yaw = yaw;
+								T.lane_dir = dir;
+								found = true;
+								break;
+							}
+						}
+					}
+				}
+				check(bfound, vformat("a Blaster spot beside lane %d (%d of wave 1's monsters), %.1f m from the hall", lane_b, lane_b >= 0 ? per[size_t(lane_b)] : 0,
+									  bfound ? flat_distance_test(T.blaster_at, D.hall) : -1.0f));
+				check(found, vformat("a trap spot on lane %d (%d of wave 1's monsters, %d lane points) out of the Blaster's reach, %.1f m from the hall", T.lane, per[size_t(T.lane)],
+									 int(walk.size()), found ? flat_distance_test(T.trap_at, D.hall) : -1.0f));
+				if (!found || !bfound) {
+					finish();
+					return;
+				}
+				// The hall menu from the door.
+				T.start_wallet = wallet_;
+				const Vector3 across(-D.fwd.z, 0, D.fwd.x);
+				const Vector3 at = D.door + across * 1.8f; // (beside the door, out of the flag's reach)
+				player_->teleport(Vector3(at.x, streamer_->ground(at.x, at.z) + 0.3f, at.z), std::atan2(-across.x, -across.z));
+				camera_->snap();
+				T.phase = 1;
+				T.wait = 0.6f;
+				return;
+			}
+			case 1:
+				check(defend_->highlight == Defend::HL_DOOR, vformat("the hall door is highlighted from the forecourt (%d)", defend_->highlight));
+				press_key(KEY_TAB, true);
+				T.phase = 2;
+				T.wait = 0.1f;
+				return;
+			case 2: {
+				press_key(KEY_TAB, false);
+				Defend &D = *defend_;
+				check(menu_open_ && D.menu, "the shop button by the door opens the hall menu");
+				on_purchase("def:2"); // the Goop Cauldron: wave 2
+				check(D.kit.empty() && wallet_ == T.start_wallet, "the Goop Cauldron is locked on wave 1 (nothing bought)");
+				on_shop_tab(2);
+				on_shop_tab(1);
+				check(D.menu_tab == 3, "the tabs cycle (Defenses, Helpers, Hall, Hero)");
+				on_shop_tab(-3);
+				on_purchase("def:1"); // a Snap Trap
+				on_purchase("def:0"); // a Jack-o'-Blaster
+				const int cost = defense_def(DefenseKind::SnapTrap).cost + defense_def(DefenseKind::Blaster).cost;
+				check(D.kit.size() == 2 && wallet_ == T.start_wallet - cost && D.spent_total == cost, vformat("bought a Snap Trap and a Blaster into the kit: %d -> %d candy", T.start_wallet, wallet_));
+				if (hud_) {
+					hud_->call("_close_menu", true);
+				}
+				check(!menu_open_, "the menu closes");
+				// The Blaster through the placement call; the trap through build mode with the real keys.
+				int bi = -1, ti = -1;
+				for (int i = 0; i < int(D.kit.size()); ++i) {
+					(D.kit[size_t(i)].kind == DefenseKind::Blaster ? bi : ti) = i;
+				}
+				String why;
+				const bool placed_b = bi >= 0 && defend_place_kit(bi, T.blaster_at, 0.0f, &why);
+				check(placed_b, vformat("the Blaster is placed beside lane %d %s", T.lane_b, why));
+				for (const DefendItem &it : D.items) {
+					T.blaster_id = it.kind == DefenseKind::Blaster ? it.id : T.blaster_id;
+				}
+				D.kit_sel = 0;
+				const Vector3 stand = T.trap_at - T.lane_dir * 3.0f;
+				player_->teleport(Vector3(stand.x, streamer_->ground(stand.x, stand.z) + 0.3f, stand.z), std::atan2(T.lane_dir.x, T.lane_dir.z));
+				camera_->snap();
+				T.phase = 3;
+				T.wait = 0.5f;
+				return;
+			}
+			case 3:
+				press_key(KEY_B, true); // a tap: build mode stays on
+				T.phase = 4;
+				T.wait = 0.05f;
+				return;
+			case 4:
+				press_key(KEY_B, false);
+				T.phase = 5;
+				T.wait = 0.4f;
+				return;
+			case 5: {
+				Defend &D = *defend_;
+				check(D.build && D.ghost_root != nullptr, "B enters build mode with the ghost out");
+				check(D.ghost_ok, vformat("the ghost is teal in front of the kid (%s; %.1f m from the spot)", D.ghost_ok ? String("valid") : D.ghost_why, flat_distance_test(D.ghost_pos, T.trap_at)));
+				press_key(KEY_E, true);
+				T.phase = 6;
+				T.wait = 0.05f;
+				return;
+			}
+			case 6: {
+				press_key(KEY_E, false);
+				Defend &D = *defend_;
+				for (const DefendItem &it : D.items) {
+					T.trap_id = it.kind == DefenseKind::SnapTrap ? it.id : T.trap_id;
+				}
+				const DefendItem *trap = D.item(T.trap_id);
+				check(trap && flat_distance_test(trap->pos, T.trap_at) < 1.0f && D.kit.empty() && !D.build, vformat("E places the trap on the lane (%.2f m off), the kit is empty and build mode ends",
+																								  trap ? flat_distance_test(trap->pos, T.trap_at) : -1.0f));
+				if (trap) {
+					T.trap_at = trap->pos;
+					T.trap_yaw = trap->yaw;
+				}
+				// Refusals: centres on top of each other; a little off slides to a valid spot.
+				Vector3 at;
+				String why;
+				bool slid = false;
+				const bool on_top = defend_validate(int(DefenseKind::Blaster), T.blaster_at + Vector3(0.2f, 0, 0.1f), 0.0f, true, at, why, slid);
+				check(!on_top && why == "Overlaps", vformat("a Blaster with its centre 0.22 m from the first is refused (%s)", why));
+				bool slides = false;
+				float moved = 0.0f, gap = 0.0f;
+				for (int k = 0; k < 8 && !slides; ++k) {
+					const float a = float(k) * Math_TAU / 8.0f;
+					const Vector3 want = T.blaster_at + Vector3(std::cos(a), 0, std::sin(a)) * 0.8f;
+					if (defend_validate(int(DefenseKind::Blaster), want, 0.0f, true, at, why, slid) && slid) {
+						slides = true;
+						moved = flat_distance_test(at, want);
+						gap = flat_distance_test(at, T.blaster_at);
+					}
+				}
+				check(slides && moved <= DEFENSE_SLIDE + 0.01f && gap >= DEFENSE_MIN_GAP - 0.01f, vformat("one 0.8 m off slides %.2f m to a valid spot (%.2f m from the first)", moved, gap));
+				const bool tuck = defend_validate(int(DefenseKind::Barricade), T.trap_at - T.lane_dir * 1.1f, T.trap_yaw, true, at, why, slid);
+				check(tuck, vformat("a barricade may overlap the trap (%s)", why));
+				// Wave 1.
+				T.wallet_before = wallet_;
+				T.picked_before = D.picked;
+				T.spent_before = D.spent_total;
+				defend_start_wave(true);
+				T.wave_monsters = D.plan.monsters;
+				Engine::get_singleton()->set_time_scale(3.0);
+				T.wave_t = 0.0f;
+				T.phase = 7;
+				return;
+			}
+			case 7: { // the wave: the trap springs, the kid resets it, the defenses pop monsters
+				Defend &D = *defend_;
+				T.wave_t += dt;
+				const DefendItem *trap = D.item(T.trap_id);
+				if (!T.reset_done && trap && trap->trap == DefendItem::SPRUNG && T.sprung_at < 0.0f) {
+					T.sprung_at = T.wave_t;
+					Engine::get_singleton()->set_time_scale(1.0);
+					// (beside the lane, never on it: the kid's body would stop the monsters behind the trap)
+					const Vector3 side(-T.lane_dir.z, 0, T.lane_dir.x);
+					Vector3 stand = trap->pos + side * (TRAP_HALF + 0.9f);
+					if (!D.build_zone_ok(Vector2(stand.x, stand.z))) {
+						stand = trap->pos - side * (TRAP_HALF + 0.9f);
+					}
+					const Vector3 look = trap->pos - stand;
+					player_->set_bot(false);
+					player_->teleport(Vector3(stand.x, streamer_->ground(stand.x, stand.z) + 0.3f, stand.z), std::atan2(look.x, look.z));
+					camera_->snap();
+					T.phase = 8;
+					T.wait = 0.4f;
+					return;
+				}
+				if (int(T.wave_t / 5.0f) != int((T.wave_t - dt) / 5.0f)) {
+					float nearest = 1e9f;
+					const DefendItem *bl = D.item(T.blaster_id);
+					for (const Monster *m : D.alive) {
+						if (bl && m->target_alive()) {
+							nearest = Math::min(nearest, flat_distance_test(m->get_global_position(), bl->pos));
+						}
+					}
+					UtilityFunctions::print(vformat("DEFEND_TEST build t=%.0f s: live %d, popped %d (defenses %d), shots %d, nearest monster to the Blaster %.1f m, its target %s", T.wave_t, D.live(), D.popped,
+							D.def_pops, D.shots_fired, nearest, bl && bl->target ? "yes" : "no"));
+				}
+				if (T.wave_t > 70.0f && !T.bot_on) {
+					T.bot_on = true; // (the rest are mopped up by the bot: the stub's 14 m ring keeps the Blaster off the plaza)
+					player_->set_bot(true);
+				}
+				if (T.bot_on) {
+					player_->set_bot(true);
+					defend_test_bot(dt);
+				}
+				if (D.phase == Defend::WAVE && T.wave_t < 300.0f) {
+					return;
+				}
+				player_->set_bot(false);
+				Engine::get_singleton()->set_time_scale(1.0);
+				check(D.phase == Defend::CLEAR || D.phase == Defend::SETUP, vformat("wave 1 cleared (%.0f s; %d popped, %d by the defenses)", T.wave_t, D.popped, D.def_pops));
+				check(D.def_pops > 0 && D.shots_fired > 0, vformat("the defenses popped monsters (%d; %d turret shots)", D.def_pops, D.shots_fired));
+				check(D.trap_springs >= 1 && T.reset_done && D.trap_resets >= 1, vformat("the trap sprang (%d times) and was reset (%d)", D.trap_springs, D.trap_resets));
+				const int want = T.wallet_before + (D.picked - T.picked_before) + defend_clear_bonus(1);
+				check(wallet_ == want && D.spent_total == T.spent_before, vformat("the wallet adds up: %d + %d picked up + %d clear bonus = %d (have %d)", T.wallet_before, D.picked - T.picked_before,
+																				  defend_clear_bonus(1), want, wallet_));
+				check(D.flow_builds >= 1 && D.flow_ms < 100.0f, vformat("the flow field was rebuilt on placing the Blaster (%d times, last %.1f ms)", D.flow_builds, D.flow_ms));
+				T.phase = 10;
+				return;
+			}
+			case 8: {
+				Defend &D = *defend_;
+				check(D.highlight == Defend::HL_TRAP_RESET && D.hl_item == T.trap_id, vformat("the sprung trap is highlighted (urgent) beside the kid (%d)", D.highlight));
+				press_key(KEY_E, true);
+				T.phase = 9;
+				T.wait = 0.05f;
+				return;
+			}
+			case 9:
+				press_key(KEY_E, false);
+				T.phase = 11;
+				T.wait = 0.1f;
+				return;
+			case 11: {
+				Defend &D = *defend_;
+				const DefendItem *trap = D.item(T.trap_id);
+				T.reset_done = trap && (trap->trap == DefendItem::RESETTING || trap->trap == DefendItem::ARMED) && trap->resets == 1;
+				check(T.reset_done, "a tap of E resets it");
+				player_->teleport(D.kid + Vector3(0, 0.3f, 0), D.kid_yaw); // (out of the way again)
+				Engine::get_singleton()->set_time_scale(3.0);
+				T.phase = 7;
+				return;
+			}
+			case 10: { // wave 2's setup: sell checks, then wall everything in
+				Defend &D = *defend_;
+				if (D.phase != Defend::SETUP) {
+					return;
+				}
+				// An undo: bought and sold in the same setup.
+				const int w0 = wallet_;
+				on_purchase("def:3");
+				String why;
+				const bool put = !D.kit.empty() && defend_place_kit(0, T.trap_at - T.lane_dir * 3.5f, T.trap_yaw, &why);
+				int bar = -1;
+				for (const DefendItem &it : D.items) {
+					bar = it.kind == DefenseKind::Barricade ? it.id : bar;
+				}
+				const int back = put ? defend_sell(bar) : -1;
+				check(put && back == defense_def(DefenseKind::Barricade).cost && wallet_ == w0, vformat("a barricade bought and sold in the same setup is a full refund (%d)", back));
+				if (hud_ && menu_open_) {
+					hud_->call("_close_menu", true);
+				}
+				const int b = defend_sell(T.blaster_id);
+				check(b == defense_refund(defense_def(DefenseKind::Blaster).cost, false) && b == 42, vformat("the Blaster from the last setup sells for 70%% (%d)", b));
+				// Wave 2: the Goop Cauldron unlocks; it takes the Blaster's spot. A ring of barricades round the hall
+				// (no way round: they must be chewed through, and the flow field still reaches every spawn).
+				on_purchase("def:2");
+				if (hud_ && menu_open_) {
+					hud_->call("_close_menu", true);
+				}
+				const bool goop = D.kit.size() == 1 && D.kit[0].kind == DefenseKind::Goop && defend_place_kit(0, T.blaster_at, 0.0f, &why);
+				check(goop, vformat("the Goop Cauldron unlocks on wave 2 and is placed (%s)", why));
+				D.zone_any = true;
+				const int nb = 20;
+				for (int k = 0; k < nb; ++k) {
+					const float a = (float(k) + 0.5f) * Math_TAU / float(nb);
+					const Vector3 c = D.hall + Vector3(std::cos(a), 0, std::sin(a)) * 9.0f;
+					Vector3 at;
+					bool slid = false;
+					const float yaw = std::atan2(std::cos(a), std::sin(a)); // (+Z outward: its long side along the ring)
+					if (defend_validate(int(DefenseKind::Barricade), c, yaw, false, at, why, slid)) {
+						DefendKitItem ki;
+						ki.kind = DefenseKind::Barricade;
+						defend_place(ki, at, yaw);
+						T.barricades++;
+					}
+				}
+				D.zone_any = false;
+				int routed = 0;
+				for (const Vector3 &s : D.spawns) {
+					routed += D.flow.distance(s) < FlowField::UNREACHED ? 1 : 0;
+				}
+				check(T.barricades >= nb - 2 && routed == int(D.spawns.size()), vformat("%d barricades ring the hall; every spawn still routes through them (%d of %d)", T.barricades, routed, int(D.spawns.size())));
+				T.hall_hits_before = D.hall_hits;
+				T.picked_before = D.picked;
+				defend_start_wave(true);
+				Engine::get_singleton()->set_time_scale(3.0);
+				T.wave_t = 0.0f;
+				T.bot_on = false;
+				T.phase = 12;
+				return;
+			}
+			case 12: { // wave 2: goop slows, the barricades are chewed through
+				Defend &D = *defend_;
+				T.wave_t += dt;
+				for (const Monster *m : D.alive) {
+					T.slowed_seen += m->siege_slowed() ? 1 : 0;
+					T.stunned_seen += m->siege_stunned() ? 1 : 0;
+				}
+				if (T.wave_t > 60.0f && !T.bot_on) {
+					T.bot_on = true;
+				}
+				if (T.bot_on) {
+					player_->set_bot(true);
+					defend_test_bot(dt);
+				}
+				if (D.phase == Defend::WAVE && T.wave_t < 240.0f) {
+					return;
+				}
+				player_->set_bot(false);
+				Engine::get_singleton()->set_time_scale(1.0);
+				int left = 0;
+				for (const DefendItem &it : D.items) {
+					left += it.kind == DefenseKind::Barricade ? 1 : 0;
+				}
+				check(D.phase != Defend::WAVE, vformat("wave 2 cleared (%.0f s)", T.wave_t));
+				check(D.puddles_made > 0 && T.slowed_seen > 0, vformat("the cauldron's goop made %d puddles that slowed monsters (%d monster-frames)", D.puddles_made, T.slowed_seen));
+				check(D.barricade_hits > 0, vformat("monsters chewed the barricades: %d hits, %d of %d still standing", D.barricade_hits, left, T.barricades));
+				check(D.hall_hits > T.hall_hits_before, vformat("and still got through to the hall (%d hits)", D.hall_hits - T.hall_hits_before));
+				T.phase = 13;
+				return;
+			}
+			case 13: {
+				Defend &D = *defend_;
+				String why;
+				// Wall everything in: a ring of solid bases round the hall; the one that would close it is refused.
+				D.zone_any = true;
+				int placed = 0, refused = 0;
+				const int n = 24;
+				for (int k = 0; k < n; ++k) {
+					const float a = float(k) * Math_TAU / float(n);
+					const Vector3 c = D.hall + Vector3(std::cos(a), 0, std::sin(a)) * 7.5f;
+					Vector3 at;
+					bool slid = false;
+					if (defend_validate(int(DefenseKind::Blaster), c, 0.0f, true, at, why, slid)) {
+						DefendKitItem ki;
+						ki.kind = DefenseKind::Blaster;
+						defend_place(ki, at, 0.0f);
+						placed++;
+					} else if (why == "Blocks every path") {
+						refused++;
+					}
+				}
+				int routed = 0;
+				for (const Vector3 &s : D.spawns) {
+					routed += D.flow.distance(s) < FlowField::UNREACHED ? 1 : 0;
+				}
+				check(refused >= 1 && routed == int(D.spawns.size()), vformat("a ring of bases round the hall: %d placed, %d refused as \"Blocks every path\"; every spawn still routes (%d of %d)", placed,
+																		   refused, routed, int(D.spawns.size())));
+				D.zone_any = false;
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+	if (T.name == "look") {
+		// A review aid for a windowed run (tools\godot_bg.ps1): stages the build loop and saves stills to
+		// native\defend_look\ (build mode's teal and red ghosts, the four defenses at tiers 1 and 3, a sprung trap,
+		// a turret firing, the hall menu). Checks nothing but that it got through.
+		const String out = ProjectSettings::get_singleton()->globalize_path("res://").path_join("../native/defend_look");
+		auto shot = [&](const char *name) {
+			DirAccess::make_dir_recursive_absolute(out);
+			Ref<Image> img = get_viewport()->get_texture()->get_image();
+			if (img.is_valid()) {
+				img->save_png(out.path_join(String(name) + ".png"));
+			}
+			UtilityFunctions::print("DEFEND_TEST look: ", name);
+		};
+		if (!arena_ready()) {
+			if (T.t > 40.0f) {
+				check(false, "the arena loaded");
+				finish();
+			}
+			return;
+		}
+		Defend &D = *defend_;
+		const Vector3 out_dir = D.fwd; // (away from the hall, out across the square)
+		const Vector3 side(-out_dir.z, 0, out_dir.x);
+		const Vector3 base = D.kid + out_dir * 1.5f;
+		auto put = [&](DefenseKind k, int tier, const Vector3 &p, float yaw) {
+			DefendKitItem ki;
+			ki.kind = k;
+			ki.tier = tier;
+			Vector3 at = p;
+			at.y = defend_surface(p.x, p.z, D.kid.y);
+			return defend_place(ki, at, yaw)->id;
+		};
+		const float face = std::atan2(out_dir.x, out_dir.z);
+		auto cam = [&](const Vector3 &from, const Vector3 &look) {
+			camera_->set_cinematic(true);
+			camera_->set_cinematic_pose(Transform3D(Basis(), from).looking_at(look, Vector3(0, 1, 0)), 50.0f);
+		};
+		switch (T.phase) {
+			case 0: {
+				D.ignore_player = true;
+				D.zone_any = true;
+				D.hall_max = D.hall_hp = 1e6f;
+				wallet_ = 2000;
+				put(DefenseKind::Blaster, 1, base + out_dir * 6.0f - side * 3.2f, face);
+				put(DefenseKind::Goop, 1, base + out_dir * 6.5f + side * 0.6f, face);
+				put(DefenseKind::SnapTrap, 1, base + out_dir * 7.5f + side * 4.6f, face);
+				put(DefenseKind::Barricade, 1, base + out_dir * 10.0f - side * 0.8f, face);
+				DefendKitItem ki;
+				ki.kind = DefenseKind::Blaster;
+				D.kit.push_back(ki);
+				player_->teleport(base + Vector3(0, 0.3f, 0), face);
+				camera_->snap();
+				defend_build_enter(true);
+				T.phase = 1;
+				T.wait = 1.5f;
+				return;
+			}
+			case 1:
+				shot("01_build_teal");
+				// The ghost over the cauldron: red, with its reason.
+				{
+					const Vector3 goop = base + out_dir * 6.5f + side * 0.6f;
+					const Vector3 to = goop - base;
+					player_->set_facing(std::atan2(to.x, to.z));
+					D.ghost_dist = Vector2(to.x, to.z).length() - 0.2f;
+				}
+				T.phase = 2;
+				T.wait = 0.8f;
+				return;
+			case 2:
+				shot("02_build_red");
+				defend_build_enter(false);
+				player_->set_facing(face);
+				cam(base + out_dir * 1.0f + side * 1.5f + Vector3(0, 3.2f, 0), base + out_dir * 7.0f + Vector3(0, 0.6f, 0));
+				T.phase = 3;
+				T.wait = 1.0f;
+				return;
+			case 3:
+				shot("03_four_tier1");
+				for (size_t i = 0; i < D.items.size(); ++i) {
+					const int id = D.items[i].id;
+					defend_upgrade(id); // (two upgrades each, paid from the review's wallet)
+					defend_upgrade(id);
+				}
+				T.phase = 4;
+				T.wait = 1.2f;
+				return;
+			case 4:
+				shot("04_four_tier3");
+				// Close-ups: the Blaster and the cauldron, the trap set, then sprung.
+				for (const DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::Blaster) {
+						cam(it.pos + Vector3(std::sin(face + 2.4f), 0, std::cos(face + 2.4f)) * 3.2f + Vector3(0, 1.8f, 0), it.pos + Vector3(0, 1.0f, 0));
+					}
+				}
+				T.phase = 5;
+				T.wait = 0.8f;
+				return;
+			case 5:
+				shot("05_blaster_close");
+				for (const DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::Goop) {
+						cam(it.pos + Vector3(std::sin(face + 2.6f), 0, std::cos(face + 2.6f)) * 3.0f + Vector3(0, 2.0f, 0), it.pos + Vector3(0, 0.9f, 0));
+					}
+				}
+				T.phase = 6;
+				T.wait = 0.8f;
+				return;
+			case 6:
+				shot("06_goop_close");
+				for (const DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::SnapTrap) {
+						cam(it.pos + Vector3(std::sin(face + 2.3f), 0, std::cos(face + 2.3f)) * 4.0f + Vector3(0, 2.6f, 0), it.pos);
+					}
+				}
+				T.phase = 7;
+				T.wait = 0.8f;
+				return;
+			case 7:
+				shot("07_trap_set");
+				for (DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::SnapTrap) {
+						it.trap = DefendItem::SPRUNG;
+						it.trap_t = 1.0f;
+						const Vector3 stand = it.pos - side * (TRAP_HALF + 0.8f);
+						player_->teleport(stand + Vector3(0, 0.3f, 0), std::atan2(side.x, side.z));
+					}
+				}
+				T.phase = 8;
+				T.wait = 0.8f;
+				return;
+			case 8:
+				shot("08_trap_sprung");
+				for (const DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::Barricade) {
+						cam(it.pos + Vector3(std::sin(face + 2.5f), 0, std::cos(face + 2.5f)) * 4.0f + Vector3(0, 2.0f, 0), it.pos + Vector3(0, 0.5f, 0));
+					}
+				}
+				T.phase = 9;
+				T.wait = 0.8f;
+				return;
+			case 9:
+				shot("09_barricade_close");
+				// A wave against them: the turrets fire.
+				camera_->set_cinematic(false);
+				player_->teleport(base + Vector3(0, 0.3f, 0), face);
+				camera_->snap();
+				defend_start_wave(true);
+				T.wave_t = 0.0f;
+				T.phase = 10;
+				return;
+			case 10: {
+				T.wave_t += dt;
+				bool firing = false;
+				for (const DefendShot &s : D.shots) {
+					firing = firing || !s.goop;
+				}
+				if (!(firing && D.puddles.size() > 0) && T.wave_t < 60.0f) {
+					return;
+				}
+				shot("10_turrets_firing");
+				for (const DefendItem &it : D.items) {
+					if (it.kind == DefenseKind::Blaster) {
+						cam(it.pos + Vector3(0, 7.0f, 0) - out_dir * 6.0f, it.pos + out_dir * 6.0f);
+					}
+				}
+				T.phase = 11;
+				T.wait = 0.3f;
+				return;
+			}
+			case 11:
+				shot("11_field_high");
+				camera_->set_cinematic(false);
+				defend_open_menu();
+				T.phase = 12;
+				T.wait = 1.0f;
+				return;
+			case 12:
+				shot("12_hall_menu");
+				defend_menu_tab(2);
+				T.phase = 13;
+				T.wait = 0.6f;
+				return;
+			case 13:
+				shot("13_hall_menu_hall");
+				check(true, "the stills were taken");
+				finish();
+				return;
+		}
+		return;
+	}
+	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, build, look)");
 	check(false, "a known test");
 	finish();
 }

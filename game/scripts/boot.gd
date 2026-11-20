@@ -26,6 +26,13 @@ const KEYS := {
 	"pause": [KEY_ESCAPE],
 	"shop_tab_prev": [KEY_Q, KEY_PAGEUP],
 	"shop_tab_next": [KEY_E, KEY_PAGEDOWN],
+	# Defend Town Hall's build mode (section 10): B toggles it (LT held on the gamepad), Z / X or the wheel cycle the kit,
+	# G / H turn the ghost.
+	"build_mode": [KEY_B],
+	"kit_prev": [KEY_Z],
+	"kit_next": [KEY_X],
+	"rotate_left": [KEY_G],
+	"rotate_right": [KEY_H],
 }
 
 const BUTTONS := {
@@ -41,6 +48,10 @@ const BUTTONS := {
 	"pause": [JOY_BUTTON_BACK],
 	"shop_tab_prev": [JOY_BUTTON_LEFT_SHOULDER],
 	"shop_tab_next": [JOY_BUTTON_RIGHT_SHOULDER],
+	"kit_prev": [JOY_BUTTON_DPAD_LEFT],
+	"kit_next": [JOY_BUTTON_DPAD_RIGHT],
+	"rotate_left": [JOY_BUTTON_DPAD_UP],
+	"rotate_right": [JOY_BUTTON_DPAD_DOWN],
 }
 
 # Menu navigation on the gamepad (Godot's default ui_* actions are keyboard only).
@@ -61,11 +72,14 @@ const UI_AXES := {
 
 const MOUSE := {
 	"attack": [MOUSE_BUTTON_LEFT],
+	"kit_prev": [MOUSE_BUTTON_WHEEL_DOWN],
+	"kit_next": [MOUSE_BUTTON_WHEEL_UP],
 }
 
 # Triggers pressed like buttons.
 const TRIGGERS := {
 	"attack": [JOY_AXIS_TRIGGER_RIGHT],
+	"build_mode": [JOY_AXIS_TRIGGER_LEFT],
 }
 
 const AXES := {
@@ -76,6 +90,9 @@ const AXES := {
 	# Right stick orbit is inverted horizontally (push right to swing the view left).
 	"cam_left": [JOY_AXIS_RIGHT_X, 1.0],
 	"cam_right": [JOY_AXIS_RIGHT_X, -1.0],
+	# Defend Town Hall's build mode: the right stick's up / down pushes the ghost out or pulls it in (its left / right still orbits).
+	"build_far": [JOY_AXIS_RIGHT_Y, -1.0],
+	"build_near": [JOY_AXIS_RIGHT_Y, 1.0],
 }
 
 

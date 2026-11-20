@@ -55,6 +55,42 @@ void NavGrid::build(const GenContext &ctx, const RegionPlan &plan) {
 	ensure_labels();
 }
 
+void NavGrid::disc_cells(const Vector3 &c, float r, std::vector<int> &out) const {
+	out.clear();
+	if (cells_.empty()) {
+		return;
+	}
+	const int x0 = std::max(0, int(std::floor((c.x - r - x0_) / CELL))), x1 = std::min(w_ - 1, int(std::floor((c.x + r - x0_) / CELL)));
+	const int z0 = std::max(0, int(std::floor((c.z - r - z0_) / CELL))), z1 = std::min(h_ - 1, int(std::floor((c.z + r - z0_) / CELL)));
+	for (int z = z0; z <= z1; ++z) {
+		for (int x = x0; x <= x1; ++x) {
+			const float dx = x0_ + (x + 0.5f) * CELL - c.x, dz = z0_ + (z + 0.5f) * CELL - c.z;
+			if (dx * dx + dz * dz <= r * r) {
+				out.push_back(z * w_ + x);
+			}
+		}
+	}
+}
+
+void NavGrid::block_disc(const Vector3 &c, float r) {
+	if (built_.empty()) {
+		built_ = cells_;
+	}
+	std::vector<int> cells;
+	disc_cells(c, r, cells);
+	for (int i : cells) {
+		cells_[i] = 1;
+	}
+	labels_.clear();
+}
+
+void NavGrid::clear_overlay() {
+	if (!built_.empty()) {
+		cells_ = built_;
+		labels_.clear();
+	}
+}
+
 int NavGrid::open_count() const {
 	int n = 0;
 	for (uint8_t c : cells_) {
@@ -281,7 +317,81 @@ bool NavGrid::route(const Vector3 &from, const Vector3 &to, std::vector<Vector3>
 }
 
 // ---------------------------------------------------------------- FlowField
-void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, float r_out) {
+bool FlowField::all_reach(const NavGrid &nav, const Vector3 &centre, float r_in, float r_out, const std::vector<int> &extra, const std::vector<Vector3> &from, int *cut_off) {
+	const int w = nav.width(), h = nav.height();
+	if (nav.empty()) {
+		return true;
+	}
+	// 0 open, 1 blocked, 2 reached.
+	static thread_local std::vector<uint8_t> mark;
+	mark.assign(size_t(w) * h, 0);
+	for (int i = 0; i < w * h; ++i) {
+		mark[i] = nav.blocked_index(i) ? 1 : 0;
+	}
+	for (int i : extra) {
+		if (i >= 0 && i < w * h) {
+			mark[i] = 1;
+		}
+	}
+	auto shut = [&](int x, int z) { return x < 0 || z < 0 || x >= w || z >= h || mark[size_t(z) * w + x] == 1; };
+	std::vector<int> stack;
+	for (int grow = 0; grow < 8 && stack.empty(); ++grow) { // (the goal ring as FlowField::build finds it)
+		const float hi = r_out + float(grow) * 1.5f;
+		int cx, cz;
+		nav.cell_of(centre, cx, cz);
+		const int span = int(hi / NavGrid::CELL) + 2;
+		for (int z = cz - span; z <= cz + span; ++z) {
+			for (int x = cx - span; x <= cx + span; ++x) {
+				if (shut(x, z)) {
+					continue;
+				}
+				const Vector3 c = nav.centre(x, z, centre.y);
+				const float d = Vector2(c.x - centre.x, c.z - centre.z).length();
+				if (d >= r_in && d <= hi && mark[size_t(z) * w + x] == 0) {
+					mark[size_t(z) * w + x] = 2;
+					stack.push_back(z * w + x);
+				}
+			}
+		}
+	}
+	while (!stack.empty()) {
+		const int c = stack.back();
+		stack.pop_back();
+		const int cx = c % w, cz = c / w;
+		for (int dz = -1; dz <= 1; ++dz) {
+			for (int dx = -1; dx <= 1; ++dx) {
+				if ((dx == 0 && dz == 0) || shut(cx + dx, cz + dz) || (dx && dz && (shut(cx + dx, cz) || shut(cx, cz + dz)))) {
+					continue;
+				}
+				const int ni = (cz + dz) * w + cx + dx;
+				if (mark[ni] == 0) {
+					mark[ni] = 2;
+					stack.push_back(ni);
+				}
+			}
+		}
+	}
+	int cut = 0;
+	for (const Vector3 &p : from) {
+		int x, z;
+		bool ok = false;
+		if (nav.cell_of(p, x, z)) {
+			// (as FlowField::snap: any reached cell within 4)
+			for (int dz = -4; dz <= 4 && !ok; ++dz) {
+				for (int dx = -4; dx <= 4 && !ok; ++dx) {
+					ok = !shut(x + dx, z + dz) && mark[size_t(z + dz) * w + x + dx] == 2;
+				}
+			}
+		}
+		cut += ok ? 0 : 1;
+	}
+	if (cut_off) {
+		*cut_off = cut;
+	}
+	return cut == 0;
+}
+
+void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, float r_out, const std::vector<float> *cost) {
 	nav_ = &nav;
 	const int w = nav.width(), h = nav.height();
 	dist_.assign(size_t(w) * h, UNREACHED);
@@ -333,7 +443,7 @@ void FlowField::build(const NavGrid &nav, const Vector3 &centre, float r_in, flo
 					continue;
 				}
 				const int ni = (cz + dz) * w + cx + dx;
-				const float nd = cur.d + ((dx && dz) ? 1.4142f : 1.0f);
+				const float nd = cur.d + ((dx && dz) ? 1.4142f : 1.0f) + (cost ? (*cost)[ni] : 0.0f);
 				if (nd < dist_[ni]) {
 					dist_[ni] = nd;
 					open.push({ nd, ni });

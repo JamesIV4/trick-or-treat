@@ -54,6 +54,11 @@ const REBIND := [
 	["attack", "Cast fire", true, true],
 	["spin", "Magic spin", true, true],
 	["interact", "Interact (Defend Town Hall)", true, true],
+	["build_mode", "Build mode (Defend Town Hall)", true, true],
+	["kit_prev", "Build: previous kit item", true, true],
+	["kit_next", "Build: next kit item", true, true],
+	["rotate_left", "Build: turn left", true, true],
+	["rotate_right", "Build: turn right", true, true],
 	["roll", "Roll / ground pound", true, true],
 	["drop", "Drop from a ledge", true, true],
 	["summon_car", "Car: summon, get in or out", true, true],
@@ -633,7 +638,8 @@ func key_label(action: String, with_mouse := false) -> String:
 			key = {"Escape": "Esc", "PageUp": "Page Up", "PageDown": "Page Down"}.get(key, key)
 		elif ev is InputEventMouseButton and mouse == "":
 			mouse = {MOUSE_BUTTON_LEFT: "Click", MOUSE_BUTTON_RIGHT: "Right click", MOUSE_BUTTON_MIDDLE: "Middle click",
-				MOUSE_BUTTON_XBUTTON1: "Mouse 4", MOUSE_BUTTON_XBUTTON2: "Mouse 5"}.get((ev as InputEventMouseButton).button_index, "Mouse")
+				MOUSE_BUTTON_XBUTTON1: "Mouse 4", MOUSE_BUTTON_XBUTTON2: "Mouse 5", MOUSE_BUTTON_WHEEL_UP: "Wheel up",
+				MOUSE_BUTTON_WHEEL_DOWN: "Wheel down"}.get((ev as InputEventMouseButton).button_index, "Mouse")
 	if key != "" and mouse != "":
 		return "%s / %s" % [key, mouse] if with_mouse else key
 	return key if key != "" else (mouse if mouse != "" else "—")

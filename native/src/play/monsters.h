@@ -80,9 +80,20 @@ struct MonsterSiege {
 	// The next waypoint from pos toward the hall (the flow field); fallback when off the grid.
 	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow;
 	std::function<void(const godot::Vector3 &from, float damage, MonsterType type)> hit_hall;
+	// Phase 3: something chewable in the way (a Hay Barricade). blocker: from pos, heading for the waypoint wp,
+	// is one right in front (within about a metre)? Its id and the point on it to attack. hit_blocker: a landed
+	// hit on it (it may be gone by then: ignore unknown ids). Ground monsters only; never while partying.
+	std::function<bool(const godot::Vector3 &pos, const godot::Vector3 &wp, int &id, godot::Vector3 &point)> blocker;
+	std::function<void(int id, float damage, MonsterType type, const godot::Vector3 &from)> hit_blocker;
 };
 // How far from the hall's footprint a monster stops to attack it (its attack's reach).
 float siege_standoff(const MonsterTuning &t);
+// Section 3's size tiers (only Normal marches before phase 5).
+enum class SiegeTier { Normal, Big, Huge, Boss };
+// The per-tier flinch rule (section 3): does a hit make a marching monster flinch (the Hurt stop and the knock)?
+// Normal: at most once a second; Big: only hits of 3+ or the player's, at most once every 2 s; Huge and Boss:
+// never. `since` is seconds since its last flinch.
+bool siege_flinches(SiegeTier tier, float damage, bool by_player, float since);
 
 class Monster : public godot::CharacterBody3D, public Damageable {
 	GDCLASS(Monster, godot::CharacterBody3D)
@@ -106,7 +117,21 @@ public:
 	// Seconds since it first stood in the hall's attack ring (-1: not yet), counted from init; and its age.
 	float siege_reached_at() const { return reached_at_; }
 	float siege_age() const { return age_; }
-	bool siege_on_hall() const { return siege_ && foe_hall_; }
+	bool siege_on_hall() const { return siege_ && foe_hall_ && foe_block_ < 0; }
+	// Phase 3: a hit with a given knock speed (the player's: 5 m/s; turrets: 2 m/s) under the tier's flinch
+	// rule; take_hit on a marching monster is siege_hit(damage, from, 5, true). True when it popped.
+	bool siege_hit(float damage, const godot::Vector3 &from, float knock, bool by_player);
+	void set_siege_tier(SiegeTier t) { tier_ = t; }
+	SiegeTier siege_tier() const { return tier_; }
+	// Held in place for `seconds` (a Snap Trap's slam); slowed to `factor` of its speed for `seconds` (goop;
+	// sticky: no hops or leaps either). Marching monsters only.
+	void siege_stun(float seconds);
+	void siege_slow(float factor, float seconds, bool sticky);
+	bool siege_stunned() const { return stun_t_ > 0.0f; }
+	bool siege_slowed() const { return slow_t_ > 0.0f; }
+	int siege_flinches_taken() const { return flinches_; }
+	int siege_blocker() const { return foe_block_; } // the barricade it is chewing (-1: none)
+	bool airborne() const { return !is_on_floor(); }
 	// Showcase hooks (festival_showcase.cpp records each monster through a fixed timeline). Additive:
 	// nothing in play calls them, and they only set gameplay state (where it may roam, where it is
 	// heading, which way it faces, start a wind-up), never the art or the animation.
@@ -152,6 +177,13 @@ private:
 	godot::Vector3 foe_; // what the AI targets this tick (the player's position without a siege)
 	godot::Vector3 flow_wp_;
 	float flow_t_ = 0.0f, hall_hit_t_ = -1.0f, age_ = 0.0f, reached_at_ = -1.0f;
+	// Phase 3 (siege only).
+	SiegeTier tier_ = SiegeTier::Normal;
+	float flinch_t_ = 1000.0f, stun_t_ = 0.0f, slow_t_ = 0.0f, slow_ = 1.0f;
+	bool sticky_ = false;
+	int flinches_ = 0;
+	int foe_block_ = -1, pending_block_ = -1; // the barricade it is attacking; the one a thrown bone is flying at
+	godot::Vector3 block_pt_;
 
 	MonsterType type_ = MonsterType::PumpkinHopper;
 	MonsterWorld *world_ = nullptr;

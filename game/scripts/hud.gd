@@ -59,6 +59,8 @@ var _defend_fill: ColorRect
 var _defend_hall: Label
 var _defend_line: Label
 var _defend_template := ""
+var _defend_kit: Label
+var _defend_build := false # build mode is on: H turns the ghost, not the HUD
 var _defend_hp := -1.0
 
 
@@ -445,6 +447,11 @@ func _build_defend_panel() -> void:
 	_defend_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_defend_line.custom_minimum_size = Vector2(340, 0)
 	col.add_child(_defend_line)
+	_defend_kit = _label(17, TEAL)
+	_defend_kit.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_defend_kit.custom_minimum_size = Vector2(340, 0)
+	_defend_kit.visible = false
+	col.add_child(_defend_kit)
 
 
 ## Defend Town Hall's HUD (the game sends it a few times a second): {wave, phase (setup / wave / clear / lost),
@@ -492,6 +499,21 @@ func set_defend(d: Dictionary) -> void:
 		else:
 			var t := maxi(0, int(ceil(float(d.get("timer", 0.0)))))
 			line = "Setup %d:%02d   {interact} at the flag: start now (+%d)" % [t / 60, t % 60, int(d.get("bonus", 0))]
+	# Phase 3: build mode's controls, and the kit (the item in hand in brackets).
+	_defend_build = bool(d.get("build", false))
+	if _defend_build:
+		line = "{kit_prev} {kit_next} item   {rotate_left} {rotate_right} turn   {kb:mouse|pad:right stick} distance   {interact} place   {roll} done"
+	elif bool(d.get("manning", false)):
+		line = "{move} aim   {attack} fire   {jump} get off"
+	var kit: Array = d.get("kit", [])
+	var parts := PackedStringArray()
+	for i in kit.size():
+		parts.append(("[%s]" if i == int(d.get("kit_sel", 0)) and _defend_build else "%s") % str(kit[i]))
+	var kit_line := "Kit %d/%d: %s" % [kit.size(), int(d.get("kit_cap", 3)), "  ".join(parts)] if not kit.is_empty() else ""
+	if not kit.is_empty() and not _defend_build and phase != "lost":
+		kit_line += "   ({build_mode} to build)"
+	_defend_kit.text = Settings.prompts(kit_line)
+	_defend_kit.visible = kit_line != ""
 	# (set straight from the template every update: it follows the controller in use within a tenth of a second)
 	_defend_template = line
 	_defend_line.text = Settings.prompts(line)
@@ -573,8 +595,8 @@ func fade(on: bool) -> void:
 ## items: {id, name, status, desc, enabled}, shown as a grid of tiles on every tab. previews: a
 ## Node3D (or null) per item, turning on a little stage while its tile has focus; stage is the stage
 ## camera's distance (0: no stage).
-func open_shop(items: Array, wallet: int, tab := 0, tabs: Array = [], previews: Array = [], stage := 0.0, focus_id := "") -> void:
-	var list := _open_menu("Candy Shop", "You have %d candy" % wallet, ORANGE)
+func open_shop(items: Array, wallet: int, tab := 0, tabs: Array = [], previews: Array = [], stage := 0.0, focus_id := "", title := "Candy Shop") -> void:
+	var list := _open_menu(title, "You have %d candy" % wallet, ORANGE)
 	_menu_kind = "shop"
 	_menu.offset_left = -530
 	_menu.offset_right = 530
@@ -680,7 +702,7 @@ func _shop_tile(item: Dictionary, tile_size: Vector2, wallet: int) -> Button:
 	v.add_child(title)
 	var status := str(item["status"])
 	var priced := status.ends_with("candy")
-	var st := _label(20, ORANGE if (priced and not b.disabled) else (Color(0.6, 0.6, 0.72) if priced or status == "not found yet" else TEAL))
+	var st := _label(20, ORANGE if (priced and not b.disabled) else (Color(0.6, 0.6, 0.72) if priced or status == "not found yet" or status.begins_with("Unlocks") or status == "coming soon" else TEAL))
 	st.text = status
 	v.add_child(st)
 	if str(item["desc"]) != "":
@@ -1937,7 +1959,7 @@ func _close_menu(notify: bool) -> void:
 
 func _process(delta: float) -> void:
 	var typing := get_viewport().gui_get_focus_owner() is LineEdit
-	if not _photo_mode and Input.is_action_just_pressed("toggle_hud") and not typing:
+	if not _photo_mode and Input.is_action_just_pressed("toggle_hud") and not typing and not _defend_build:
 		_root.visible = not _root.visible
 	if Input.is_action_just_pressed("toggle_debug"):
 		_debug.visible = not _debug.visible

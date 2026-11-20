@@ -246,7 +246,21 @@ float siege_standoff(const MonsterTuning &t) {
 	return 1.0f;
 }
 
+bool siege_flinches(SiegeTier tier, float damage, bool by_player, float since) {
+	switch (tier) {
+		case SiegeTier::Normal: return since >= 1.0f;
+		case SiegeTier::Big: return (damage >= 3.0f || by_player) && since >= 2.0f;
+		default: return false;
+	}
+}
+
 void Monster::land_hit(const Vector3 &from) {
+	if (siege_ && foe_hall_ && foe_block_ >= 0) {
+		if (siege_->hit_blocker && !siege_->party) {
+			siege_->hit_blocker(foe_block_, siege_->hall_damage, type_, from);
+		}
+		return;
+	}
 	if (siege_ && foe_hall_) {
 		if (siege_->hit_hall && !siege_->party) {
 			siege_->hit_hall(from, siege_->hall_damage, type_);
@@ -262,9 +276,21 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 		const float dp = Vector2(player.x - pos.x, player.z - pos.z).length();
 		const bool near = !siege_->party && dp < siege_->engage + (foe_hall_ ? 0.0f : 2.0f) && std::abs(player.y - pos.y) < 3.0f;
 		foe_hall_ = !near;
+		// Phase 3: a barricade right in the way is attacked before anything else on the march.
+		foe_block_ = -1;
+		const MonsterTuning &t = tuning(type_);
+		int id = -1;
+		Vector3 bp;
+		if (foe_hall_ && !siege_->party && siege_->blocker && !t.flying && !t.phase && siege_->blocker(pos, flow_wp_, id, bp)) {
+			foe_block_ = id;
+			block_pt_ = bp;
+		}
 	}
 	if (!foe_hall_) {
 		return player;
+	}
+	if (foe_block_ >= 0) {
+		return block_pt_;
 	}
 	Vector3 d = pos - siege_->hall;
 	d.y = 0.0f;
@@ -309,6 +335,7 @@ void Monster::begin_attack() {
 			}
 			if (siege_ && foe_hall_) {
 				hall_hit_t_ = tt; // (thrown things only test the player: the hall takes the hit as it lands)
+				pending_block_ = foe_block_; // (or the barricade it was thrown at)
 				hit_landed_ = true;
 			}
 			break;
@@ -423,16 +450,39 @@ void Monster::physics_step(double delta) {
 	const bool chasing = siege_ ? true : dist < t.aggro; // (a siege marches at full speed)
 	chasing_ = chasing;
 	const bool at_hall = siege_ && foe_hall_;
-	const float standoff = siege_ ? siege_standoff(t) : 0.0f;
+	// (a barricade in the way is attacked from close by, whatever the attack)
+	const float standoff = siege_ ? (foe_block_ >= 0 ? Math::min(siege_standoff(t), 1.0f) : siege_standoff(t)) : 0.0f;
 	if (siege_) {
 		age_ += dt;
-		if (at_hall && reached_at_ < 0.0f && dist <= standoff + 0.6f && state_ != State::Dying) {
+		flinch_t_ += dt;
+		if (at_hall && foe_block_ < 0 && reached_at_ < 0.0f && dist <= standoff + 0.6f && state_ != State::Dying) {
 			reached_at_ = age_;
 		}
 		if (hall_hit_t_ >= 0.0f) {
 			hall_hit_t_ -= dt;
-			if (hall_hit_t_ < 0.0f && !dead_ && siege_->hit_hall && !siege_->party) {
-				siege_->hit_hall(pos, siege_->hall_damage, type_); // the thrown bone or goo arrives
+			if (hall_hit_t_ < 0.0f && !dead_ && !siege_->party) {
+				// the thrown bone or goo arrives
+				if (pending_block_ >= 0) {
+					if (siege_->hit_blocker) {
+						siege_->hit_blocker(pending_block_, siege_->hall_damage, type_, pos);
+					}
+				} else if (siege_->hit_hall) {
+					siege_->hit_hall(pos, siege_->hall_damage, type_);
+				}
+				pending_block_ = -1;
+			}
+		}
+		if (slow_t_ > 0.0f) {
+			slow_t_ -= dt;
+			if (slow_t_ <= 0.0f) {
+				slow_ = 1.0f;
+				sticky_ = false;
+			}
+		}
+		if (stun_t_ > 0.0f) {
+			stun_t_ -= dt;
+			if (state_ != State::Dying && state_ != State::Rise && state_ != State::Hurt) {
+				set_state(State::Hurt); // held where it stands (the Hurt state lasts while stunned)
 			}
 		}
 	}
@@ -455,7 +505,7 @@ void Monster::physics_step(double delta) {
 		case State::Hurt:
 			desired = Vector3();
 			accel = 6.0f;
-			if (state_t_ > 0.28f) {
+			if (state_t_ > 0.28f && stun_t_ <= 0.0f) {
 				set_state(State::Roam);
 			}
 			break;
@@ -525,7 +575,10 @@ void Monster::physics_step(double delta) {
 				go = steer_toward(pos, target, dt) - pos;
 			}
 			go.y = 0.0f;
-			const float speed = (state_ == State::Recover ? 0.4f : 1.0f) * t.speed * (chasing ? 1.0f : 0.5f);
+			float speed = (state_ == State::Recover ? 0.4f : 1.0f) * t.speed * (chasing ? 1.0f : 0.5f);
+			if (siege_ && slow_t_ > 0.0f) {
+				speed *= slow_; // goop
+			}
 			desired = go.length() > 0.3f ? go.normalized() * speed : Vector3();
 			// Attack when close enough and rested.
 			if (state_ == State::Recover && cooldown_ <= 0.0f) {
@@ -561,6 +614,9 @@ void Monster::physics_step(double delta) {
 			} else if (siege_ && siege_->party) {
 				in_range = false;
 			}
+			if (siege_ && sticky_ && (t.attack == MonsterTuning::HOP || t.attack == MonsterTuning::POUNCE)) {
+				in_range = false; // sticky goop: no leaping
+			}
 			if (state_ == State::Roam && cooldown_ <= 0.0f && in_range && std::abs(to.y) < 3.0f) {
 				set_state(State::Windup);
 				if (world_->event) {
@@ -591,7 +647,7 @@ void Monster::physics_step(double delta) {
 					hop_t_ -= dt;
 					if (is_on_floor()) {
 						h = h.move_toward(Vector3(), 30.0f * dt);
-						if (hop_t_ <= 0.0f && desired.length() > 0.1f) {
+						if (hop_t_ <= 0.0f && desired.length() > 0.1f && !(siege_ && sticky_)) {
 							h = desired * 1.4f;
 							v.y = 5.0f;
 							hop_t_ = rng_.range(0.45f, 0.75f);
@@ -770,9 +826,54 @@ void Monster::_process(double delta) {
 	}
 }
 
+void Monster::siege_stun(float seconds) {
+	if (siege_ && !dead_) {
+		stun_t_ = Math::max(stun_t_, seconds);
+	}
+}
+
+void Monster::siege_slow(float factor, float seconds, bool sticky) {
+	if (siege_ && !dead_) {
+		slow_ = slow_t_ > 0.0f ? Math::min(slow_, factor) : factor;
+		slow_t_ = Math::max(slow_t_, seconds);
+		sticky_ = sticky_ || sticky;
+	}
+}
+
+bool Monster::siege_hit(float damage, const Vector3 &from, float knock, bool by_player) {
+	if (dead_) {
+		return false;
+	}
+	hp_ -= damage;
+	flash(Color(1.0f, 0.95f, 0.85f) * (anim_ ? anim_->hit_flash_gain() : 1.0f), true);
+	Vector3 away = get_global_position() - from;
+	away.y = 0.0f;
+	away = away.length() > 0.01f ? away.normalized() : Vector3(0, 0, 1);
+	hit_dir_ = away;
+	since_hit_ = 0.0f;
+	if (hp_ <= 0.0f) {
+		die(true);
+		return true;
+	}
+	// Section 3: a rapid-fire turret must not freeze a lane. The tier's rule decides whether this hit stops it.
+	if ((state_ != State::Attack || tuning(type_).attack != MonsterTuning::CHARGE) && siege_flinches(tier_, damage, by_player, flinch_t_)) {
+		flinch_t_ = 0.0f;
+		flinches_++;
+		knock_ = away * knock + Vector3(0, tuning(type_).flying ? 0.0f : 3.5f * knock / 5.0f, 0);
+		set_state(State::Hurt);
+	}
+	if (world_->event) {
+		world_->event("monster_hit", get_global_position());
+	}
+	return false;
+}
+
 bool Monster::take_hit(float damage, const Vector3 &from) {
 	if (dead_) {
 		return false;
+	}
+	if (siege_) {
+		return siege_hit(damage, from, 5.0f, true); // (marching on the hall: the player's hit, under the flinch rule)
 	}
 	hp_ -= damage;
 	flash(Color(1.0f, 0.95f, 0.85f) * (anim_ ? anim_->hit_flash_gain() : 1.0f), true);
