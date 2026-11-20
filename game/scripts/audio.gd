@@ -210,6 +210,12 @@ func set_loop(name: String, on: bool, volume_db := 0.0) -> void:
 		p.play()
 
 
+## Fades out every loop (night over, leaving the mode).
+func stop_loops() -> void:
+	for name: String in _loops:
+		set_loop(name, false)
+
+
 ## Dips the music under a fanfare, then brings it back.
 func _duck(seconds: float) -> void:
 	if not _music.playing:

@@ -30,6 +30,10 @@ audio notes yet. The code is in `art/tools/make_sfx.py`, in the Defend Town Hall
    band-passed noise burst at about 300 Hz, plus a faint chopped high-frequency debris rattle,
    keeps "very deep" footfalls audible without changing their character. Measure the share of
    energy below 120 Hz to catch it.
+Items 1 to 5 were checked numerically. Items 6 to 8 are recipes that were checked only with
+spectrograms and RMS, and nobody has listened to them yet. Audition them before porting them as
+established technique.
+
 6. **Build a cartoon voice from a few formants.** A band-limited buzz (additive harmonics below
    6 kHz) runs through 3 or 4 state-variable band-passes at vowel formants (/u/ about 330, 800 and
    2300 Hz; /i/ for a child about 400, 2700 and 3400 Hz). A plosive "B" comes from starting F1 and

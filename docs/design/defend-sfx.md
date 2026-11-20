@@ -16,6 +16,7 @@ None of these sounds needs its own `play_*` wrapper. `audio.gd` has three public
 | `play_sfx(name, pitch = 1.0, volume_db = 0.0)` | Use this for nearly everything. It applies the sound's defaults from `SFX_DEFAULTS`: volume, random pitch jitter and a **minimum gap per name** across every source. C++ can fire it on every event without its own throttling. `pitch` multiplies the jitter and `volume_db` adds to the default. |
 | `play_limited(name, min_gap, pitch = 1.0, volume_db = 0.0)` | The same, but with an explicit gap in place of the default one. |
 | `set_loop(name, on, volume_db = 0.0)` | Starts or stops a loop. It is idempotent, so pass the current state every frame. There is one player per name however many sources ask for it. It sits outside the voice pool, so it is never stolen, and it fades out over 0.4 s when stopped. |
+| `stop_loops()` | Fades out every loop. A loop keeps playing until something stops it, so **call this when a night ends (won or lost) and when leaving the mode**. Otherwise the alarm rings on into the results screen. |
 
 From C++ (`FestivalGame::call_audio` takes an `Array` of arguments):
 
@@ -95,7 +96,7 @@ minimum gap. `MAX_SAME` alone only restarts the oldest copy, so it would not thi
 | Name | Sound | Fire it when | Call | Gap | Replaces |
 | --- | --- | --- | --- | --- | --- |
 | `hall_hit` | A wooden knock and an iron clang | Every hit on the hall. The 1 s gap does the "one a second" rule, so `D.clang_t` can go. | `play_sfx` | 1.0 s | `play_hit(0)` in `festival_defend.cpp` |
-| `hall_alarm` | A slow alarm bell, a 2.4 s seamless **loop**, quiet so it sits under the music | `set_loop("hall_alarm", hp < 25% of max)` every frame. It stops (fades) on repair, win or loss. | `set_loop` | | |
+| `hall_alarm` | A slow alarm bell, a 2.4 s seamless **loop**, quiet so it sits under the music | `set_loop("hall_alarm", hp < 25% of max)` every frame, so a repair stops it. Call `stop_loops()` when the night is won or lost. | `set_loop` | | |
 | `hall_bell` | A big deep bell with a slow beat | The Town Hall bell rope is pulled (the stun) | `play_sfx` | 1.0 s | |
 | `hall_door` | The double doors creaking open, then a bump | The hall doors swing open (a hired helper runs out) | `play_sfx` | 0.5 s | |
 
@@ -137,8 +138,10 @@ what it does at the end of a night in the main game.
   the editor next opens the project and imports them, `sound_stream()` loads them raw with
   `AudioStreamWAV.load_from_file`. This works in headless tests and editor runs. Commit the
   `.wav.import` files the editor creates before exporting a build.
-- **Levels** were matched to the existing set by short-term (100 ms) RMS, and they sit between -9
-  and -25 dBFS after their default volume, like the old sounds. Trim any of them in the Sound Board
+- **Levels** were matched to the existing set by short-term (100 ms) RMS (the loudest 100 ms
+  window). The repeaters (`blaster_shot`, `barricade_chew`) and the two loops are set deliberately
+  quieter, at about -25 to -28 dBFS after their default volume. Nothing has been auditioned by ear
+  yet. Trim any of them in the Sound Board
   (`sfx_custom/mix.json`) without code changes. A file dropped in `sfx_custom/` replaces a sound, and
   loops replaced this way still loop.
 - **Headless check:** every name in `SFX` (80 in all) resolves through `sound_stream()`. All 40 new
