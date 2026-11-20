@@ -18,7 +18,9 @@
 
 #include "core/rng.h"
 #include "play/combat.h"
+#include "play/health_bar.h"
 #include "play/monster_anim.h"
+#include "play/monster_tiers.h"
 #include "play/monster_art.h"
 #include "play/monster_rig.h"
 #include "play/nav_grid.h"
@@ -82,21 +84,76 @@ struct MonsterSiege {
 	bool party = false; // the hall fell: everyone stops where they are and bounces
 	// The next waypoint from pos toward the hall (the flow field); fallback when off the grid.
 	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow;
+	// The same for a monster that drifts through hedges (role ignores_hedges: the Ghost); unset: flow.
+	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow_phase;
 	std::function<void(const godot::Vector3 &from, float damage, MonsterType type)> hit_hall;
 	// Phase 3: something chewable in the way (a Hay Barricade). blocker: from pos, heading for the waypoint wp,
 	// is one right in front (within about a metre)? Its id and the point on it to attack. hit_blocker: a landed
 	// hit on it (it may be gone by then: ignore unknown ids). Ground monsters only; never while partying.
 	std::function<bool(const godot::Vector3 &pos, const godot::Vector3 &wp, int &id, godot::Vector3 &point)> blocker;
 	std::function<void(int id, float damage, MonsterType type, const godot::Vector3 &from)> hit_blocker;
+
+	// ---- Phase 5: roles and bosses (festival_defend_monsters.cpp fills the ones that need no defenses). Each may
+	// be empty: the behaviour is then skipped. They are called from the monster's physics tick.
+	// Toadstool: is any other live monster within `radius` of pos hurt? (its spore puff's trigger)
+	std::function<bool(const Monster &healer, const godot::Vector3 &pos, float radius)> hurt_ally_near;
+	// Toadstool: its spore puff landed: heal the monsters within `radius` (HEAL_FRACTION of their max HP).
+	std::function<void(Monster &healer, const godot::Vector3 &pos, float radius)> heal_near;
+	// Slime of tier Big or Huge popped (with a reward) at pos: two of the tier below come out of it.
+	std::function<void(Monster &popped, const godot::Vector3 &pos)> split;
+	// The Broodmother: drop a pack of `count` small spiders round pos (the alive cap still holds).
+	std::function<void(Monster &boss, const godot::Vector3 &pos, int count)> brood;
+	// Bosses: King Pumpkin landed (each landing; `radius` BOSS_SHOCKWAVE_RADIUS), The Wrapped One wrapped
+	// (every BOSS_WRAP_EVERY s), and every boss's footprint a few times a second (flattens barricades).
+	std::function<void(Monster &boss, const godot::Vector3 &pos, float radius)> stomp;
+	std::function<void(Monster &boss, const godot::Vector3 &pos, float radius, float secs)> wrap;
+	std::function<void(Monster &boss, const godot::Vector3 &pos, float radius)> trample;
+
+	// ---- Role hooks that act on defenses (festival_defend_monsters.cpp, against Defend::items). ----
+	// Rattlebones, Mummy, Slime (MonsterRoleInfo::targets_turrets): the turret it should go after now, within
+	// `range` (flat metres) of pos: true and its aim point (the operator's seat, the barrel) in `turret`.
+	// Asked at most twice a second per monster; never asked again for 8 s after a hit lands.
+	std::function<bool(const Monster &m, const godot::Vector3 &pos, float range, godot::Vector3 &turret)> find_turret;
+	// Its attack on that turret landed (a thrown bone or goo: when it arrives). By role: Sniper knocks the
+	// operator off, Tank wraps the turret in bandages, Gummer halves its fire rate for 8 s.
+	std::function<void(const Monster &m, const godot::Vector3 &turret, MonsterRole role)> hit_turret;
+	// Spider (can_leap, not slowed): is there a trap tile or barricade just ahead on its way (pos, heading
+	// `dir`, flat unit)? True and where to land (the far side, on the ground) in `land`. Asked 4 times a second.
+	std::function<bool(const Monster &m, const godot::Vector3 &pos, const godot::Vector3 &dir, godot::Vector3 &land)> leap_over;
+
+	// Friendly targets (the hired helpers, phase 4): the player's "swing at them when they come close" path,
+	// generalised. With the player not close, a friend within friend_engage (2 m further once picked) is the foe:
+	// chased, attacked, and a landed hit calls hit_friend (it is never hurt: it is spooked). friend_near: the
+	// nearest one within `radius` of pos (its id and position; false: none); friend_at: where friend `id` is now
+	// (false: gone, or not to be targeted any more). Unset: no friends.
+	float friend_engage = 5.0f;
+	std::function<bool(const godot::Vector3 &pos, float radius, int &id, godot::Vector3 &at)> friend_near;
+	std::function<bool(int id, godot::Vector3 &at)> friend_at;
+	std::function<void(int id, const godot::Vector3 &from)> hit_friend;
 };
-// How far from the hall's footprint a monster stops to attack it (its attack's reach).
+// How far from the hall's footprint a monster stops to attack it (its attack's reach), at scale x1.
 float siege_standoff(const MonsterTuning &t);
-// Section 3's size tiers (only Normal marches before phase 5).
-enum class SiegeTier { Normal, Big, Huge, Boss };
-// The per-tier flinch rule (section 3): does a hit make a marching monster flinch (the Hurt stop and the knock)?
-// Normal: at most once a second; Big: only hits of 3+ or the player's, at most once every 2 s; Huge and Boss:
-// never. `since` is seconds since its last flinch.
+// Section 3's size tiers (one enum: monster_tiers.h's).
+using SiegeTier = MonsterTier;
+// The per-tier flinch rule (section 3), read from tier_stats: does a hit make a marching monster flinch (the
+// Hurt stop and the knock)? Normal: at most once a second; Big: only hits of 3+ or the player's, at most once
+// every 2 s; Huge and Boss: never. `since` is seconds since its last flinch.
 bool siege_flinches(SiegeTier tier, float damage, bool by_player, float since);
+
+// Defend Town Hall: what a monster is beyond its type (monster_tiers.h). Set with Monster::set_spec before init;
+// a monster that never gets one is a Normal with its base HP and no bar, exactly as in every other mode.
+struct MonsterSpec {
+	MonsterTier tier = MonsterTier::Normal;
+	DefendBoss boss = DefendBoss::None;
+	float hp = -1.0f; // its max HP (-1: the type's base HP x the tier)
+	float speed = -1.0f; // m/s (-1: the type's speed x the tier's)
+	int drop = -1; // candy when popped (-1: the tier's)
+	// A health bar (section 3) drawn with this material (HealthBar::make_material); null: no bar.
+	godot::Ref<godot::Material> bar;
+};
+// A soft additive column of light (fading toward the top) that marks something: nests, the next wave's spawn
+// points, a boss's avenue.
+godot::MeshInstance3D *monster_beacon(const godot::Color &color, float y);
 
 class Monster : public godot::CharacterBody3D, public Damageable {
 	GDCLASS(Monster, godot::CharacterBody3D)
@@ -120,21 +177,63 @@ public:
 	// Seconds since it first stood in the hall's attack ring (-1: not yet), counted from init; and its age.
 	float siege_reached_at() const { return reached_at_; }
 	float siege_age() const { return age_; }
-	bool siege_on_hall() const { return siege_ && foe_hall_ && foe_block_ < 0; }
+	bool siege_on_hall() const { return siege_ && foe_hall_ && foe_block_ < 0 && !foe_turret_; }
 	// Phase 3: a hit with a given knock speed (the player's: 5 m/s; turrets: 2 m/s) under the tier's flinch
 	// rule; take_hit on a marching monster is siege_hit(damage, from, 5, true). True when it popped.
 	bool siege_hit(float damage, const godot::Vector3 &from, float knock, bool by_player);
-	void set_siege_tier(SiegeTier t) { tier_ = t; }
-	SiegeTier siege_tier() const { return tier_; }
+	// (the tier is the spec's: set_siege_tier before init is set_spec with only the tier)
+	void set_siege_tier(SiegeTier t) { spec_.tier = t; }
+	SiegeTier siege_tier() const { return spec_.tier; }
 	// Held in place for `seconds` (a Snap Trap's slam); slowed to `factor` of its speed for `seconds` (goop;
-	// sticky: no hops or leaps either). Marching monsters only.
+	// sticky: no hops or leaps either). Marching monsters only. A boss is never held: a stun slows it to half
+	// for as long, and every slow works on it at half strength (slow_resist).
 	void siege_stun(float seconds);
 	void siege_slow(float factor, float seconds, bool sticky);
 	bool siege_stunned() const { return stun_t_ > 0.0f; }
 	bool siege_slowed() const { return slow_t_ > 0.0f; }
 	int siege_flinches_taken() const { return flinches_; }
 	int siege_blocker() const { return foe_block_; } // the barricade it is chewing (-1: none)
+	bool siege_on_turret() const { return foe_turret_; } // going after a turret (a role)
 	bool airborne() const { return !is_on_floor(); }
+	bool leaping() const { return leaping_; }
+	// ---- Defend Town Hall phase 5: size tiers, bosses, roles (monster_tiers.h). set_spec goes before init.
+	void set_spec(const MonsterSpec &spec) { spec_ = spec; }
+	// A boss walks this polyline (its avenue, world points ending by the hall) instead of the flow field.
+	void set_avenue(const std::vector<godot::Vector3> &pts) {
+		avenue_ = pts;
+		avenue_i_ = 0;
+	}
+	MonsterTier tier() const { return spec_.tier; }
+	DefendBoss boss() const { return spec_.boss; }
+	bool is_boss() const { return spec_.boss != DefendBoss::None; }
+	float scale() const { return scale_; } // of the visual and the capsule (the body itself is never scaled)
+	float hp() const { return hp_; }
+	float max_hp() const { return max_hp_; }
+	float speed() const { return tun_.speed; } // m/s, after the tier
+	float reach() const { return tun_.reach; } // m, after the tier
+	float hall_damage() const { return hall_damage_; } // per landed hit on the hall
+	int drop() const { return drop_; } // candy when popped
+	float capsule_radius() const { return cap_radius_; }
+	float capsule_height() const { return cap_height_; }
+	// The flinch rule's numbers, as data (section 3; siege_flinches reads the same table).
+	float flinch_min_damage() const { return tier_stats(spec_.tier).flinch_min_damage; }
+	float flinch_interval() const { return tier_stats(spec_.tier).flinch_interval; }
+	bool player_always_flinches() const { return tier_stats(spec_.tier).player_always_flinches; }
+	float slow_resist() const { return tier_stats(spec_.tier).slow_resist; }
+	const MonsterRoleInfo &role() const { return role_info(type_); }
+	// Slowed (Goop, Taffy): siege_slow sets it; set_slowed is a manual override. A slowed Spider cannot leap.
+	void set_slowed(bool on) { slowed_ = on; }
+	bool slowed() const { return slowed_ || slow_t_ > 0.0f; }
+	bool can_leap() const { return role().can_leap && !slowed() && !dead_; }
+	// A Spider (traps and barricades) or a Hopper (barricades only) may jump what is ahead (MonsterSiege::leap_over).
+	bool can_vault() const { return (role().can_leap || role().hops_barricades) && !slowed() && !sticky_ && !dead_; }
+	// Hit points back (a Toadstool's puff); never above max. Returns what it healed.
+	float heal(float amount);
+	HealthBar &health_bar() { return bar_; }
+	const HealthBar &health_bar() const { return bar_; }
+	// How many role hits on a turret landed, and how many leaps it made (tests).
+	int turret_hits() const { return turret_hits_; }
+	int leaps() const { return leaps_; }
 	// Showcase hooks (festival_showcase.cpp records each monster through a fixed timeline). Additive:
 	// nothing in play calls them, and they only set gameplay state (where it may roam, where it is
 	// heading, which way it faces, start a wind-up), never the art or the animation.
@@ -177,16 +276,41 @@ private:
 	godot::Vector3 siege_foe(const godot::Vector3 &pos, const godot::Vector3 &player);
 	const MonsterSiege *siege_ = nullptr;
 	bool foe_hall_ = false; // the siege's foe is the hall (locked through a wind-up and its attack)
+	int foe_friend_ = -1; // ... or this friend (MonsterSiege::friend_near), locked the same way
+	int friend_hit_id_ = -1; // a thrown bone or goo on its way to that friend (lands after friend_hit_t_)
+	float friend_hit_t_ = -1.0f;
+	godot::Vector3 friend_hit_at_;
 	godot::Vector3 foe_; // what the AI targets this tick (the player's position without a siege)
 	godot::Vector3 flow_wp_;
 	float flow_t_ = 0.0f, hall_hit_t_ = -1.0f, age_ = 0.0f, reached_at_ = -1.0f;
 	// Phase 3 (siege only).
-	SiegeTier tier_ = SiegeTier::Normal;
 	float flinch_t_ = 1000.0f, stun_t_ = 0.0f, slow_t_ = 0.0f, slow_ = 1.0f;
 	bool sticky_ = false;
 	int flinches_ = 0;
 	int foe_block_ = -1, pending_block_ = -1; // the barricade it is attacking; the one a thrown bone is flying at
 	godot::Vector3 block_pt_;
+	// Phase 5. tun_ is this monster's tuning: the type's, with the speed and reach of its tier (in every other
+	// mode it is the type's exactly). k_ multiplies the metre constants of the attack ranges (1 in other modes).
+	MonsterSpec spec_;
+	MonsterTuning tun_;
+	float scale_ = 1.0f, k_ = 1.0f, jump_k_ = 1.0f, max_hp_ = 1.0f, hall_damage_ = 2.0f, cap_radius_ = 0.3f, cap_height_ = 1.0f;
+	int drop_ = -1;
+	godot::Node3D *scaler_ = nullptr; // between the body and visual_ (scale_; absent at x1)
+	HealthBar bar_;
+	// The foe can also be a turret (role hooks): its aim point, the delayed hit's target, the cool-off.
+	bool foe_turret_ = false, pending_turret_ = false, march_charge_ = false, heal_puff_ = false, leaping_ = false, slowed_ = false;
+	godot::Vector3 turret_;
+	float turret_look_t_ = 0.0f, turret_rest_t_ = 0.0f, leap_look_t_ = 0.0f;
+	float kid_engage_t_ = 0.0f, kid_rest_t_ = 0.0f; // a swing at the kid, then it carries on (section 3)
+	int turret_hits_ = 0, leaps_ = 0;
+	// Bosses: the avenue, ability clocks, landing.
+	std::vector<godot::Vector3> avenue_;
+	size_t avenue_i_ = 0;
+	float ability_t_ = 0.0f, trample_t_ = 0.0f, air_t_ = 0.0f;
+	bool was_floor_ = true;
+	void siege_abilities(float dt, const godot::Vector3 &pos);
+	// The animator's frame: the world divided by scale_ (a similarity, so planted feet stay planted).
+	std::function<float(float, float)> anim_ground_;
 
 	MonsterType type_ = MonsterType::PumpkinHopper;
 	MonsterWorld *world_ = nullptr;

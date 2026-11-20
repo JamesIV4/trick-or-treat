@@ -31,8 +31,45 @@
 //             cauldron's goop slows, barricades across every gate are chewed through; a wall of turret bases across the
 //             gates and the south side: the one that would close the last way to the porch is refused; 40 at most.
 //   look      (windowed, tools\godot_bg.ps1) stills of build mode on the map to native\defend_look\.
+//   tiers     (phase 5) one of each tier marching unseen on a hall that cannot fall: Normal, Big and Huge Gremlins
+//             and the three bosses on their avenues. Scale (on the node between body and visual; the body itself
+//             x1), capsule, HP, speed (set, and measured along the flow field: x0.75 and x0.55 of the Normal's),
+//             health bars (always on for Big, Huge and Boss; a Normal's only while hurt), every one reaches the hall
+//             and hits it for its tier's damage (2, 6, 15, 50), and each one's drop is its table value (3, 14, 40,
+//             150, 250, 400) of loose candy. The pure numbers too: HP growth, tier costs, boss HP in Endless.
+//   roles     (phase 5) the roles that need no defenses, and the hooks for the ones that do, answered by stand-ins:
+//             a Toadstool heals a hurt Mummy, a Big Slime splits in two, the Broodmother drops a pack, King Pumpkin's
+//             landings ring, The Wrapped One wraps, every boss tramples; a Scarecrow charges down the road; with a
+//             stand-in turret, Rattlebones, a Mummy and a Slime each land a role hit on it; with a stand-in trap, a
+//             Spider leaps it.
+//   night     (phase 5) the frame cost of 40 monsters alive (against none), then waves 1 to 15 at 4x time with the
+//             bot and a hall that cannot fall, a stand-in for the defenses popping whatever reaches the hall: one
+//             DEFEND_WAVE line per wave (time, spawns by type and tier, leaks, hall, candy). Bosses on 5, 10 and 15
+//             only, the right ones; never more than 40 alive; every wave clears. The plans of waves 1 to 30 too.
+//   march     (phase 5) every spawn point's route walked unseen: five Hoppers and five Slimes from each, then one of
+//             every kind from each (Normal and Big by turns); all reach the hall, or each one that did not is printed.
+//   lineup    (phase 5, windowed, for review captures with --defend-shots=<dir>) a Big, a Huge and each boss walk
+//             past a cinematic camera with the kid beside them for scale; the next-wave line and the boss beacon.
+//   helpers   phase 4: hiring (the prices, once per costume, the room of 2 and Bunk Beds' 4), the costume unlocks
+//             (at a profile total of 5 Bedsheet Ghost unlocks and Pumpkin is refused; the unlock is written to the
+//             profile, survives reloading it and a new night), the kids out through the hall door and following, a
+//             collector banking a known amount of spilled candy within its carry cap, a crew helper idle at its post
+//             with no jobs, a siege monster hitting a helper (half its candy dropped), the spook (off at least 8 m,
+//             back at its post within 20 s; a second hit restarts it), the whistle (V) and back, X by a helper (a tap
+//             cycles its job, a hold opens the role radial). Run it with its own --defend-profile=.
+//   shots     not a check: a windowed capture script (tools/godot_bg.ps1, --shots-dir=<dir>) saving the helpers
+//             coming out of the door, a collector carrying candy, a spooked helper, the Helpers panel.
+//   crew      a crew helper on the real defenses: it resets a sprung Snap Trap within 6 s (2 s of work), mans the
+//             Blaster on its seat (seated, firing at x1.75: 1 / (1.5 x 1.75) s between shots), and unwinds the turret
+//             when it is wrapped; the kid's own fix (X, "Fix turret"); a follower beside the kid sent to man a turret
+//             by X on it.
+//   hooks     the boss and role hooks on the real defenses: a King Pumpkin landing springs a Snap Trap 4 m off its
+//             avenue (the shockwave, not its feet), a Mummy wraps a Blaster, a Spider leaps a Snap Trap on its way
+//             (the trap never springs), a Ghost walks straight through a Hay Barricade across its way (never hitting
+//             it), and the Ghosts' field runs through the hedges.
 //
-// The Defend profile goes to user://defend_profile_test_<pid>.cfg (deleted first and last), never the player's own.
+// The Defend profile goes to user://defend_profile_test_<name>_<checkout hash>.cfg (deleted first and after), never
+// the player's own, and never a file another test or another worktree's run is using.
 
 #include "play/festival_defend.h"
 
@@ -44,6 +81,7 @@
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/performance.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
@@ -53,6 +91,7 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 #include "gen/context.h"
@@ -70,9 +109,10 @@ using namespace godot;
 namespace tot {
 
 namespace {
-// (one per process: other worktrees run the same checks against the same user:// folder)
-String test_profile() {
-	return vformat("user://defend_profile_test_%d.cfg", int64_t(OS::get_singleton()->get_process_id()));
+// The test profile: one file per test and per checkout (worktrees share user://), so parallel runs never collide.
+String test_profile(const String &name) {
+	const String tree = ProjectSettings::get_singleton()->globalize_path("res://");
+	return vformat("user://defend_profile_test_%s_%x.cfg", name, int64_t(tree.hash()));
 }
 const char *SAVES_DIR = "user://saves/";
 const char *PROBE_SLOT = "defend_test_probe";
@@ -94,6 +134,10 @@ std::map<std::string, uint64_t> saves_snapshot() {
 
 float flat_distance_test(const Vector3 &a, const Vector3 &b) {
 	return Vector2(a.x - b.x, a.z - b.z).length();
+}
+
+float flat_distance_xz(const Vector3 &a, const Vector3 &b) {
+	return flat_distance_test(a, b);
 }
 
 float anim_wrap_test(float a) {
@@ -164,6 +208,42 @@ struct FestivalGame::DefendTest {
 	std::vector<float> cost_before; // the map's footpath cost before anything was placed
 	float snap_face = 0.0f, snap_path = 0.0f; // the kid's facing (off the path) and the footpath's yaw at the trap
 	Vector3 snap_stand;
+	// phase 5: tiers, roles, night, lineup
+	std::vector<Monster *> subjects;
+	std::vector<int> drop_want;
+	std::vector<float> d0, rate;
+	std::map<std::pair<int, int>, int> hall_dmg; // (type, damage) -> landed hits
+	Monster *probe = nullptr, *healee = nullptr, *scarecrow = nullptr, *leaper = nullptr;
+	float leaper_d0 = 0.0f, t0 = 0.0f;
+	bool charge_seen = false;
+	int role_hits[16] = {};
+	int base_slimes = 0, base_spiders = 0;
+	godot::Vector3 turret, far_spot;
+	// night
+	double idle_proc = 0.0, idle_phys = 0.0, full_proc = 0.0, full_phys = 0.0, idle_frame = 0.0, full_frame = 0.0;
+	int idle_n = 0, full_n = 0, full_live = 0, cap_seen = 0, waves_done = 0, stuck = 0;
+	uint64_t last_us = 0;
+	float zap_t = 0.0f;
+	int last_wave = 0;
+	DefendBoss boss_on[64] = {};
+	std::vector<std::string> lines;
+	// lineup
+	godot::String shots;
+	int shot = 0;
+	godot::Vector3 focus, side;
+	int dirty_clears = 0; // night: waves that cleared with a monster alive or a split still to come
+	godot::String profile; // this test's own Defend profile (test_profile)
+	// helpers
+	int expect = 0, max_carry = 0, carry_before = 0, loose_before = 0, frames_mark = 0;
+	float hit_t = -1.0f, back_t = -1.0f, phase_t = 0.0f;
+	Vector3 post, spot;
+	Monster *mon = nullptr;
+	String shots_dir; // (the capture script; its frame count is `shot`, shared with lineup)
+	// crew, hooks
+	int goop_id = -1, barricade_id = -1, shots0 = 0, fixes0 = 0, hits0 = 0;
+	float cd_seen = -1.0f, ghost_min = 1e9f, trap_d0 = 0.0f;
+	bool ghost_before = false, ghost_after = false, ghost_through = false;
+	Monster *ghost = nullptr, *spider = nullptr, *mummy = nullptr, *dummy = nullptr;
 };
 
 namespace {
@@ -296,11 +376,12 @@ void FestivalGame::defend_test_start(const String &name) {
 	}
 	defend_test_ = new DefendTest();
 	defend_test_->name = name;
+	defend_test_->profile = test_profile(name);
 	if (defend_profile_path_.is_empty()) {
-		defend_profile_path_ = test_profile(); // (a later --defend-profile= still wins)
+		defend_profile_path_ = defend_test_->profile; // (a later --defend-profile= still wins)
 	}
-	if (FileAccess::file_exists(test_profile())) {
-		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(test_profile()));
+	if (FileAccess::file_exists(defend_test_->profile)) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_test_->profile));
 	}
 }
 
@@ -309,11 +390,16 @@ void FestivalGame::defend_test_start(const String &name) {
 void FestivalGame::defend_test_bot(float dt) {
 	(void)dt;
 	std::vector<Damageable *> targets;
-	defend_gather(targets);
+	defend_gather(targets); // (every tier: the flinch rule keeps a Big, a Huge or a boss from being pinned by fireballs)
 	const Vector3 pp = player_->get_global_position();
 	Damageable *near = nullptr;
 	float best = 1e9f;
 	for (Damageable *d : targets) {
+		// (it defends the hall: monsters out in the streets are left to come in, so it never runs off and jams on a
+		// wall while they carry on past it)
+		if (defend_ && Vector2(d->target_point().x - defend_->hall.x, d->target_point().z - defend_->hall.z).length() > 20.0f) {
+			continue;
+		}
 		const float dd = d->target_point().distance_to(pp);
 		if (dd < best) {
 			best = dd;
@@ -355,8 +441,12 @@ void FestivalGame::defend_test_step(float dt) {
 		UtilityFunctions::print(vformat("DEFEND_TEST %s done: %d checks, %d failures", T.name, T.checks, T.failures));
 		Engine::get_singleton()->set_time_scale(1.0);
 		const int code = T.failures == 0 ? 0 : 1;
-		if (FileAccess::file_exists(test_profile())) {
-			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(test_profile())); // (leave nothing behind)
+		if (FileAccess::file_exists(T.profile)) {
+			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(T.profile)); // (leave nothing behind)
+		}
+		// (a test's own --defend-profile=user://defend_profile_<name>.cfg too; never the player's profile)
+		if (defend_profile_path_.begins_with("user://defend_profile_") && FileAccess::file_exists(defend_profile_path_)) {
+			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_profile_path_));
 		}
 		delete defend_test_; // (T is gone after this)
 		defend_test_ = nullptr;
@@ -626,10 +716,13 @@ void FestivalGame::defend_test_step(float dt) {
 				D.hall_max = D.hall_hp = 1e6f;
 				T.travel.clear();
 				T.kinds.clear();
+				// (one of each from each of the 12 spawn points: 36, under the cap of 40 alive; wave 2's own groups are
+				// held back so the cap never turns one of these away)
+				D.next_group = D.plan.groups.size();
 				for (MonsterType type : { MonsterType::Gremlin, MonsterType::Bat, MonsterType::Skeleton }) {
 					for (int s = 0; s < int(D.spawns.size()); ++s) {
 						DefendGroup g;
-						g.members.assign(2, type);
+						g.members.assign(1, type);
 						g.spawn = s;
 						const size_t first = D.alive.size();
 						defend_spawn_group(g);
@@ -1640,7 +1733,1890 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, map, build, look)");
+	// The kid out of the way (40 m behind the hall): the monsters march unseen, and no candy is picked up.
+	const auto park_kid = [&]() {
+		Defend &D = *defend_;
+		const Vector3 far = D.hall - D.fwd * 40.0f;
+		T.far_spot = Vector3(far.x, streamer_->ground(far.x, far.z) + 0.5f, far.z);
+		player_->teleport(T.far_spot, 0.0f);
+		D.ignore_player = true;
+	};
+	const auto kill = [&](Monster *m) {
+		const int before = loose_->value_total();
+		m->take_hit(1e6f, m->get_global_position() + Vector3(1.0f, 0, 0));
+		return loose_->value_total() - before;
+	};
+	const auto tier_name = [](MonsterTier t) { return String(t == MonsterTier::Normal ? "Normal" : tier_stats(t).name); };
+
+	if (T.name == "tiers") {
+		if (T.phase >= 2) {
+			T.wave_t += dt;
+		}
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				park_kid();
+				D.invulnerable = true;
+				const auto prev = D.siege.hit_hall;
+				D.siege.hit_hall = [this, prev](const Vector3 &from, float dmg, MonsterType type) {
+					if (defend_test_) {
+						defend_test_->hall_dmg[{ int(type), int(std::lround(dmg)) }]++;
+					}
+					if (prev) {
+						prev(from, dmg, type);
+					}
+				};
+				const int ns = int(D.spawns.size()), na = Math::max(1, int(D.avenues.size()));
+				struct S {
+					MonsterType type;
+					MonsterTier tier;
+					DefendBoss boss;
+					int spawn, avenue, drop;
+				};
+				const S list[] = {
+					{ MonsterType::Gremlin, MonsterTier::Normal, DefendBoss::None, 0, -1, 3 },
+					{ MonsterType::Gremlin, MonsterTier::Big, DefendBoss::None, 1 % ns, -1, 14 },
+					{ MonsterType::Gremlin, MonsterTier::Huge, DefendBoss::None, 2 % ns, -1, 40 },
+					{ MonsterType::PumpkinHopper, MonsterTier::Boss, DefendBoss::KingPumpkin, 0, 0, 150 },
+					{ MonsterType::Mummy, MonsterTier::Boss, DefendBoss::WrappedOne, 0, 1 % na, 250 },
+					{ MonsterType::Spider, MonsterTier::Boss, DefendBoss::Broodmother, 0, 2 % na, 400 },
+				};
+				for (const S &s : list) {
+					const Vector3 at = s.avenue >= 0 && !D.avenues.empty() ? D.avenues[size_t(s.avenue)].front() : D.spawns[size_t(s.spawn)];
+					T.subjects.push_back(defend_spawn_monster(s.type, s.tier, at, s.boss, s.avenue));
+					T.drop_want.push_back(s.drop);
+				}
+				T.phase = 1;
+				T.wait = 1.5f; // (the rise)
+				return;
+			}
+			case 1: {
+				Defend &D = *defend_;
+				for (size_t i = 0; i < T.subjects.size(); ++i) {
+					Monster *m = T.subjects[i];
+					if (!m) {
+						check(false, "a subject spawned");
+						T.d0.push_back(0.0f);
+						continue;
+					}
+					const MonsterTierStats &ts = tier_stats(m->tier());
+					const MonsterArt &art = (*D.world.art)[m->type()];
+					const Node3D *sc = Object::cast_to<Node3D>(m->get_node_or_null(NodePath("TierScale")));
+					const float s = ts.scale;
+					const bool scale_ok = std::abs(m->scale() - s) < 1e-4f && m->get_scale().is_equal_approx(Vector3(1, 1, 1)) &&
+							(s == 1.0f ? sc == nullptr : (sc != nullptr && sc->get_scale().is_equal_approx(Vector3(s, s, s))));
+					const bool cap_ok = std::abs(m->capsule_radius() - art.radius * 0.8f * s) < 1e-3f;
+					const float want_hp = m->is_boss() ? defend_boss_hp(m->boss(), D.wave) : defend_tier_hp(tuning(m->type()).hp, m->tier(), D.wave);
+					const float want_speed = m->is_boss() ? boss_stats(m->boss()).speed : tuning(m->type()).speed * ts.speed_mult;
+					const bool hp_ok = std::abs(m->max_hp() - want_hp) < 1e-3f && std::abs(m->hp() - want_hp) < 1e-3f;
+					const bool speed_ok = std::abs(m->speed() - want_speed) < 1e-3f;
+					const bool bar = m->health_bar().attached() && m->health_bar().shown() && m->health_bar().node()->is_visible();
+					const bool bar_ok = m->tier() == MonsterTier::Normal ? (m->health_bar().attached() && !m->health_bar().shown()) : bar;
+					const bool dmg_ok = std::abs(m->hall_damage() - ts.hall_damage) < 1e-4f && m->drop() == T.drop_want[i];
+					check(scale_ok && cap_ok && hp_ok && speed_ok && bar_ok && dmg_ok,
+							vformat("%s %s: scale %.1f (body x1, TierScale %s), capsule r %.2f, HP %.0f (want %.0f), %.2f m/s (want %.2f), bar %s, hall damage %.0f, drop %d",
+									m->is_boss() ? String(boss_stats(m->boss()).name) : tier_name(m->tier()), String(monster_name(m->type())), m->scale(),
+									sc ? vformat("%.1f", sc->get_scale().x) : String("none"), m->capsule_radius(), m->max_hp(), want_hp, m->speed(), want_speed,
+									bar ? "shown" : "hidden", m->hall_damage(), m->drop()));
+					T.d0.push_back(D.flow.distance(m->get_global_position()));
+				}
+				// The flinch rule's numbers are on the monster as data (the defenses merge applies them).
+				if (T.subjects[1] && T.subjects[2] && T.subjects[3]) {
+					check(T.subjects[1]->flinch_min_damage() == 3.0f && T.subjects[1]->flinch_interval() == 2.0f && T.subjects[1]->player_always_flinches() &&
+									T.subjects[2]->flinch_min_damage() > 1e6f && T.subjects[3]->slow_resist() == 0.5f && T.subjects[0]->slow_resist() == 0.0f,
+							"flinch data: Big flinches from hits of 3+ (or the kid) every 2 s, Huge and Boss never; bosses resist slows by half");
+				}
+				// A Normal's bar shows only while it is hurt: a Hopper (2 HP).
+				T.probe = defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Normal, D.spawns[size_t(3 % int(D.spawns.size()))]);
+				T.wave_t = 0.0f;
+				T.t0 = T.t;
+				T.phase = 2;
+				T.wait = 0.8f;
+				return;
+			}
+			case 2: {
+				Monster *p = T.probe;
+				T.spun = p && !p->health_bar().shown() && !p->health_bar().node()->is_visible(); // (whole: hidden)
+				if (p) {
+					p->take_hit(1.0f, p->get_global_position() + Vector3(1.0f, 0, 0));
+				}
+				T.phase = 3;
+				T.wait = 0.3f;
+				return;
+			}
+			case 3: {
+				Monster *p = T.probe;
+				const bool vis = p && p->target_alive() && p->health_bar().shown() && p->health_bar().node() && p->health_bar().node()->is_visible();
+				check(T.spun && vis, vformat("a Normal's bar: hidden while whole, drawn once hurt (%.0f of %.0f HP)", p ? p->hp() : -1.0f, p ? p->max_hp() : -1.0f));
+				const int got = p ? kill(p) : -1;
+				check(got == 3 && !p->health_bar().shown(), vformat("... gone when it pops; its drop is %d candy (want 3)", got));
+				T.phase = 4;
+				return;
+			}
+			case 4: {
+				const float span = T.t - T.t0;
+				if (span < 5.0f) {
+					return;
+				}
+				Defend &D = *defend_;
+				// Speeds measured along the flow field (the walk to the hall shortening): big ones read heavy, not fast.
+				T.rate.clear();
+				for (size_t i = 0; i < T.subjects.size(); ++i) {
+					T.rate.push_back(T.subjects[i] ? (T.d0[i] - D.flow.distance(T.subjects[i]->get_global_position())) / span : 0.0f);
+				}
+				const float r0 = Math::max(T.rate[0], 1e-3f);
+				check(std::abs(T.rate[1] / r0 - 0.75f) < 0.15f && std::abs(T.rate[2] / r0 - 0.55f) < 0.13f,
+						vformat("measured march speeds: Normal %.2f, Big %.2f (x%.2f), Huge %.2f (x%.2f) m/s", T.rate[0], T.rate[1], T.rate[1] / r0, T.rate[2], T.rate[2] / r0));
+				bool boss_ok = true;
+				String bs;
+				for (size_t i = 3; i < T.subjects.size(); ++i) {
+					const float want = T.subjects[i] ? T.subjects[i]->speed() : 1.0f;
+					boss_ok = boss_ok && T.rate[i] > want * 0.6f && T.rate[i] < want * 1.5f;
+					bs += vformat(" %s %.2f (set %.2f)", T.subjects[i] ? String(boss_stats(T.subjects[i]->boss()).name) : String("?"), T.rate[i], want);
+				}
+				check(boss_ok, "bosses walk their avenues at about their speed:" + bs);
+				Engine::get_singleton()->set_time_scale(4.0);
+				T.phase = 5;
+				return;
+			}
+			case 5: {
+				Defend &D = *defend_;
+				const std::pair<int, int> want[] = { { int(MonsterType::Gremlin), 2 }, { int(MonsterType::Gremlin), 6 }, { int(MonsterType::Gremlin), 15 },
+					{ int(MonsterType::PumpkinHopper), 50 }, { int(MonsterType::Mummy), 50 }, { int(MonsterType::Spider), 50 } };
+				bool all = true;
+				for (size_t i = 0; i < T.subjects.size(); ++i) {
+					all = all && T.subjects[i] && T.subjects[i]->siege_reached_at() >= 0.0f && T.hall_dmg.count(want[i]);
+				}
+				if (!all && T.wave_t < 260.0f) {
+					return;
+				}
+				Engine::get_singleton()->set_time_scale(1.0);
+				for (size_t i = 0; i < T.subjects.size(); ++i) {
+					Monster *m = T.subjects[i];
+					const String who = m ? (m->is_boss() ? String(boss_stats(m->boss()).name) : tier_name(m->tier()) + String(" Gremlin")) : String("?");
+					const auto it = T.hall_dmg.find(want[i]);
+					check(m && m->siege_reached_at() >= 0.0f && it != T.hall_dmg.end(),
+							vformat("%s reached the hall (%.1f s after it appeared) and hit it for %d (%d hits)", who, m ? m->siege_reached_at() : -1.0f, want[i].second,
+									it != T.hall_dmg.end() ? it->second : 0));
+				}
+				for (size_t i = 0; i < T.subjects.size(); ++i) {
+					Monster *m = T.subjects[i];
+					const int got = m ? kill(m) : -1;
+					check(got == T.drop_want[i], vformat("%s pops into %d candy (want %d)", m ? (m->is_boss() ? String(boss_stats(m->boss()).name) : tier_name(m->tier()) + String(" Gremlin")) : String("?"), got,
+														 T.drop_want[i]));
+				}
+				check(D.max_live <= DEFEND_MAX_ALIVE, vformat("never more than %d alive (%d)", DEFEND_MAX_ALIVE, D.max_live));
+				// The pure numbers.
+				check(defend_tier_hp(1.0f, MonsterTier::Normal, 2) == 1.0f && defend_tier_hp(1.0f, MonsterTier::Normal, 13) == 2.0f && defend_tier_hp(2.0f, MonsterTier::Normal, 8) == 3.0f &&
+								defend_tier_hp(5.0f, MonsterTier::Big, 10) == std::floor(30.0f * std::pow(1.06f, 9.0f) + 1e-3f),
+						vformat("HP grows 6%% a wave in whole fireballs (Gremlin 1 HP to wave 12, 2 from 13; Hopper 3 from wave 8; Big Mummy %.0f on wave 10)", defend_tier_hp(5.0f, MonsterTier::Big, 10)));
+				check(tier_stats(MonsterTier::Normal).cost == 1 && tier_stats(MonsterTier::Big).cost == 5 && tier_stats(MonsterTier::Huge).cost == 15, "tier costs 1, 5, 15");
+				check(defend_wave_boss(5) == DefendBoss::KingPumpkin && defend_wave_boss(10) == DefendBoss::WrappedOne && defend_wave_boss(15) == DefendBoss::Broodmother &&
+								defend_wave_boss(20) == DefendBoss::KingPumpkin && defend_wave_boss(4) == DefendBoss::None && std::abs(defend_boss_hp(DefendBoss::KingPumpkin, 20) - 480.0f) < 0.01f &&
+								std::abs(defend_boss_hp(DefendBoss::Broodmother, 45) - 1500.0f * 1.6f * 1.6f) < 0.1f,
+						vformat("bosses on 5, 10, 15 (and every fifth wave after), 1.6x HP each Endless cycle (King Pumpkin %.0f on 20)", defend_boss_hp(DefendBoss::KingPumpkin, 20)));
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+
+	if (T.name == "roles") {
+		if (T.phase >= 1) {
+			T.wave_t += dt;
+		}
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				park_kid();
+				D.invulnerable = true;
+				const int ns = int(D.spawns.size()), na = Math::max(1, int(D.avenues.size()));
+				const auto spawn = [&](int i) { return D.spawns[size_t(i % ns)]; };
+				// Stand-ins for the defenses (the merge fills these): a turret 4 m down the road from spawn 2, and a trap
+				// tile a Spider meets 6 m into its march.
+				Vector3 ahead = D.flow.next(spawn(2), D.hall) - spawn(2);
+				ahead.y = 0.0f;
+				T.turret = spawn(2) + (ahead.length() > 0.1f ? ahead.normalized() : D.fwd) * 4.0f + Vector3(0, 1.0f, 0);
+				D.siege.find_turret = [this](const Monster &m, const Vector3 &pos, float range, Vector3 &out) {
+					(void)m;
+					if (!defend_test_ || Vector2(pos.x - defend_test_->turret.x, pos.z - defend_test_->turret.z).length() > range) {
+						return false;
+					}
+					out = defend_test_->turret;
+					return true;
+				};
+				D.siege.hit_turret = [this](const Monster &m, const Vector3 &at, MonsterRole role) {
+					(void)m;
+					(void)at;
+					if (defend_test_) {
+						defend_test_->role_hits[int(role) % 16]++;
+					}
+				};
+				D.siege.leap_over = [this](const Monster &m, const Vector3 &pos, const Vector3 &dir, Vector3 &land) {
+					if (!defend_test_ || &m != defend_test_->leaper || m.leaps() > 0 || defend_->flow.distance(pos) > defend_test_->leaper_d0 - 6.0f) {
+						return false;
+					}
+					land = pos + dir * 3.5f;
+					land.y = streamer_->ground(land.x, land.z);
+					return true;
+				};
+				T.base_slimes = D.spawned_by[int(MonsterType::Slime)][int(MonsterTier::Normal)];
+				T.healee = defend_spawn_monster(MonsterType::Mummy, MonsterTier::Normal, spawn(0));
+				defend_spawn_monster(MonsterType::Toadstool, MonsterTier::Normal, spawn(0) + Vector3(1.2f, 0, 0.6f));
+				T.scarecrow = defend_spawn_monster(MonsterType::Scarecrow, MonsterTier::Normal, spawn(0) + Vector3(-1.5f, 0, -1.0f));
+				T.probe = defend_spawn_monster(MonsterType::Slime, MonsterTier::Big, spawn(1));
+				for (MonsterType t : { MonsterType::Skeleton, MonsterType::Mummy, MonsterType::Slime }) {
+					defend_spawn_monster(t, MonsterTier::Normal, spawn(2) + Vector3(float(int(t) % 3) - 1.0f, 0, 0));
+				}
+				T.leaper = defend_spawn_monster(MonsterType::Spider, MonsterTier::Normal, spawn(3));
+				T.leaper_d0 = T.leaper ? D.flow.distance(T.leaper->get_global_position()) : 0.0f;
+				T.base_spiders = D.spawned_by[int(MonsterType::Spider)][int(MonsterTier::Normal)];
+				defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Boss, D.avenues[0].front(), DefendBoss::KingPumpkin, 0);
+				defend_spawn_monster(MonsterType::Mummy, MonsterTier::Boss, D.avenues[size_t(1 % na)].front(), DefendBoss::WrappedOne, 1 % na);
+				defend_spawn_monster(MonsterType::Spider, MonsterTier::Boss, D.avenues[size_t(2 % na)].front(), DefendBoss::Broodmother, 2 % na);
+				T.phase = 1;
+				T.wait = 1.5f;
+				return;
+			}
+			case 1: {
+				Defend &D = *defend_;
+				if (T.healee) {
+					T.healee->take_hit(2.0f, T.healee->get_global_position() + Vector3(1.0f, 0, 0)); // 5 -> 3 HP
+				}
+				const int got = T.probe ? kill(T.probe) : -1;
+				check(got == tier_stats(MonsterTier::Big).drop, vformat("a Big Slime pops into %d candy", got));
+				T.probe = nullptr;
+				(void)D;
+				Engine::get_singleton()->set_time_scale(2.0);
+				T.phase = 2;
+				return;
+			}
+			case 2: {
+				Defend &D = *defend_;
+				if (T.scarecrow && T.scarecrow->target_alive() && T.scarecrow->review_state() == MonsterAnimState::Attack && T.scarecrow->siege_on_hall() &&
+						flat_distance_xz(T.scarecrow->get_global_position(), D.hall) > 14.0f) {
+					T.charge_seen = true; // (attacking with nothing near it: its charge down the road)
+				}
+				T.cap_seen = Math::max(T.cap_seen, D.live());
+				const int slimes = D.spawned_by[int(MonsterType::Slime)][int(MonsterTier::Normal)] - T.base_slimes - 1; // (less the turret Slime)
+				const int brood = D.spawned_by[int(MonsterType::Spider)][int(MonsterTier::Normal)] - T.base_spiders;
+				const bool healed = T.healee && T.healee->hp() > 3.0f + 1e-3f;
+				const bool roles = T.role_hits[int(MonsterRole::Sniper)] > 0 && T.role_hits[int(MonsterRole::Tank)] > 0 && T.role_hits[int(MonsterRole::Gummer)] > 0;
+				const bool all = healed && D.heals > 0 && slimes == 2 && D.splits == 1 && D.broods > 0 && brood >= BOSS_BROOD_PACK && D.stomps > 0 && D.wraps > 0 && D.tramples > 0 && roles &&
+						T.leaper && T.leaper->leaps() > 0 && T.charge_seen;
+				if (!all && T.wave_t < 45.0f) {
+					return;
+				}
+				Engine::get_singleton()->set_time_scale(1.0);
+				check(healed && D.heals > 0, vformat("a Toadstool's puff heals a hurt Mummy (%.1f HP of %.0f; %d heals)", T.healee ? T.healee->hp() : -1.0f, T.healee ? T.healee->max_hp() : -1.0f, D.heals));
+				check(slimes == 2 && D.splits == 1, vformat("the Big Slime split into two Normal Slimes (%d)", slimes));
+				check(D.broods > 0 && brood >= BOSS_BROOD_PACK, vformat("the Broodmother dropped a pack (%d packs, %d spiderlings)", D.broods, brood));
+				check(D.stomps > 0, vformat("King Pumpkin's landings ring out (%d; on_boss_shockwave)", D.stomps));
+				check(D.wraps > 0, vformat("The Wrapped One wraps every %.0f s (%d; on_wrap_turrets)", BOSS_WRAP_EVERY, D.wraps));
+				check(D.tramples > 0, vformat("bosses trample what is underfoot (%d calls; on_boss_trample)", D.tramples));
+				check(T.charge_seen, "a Scarecrow charges down the road on its march");
+				check(roles, vformat("with a stand-in turret: Rattlebones %d, Mummy %d, Slime %d role hits (find_turret / hit_turret)", T.role_hits[int(MonsterRole::Sniper)],
+									 T.role_hits[int(MonsterRole::Tank)], T.role_hits[int(MonsterRole::Gummer)]));
+				check(T.leaper && T.leaper->leaps() > 0, vformat("with a stand-in trap: the Spider leaps it (%d; leap_over)", T.leaper ? T.leaper->leaps() : 0));
+				check(role_info(MonsterType::Ghost).ignores_barricades && role_info(MonsterType::Ghost).ignores_hedges && role_info(MonsterType::Bat).ignores_traps &&
+								role_info(MonsterType::Spider).can_leap && role_info(MonsterType::PumpkinHopper).hops_barricades && role_info(MonsterType::Gremlin).slips_turrets,
+						"role flags: Ghost drifts through barricades and hedges, Bat ignores traps, Spider can leap, Hopper hops barricades, Gremlin slips turrets");
+				check(T.cap_seen <= DEFEND_MAX_ALIVE, vformat("never more than %d alive (%d)", DEFEND_MAX_ALIVE, T.cap_seen));
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+
+	if (T.name == "night") {
+		Defend *Dp = defend_;
+		const uint64_t now = Time::get_singleton()->get_ticks_usec();
+		const double frame_ms = T.last_us ? double(now - T.last_us) / 1000.0 : 0.0;
+		T.last_us = now;
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				// The plans first (pure): waves 1 to 30.
+				Defend &D = *Dp;
+				bool caps = true, bosses = true, budget = true;
+				String odd;
+				for (int w = 1; w <= 30; ++w) {
+					const DefendWavePlan p = defend_plan_wave(w, int(D.spawns.size()), D.seed, int(D.avenues.size()));
+					const bool boss_wave = w % 5 == 0;
+					caps = caps && p.peak <= DEFEND_PLAN_ALIVE;
+					bosses = bosses && (boss_wave ? p.boss == defend_wave_boss(w) && p.by_tier[3] == 1 : p.boss == DefendBoss::None && p.by_tier[3] == 0);
+					const int b = int(std::floor(defend_wave_budget(w)));
+					int spent = 0;
+					for (const DefendGroup &g : p.groups) {
+						for (size_t k = 0; k < g.members.size(); ++k) {
+							spent += g.tier(k) == MonsterTier::Boss ? 0 : tier_stats(g.tier(k)).cost;
+						}
+					}
+					budget = budget && spent == (boss_wave ? b / 2 : b);
+					if ((w < 4 && p.by_tier[1] > 0) || (w < 8 && p.by_tier[2] > 0)) {
+						odd += vformat(" w%d has a tier above its largest;", w);
+					}
+					if (w <= 16) {
+						UtilityFunctions::print(vformat("DEFEND_PLAN %2d  budget %3d  bodies %3d  Normal %3d Big %2d Huge %2d Boss %d  peak %2d  upgrades %2d%s%s  \"%s\"", w, b, p.monsters, p.by_tier[0],
+								p.by_tier[1], p.by_tier[2], p.by_tier[3], p.peak, p.upgrades, p.rush ? "  rush" : "", p.double_groups ? "  double" : "", String(defend_wave_summary(p).c_str())));
+					}
+				}
+				const DefendWavePlan w4 = defend_plan_wave(4, int(D.spawns.size()), D.seed), w8 = defend_plan_wave(8, int(D.spawns.size()), D.seed);
+				check(caps, vformat("every plan of waves 1 to 30 expects at most %d alive at once", DEFEND_PLAN_ALIVE));
+				check(bosses, "a boss on every fifth wave (King Pumpkin, The Wrapped One, The Broodmother, round again), none between");
+				check(budget, "every plan spends its budget exactly (a boss wave: half of it on escorts)");
+				check(odd.is_empty() && w4.by_tier[1] == 1 && w4.by_tier[2] == 0 && w8.by_tier[2] == 1, vformat("largest tiers: one Big on wave 4, one Huge on wave 8, nothing bigger before%s", odd));
+				check(defend_wave_rush(12) && !defend_wave_rush(11) && defend_wave_double(14) && !defend_wave_double(13), "wave 12 rushes, wave 14 sends double groups");
+				// Then the frame cost: none alive, then 40.
+				D.invulnerable = true;
+				park_kid();
+				T.phase = 1;
+				T.wave_t = 0.0f;
+				return;
+			}
+			case 1:
+			case 3: { // (1: none alive; 3: forty) sample the monitors for 4 s
+				Defend &D = *Dp;
+				T.wave_t += dt;
+				if (T.wave_t < 1.0f) {
+					return; // (settle)
+				}
+				Performance *perf = Performance::get_singleton();
+				const double proc = perf->get_monitor(Performance::TIME_PROCESS) * 1000.0, phys = perf->get_monitor(Performance::TIME_PHYSICS_PROCESS) * 1000.0;
+				if (T.phase == 1) {
+					T.idle_proc += proc;
+					T.idle_phys += phys;
+					T.idle_frame += frame_ms;
+					T.idle_n++;
+				} else {
+					T.full_proc += proc;
+					T.full_phys += phys;
+					T.full_frame += frame_ms;
+					T.full_n++;
+					T.full_live = Math::max(T.full_live, D.live());
+				}
+				if (T.wave_t < 5.0f) {
+					return;
+				}
+				if (T.phase == 1) {
+					// Forty Normals of every kind from every spawn point.
+					for (int k = 0; k < DEFEND_MAX_ALIVE + 4; ++k) {
+						const Vector3 at = D.spawns[size_t(k) % D.spawns.size()] + Vector3(float(k / int(D.spawns.size()) % 4) * 1.6f - 2.4f, 0, float(k / int(D.spawns.size()) / 4) * 1.6f);
+						defend_spawn_monster(MonsterType(k % int(MonsterType::Count)), MonsterTier::Normal, at);
+					}
+					T.phase = 3;
+					T.wave_t = 0.0f;
+					return;
+				}
+				const double ip = T.idle_proc / Math::max(1, T.idle_n), iy = T.idle_phys / Math::max(1, T.idle_n), ifr = T.idle_frame / Math::max(1, T.idle_n);
+				const double fp = T.full_proc / Math::max(1, T.full_n), fy = T.full_phys / Math::max(1, T.full_n), ffr = T.full_frame / Math::max(1, T.full_n);
+				UtilityFunctions::print(vformat("DEFEND_COST alive 0: process %.2f ms, physics tick %.2f ms, frame %.2f ms  |  alive %d: process %.2f ms, physics tick %.2f ms, frame %.2f ms  |  "
+												"40 monsters add %.2f ms process + %.2f ms per physics tick (%.3f ms per monster per tick)",
+						ip, iy, ifr, T.full_live, fp, fy, ffr, fp - ip, fy - iy, (fy - iy) / Math::max(1, T.full_live)));
+				check(T.full_live == DEFEND_MAX_ALIVE, vformat("the alive cap holds: %d asked for, %d alive", DEFEND_MAX_ALIVE + 4, T.full_live));
+				for (Monster *m : std::vector<Monster *>(D.alive)) {
+					m->vanish();
+				}
+				T.phase = 4;
+				return;
+			}
+			case 4: { // the night: waves 1 to 15 at 4x, the bot, the hall unbreakable
+				Defend &D = *Dp;
+				if (!D.alive.empty()) {
+					return;
+				}
+				D.ignore_player = false;
+				player_->teleport(D.kid + Vector3(0, 0.4f, 0), D.kid_yaw);
+				player_->set_bot(true);
+				D.max_live = 0;
+				Engine::get_singleton()->set_time_scale(4.0);
+				T.phase = 5;
+				return;
+			}
+			case 5: {
+				Defend &D = *Dp;
+				T.cap_seen = Math::max(T.cap_seen, D.live());
+				if (D.phase == Defend::SETUP) {
+					if (D.wave > 15) {
+						player_->set_bot(false);
+						Engine::get_singleton()->set_time_scale(1.0);
+						check(T.waves_done == 15, vformat("waves 1 to 15 all cleared (%d)", T.waves_done));
+						check(T.dirty_clears == 0, vformat("each wave cleared with nothing alive and no split still to come (%d did not)", T.dirty_clears));
+						bool right = true;
+						String seen;
+						for (int w = 1; w <= 15; ++w) {
+							right = right && T.boss_on[w] == defend_wave_boss(w);
+							if (T.boss_on[w] != DefendBoss::None) {
+								seen += vformat(" %d: %s;", w, boss_stats(T.boss_on[w]).name);
+							}
+						}
+						check(right, "bosses on waves 5, 10 and 15 only, the right ones:" + seen);
+						check(T.cap_seen <= DEFEND_MAX_ALIVE && D.max_live <= DEFEND_MAX_ALIVE, vformat("never more than %d alive (most %d)", DEFEND_MAX_ALIVE, Math::max(T.cap_seen, D.max_live)));
+						check(T.stuck == 0, vformat("no monster stuck on the way (%d cleared away after 6 minutes)", T.stuck));
+						check(D.candy_dropped > 0, vformat("candy dropped over the night: %d", D.candy_dropped));
+						finish();
+						return;
+					}
+					defend_start_wave(true); // (skip the setup: the flag's path was checked by siege)
+					T.wave_t = 0.0f;
+					T.last_wave = D.wave;
+					return;
+				}
+				if (D.phase == Defend::WAVE) {
+					T.wave_t += dt;
+					defend_test_bot(dt);
+					if (D.boss_spawned != DefendBoss::None) {
+						T.boss_on[Math::clamp(D.wave, 0, 63)] = D.boss_spawned;
+					}
+					// A stand-in for the defenses: whatever reaches the hall takes 1 + 10% of its HP every half second.
+					T.zap_t -= dt;
+					if (T.zap_t <= 0.0f) {
+						T.zap_t = 0.5f;
+						for (Monster *m : std::vector<Monster *>(D.alive)) {
+							if (m->target_alive() && m->siege_reached_at() >= 0.0f) {
+								m->take_hit(1.0f + 0.1f * m->max_hp(), D.hall);
+							}
+						}
+					}
+					if (T.wave_t > 360.0f) {
+						// (never seen, one hopes) whatever is left is stuck somewhere: say where, and clear it away
+						for (Monster *m : std::vector<Monster *>(D.alive)) {
+							if (m->target_alive()) {
+								const Vector3 p = m->get_global_position();
+								UtilityFunctions::print(vformat("DEFEND_TEST stuck: %s %s at (%.1f, %.2f, %.1f) (ground %.2f), %.0f m from the hall by the field; state %d, floor %d, wall %d, vel (%.2f, %.2f, %.2f)",
+										tier_name(m->tier()), String(monster_name(m->type())), p.x, p.y, p.z, streamer_->ground(p.x, p.z), D.flow.distance(p), int(m->review_state()),
+										m->is_on_floor() ? 1 : 0, m->is_on_wall() ? 1 : 0, m->get_velocity().x, m->get_velocity().y, m->get_velocity().z));
+								T.stuck++;
+								m->take_hit(1e6f, D.hall);
+							}
+						}
+						T.wave_t = 0.0f;
+					}
+					return;
+				}
+				if (D.phase == Defend::CLEAR && T.last_wave == D.wave && T.waves_done < D.wave) {
+					T.waves_done = D.wave;
+					T.dirty_clears += D.live() == 0 && D.pending.empty() ? 0 : 1; // (cleared means nothing left, nothing still to come)
+				}
+				if (D.phase == Defend::LOST) {
+					check(false, "the hall cannot fall in this check");
+					finish();
+				}
+				return;
+			}
+		}
+		return;
+	}
+
+	if (T.name == "march") {
+		// Every spawn point's route walked by packs: round 1, five Hoppers and five Slimes from each (the hopping
+		// kinds); round 2, one of every kind from each, Normal and Big by turns. All must reach the hall (unseen,
+		// the hall unbreakable, arrivals popped), or the ones that did not are printed with what they were doing.
+		if (T.phase >= 1) {
+			T.wave_t += dt;
+		}
+		switch (T.phase) {
+			case 0:
+			case 2: {
+				if (T.phase == 0 && !arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				if (!D.alive.empty()) {
+					return;
+				}
+				if (T.phase == 0) {
+					park_kid();
+					D.invulnerable = true;
+				}
+				T.subjects.clear();
+				const int ns = int(D.spawns.size());
+				for (int s = 0; s < ns; ++s) {
+					for (int k = 0; k < 10; ++k) {
+						const MonsterType type = T.phase == 0 ? (k < 5 ? MonsterType::PumpkinHopper : MonsterType::Slime) : MonsterType(k);
+						const MonsterTier tier = T.phase == 2 && (k + s) % 2 == 1 ? MonsterTier::Big : MonsterTier::Normal;
+						const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : 1.4f * tier_stats(tier).scale;
+						if (Monster *m = defend_spawn_monster(type, tier, D.spawns[size_t(s)] + Vector3(std::cos(a) * r, 0, std::sin(a) * r))) {
+							T.subjects.push_back(m);
+						}
+					}
+				}
+				T.travel.clear();
+				Engine::get_singleton()->set_time_scale(4.0);
+				T.phase++;
+				T.wave_t = 0.0f;
+				return;
+			}
+			case 1:
+			case 3: {
+				Defend &D = *defend_;
+				for (Monster *m : std::vector<Monster *>(D.alive)) {
+					if (m->target_alive() && m->siege_reached_at() >= 0.0f) {
+						T.travel[m] = m->siege_reached_at();
+						m->take_hit(1e6f, D.hall);
+					}
+				}
+				if (D.live() > 0 && T.wave_t < 160.0f) {
+					return;
+				}
+				int left = 0;
+				for (Monster *m : std::vector<Monster *>(D.alive)) {
+					if (!m->target_alive()) {
+						continue;
+					}
+					left++;
+					const Vector3 p = m->get_global_position();
+					UtilityFunctions::print(vformat("DEFEND_TEST not there: %s %s at (%.1f, %.2f, %.1f) (ground %.2f), %.0f m by the field; state %d, floor %d, wall %d, vel (%.2f, %.2f, %.2f)",
+							tier_name(m->tier()), String(monster_name(m->type())), p.x, p.y, p.z, streamer_->ground(p.x, p.z), D.flow.distance(p), int(m->review_state()), m->is_on_floor() ? 1 : 0,
+							m->is_on_wall() ? 1 : 0, m->get_velocity().x, m->get_velocity().y, m->get_velocity().z));
+					m->vanish();
+				}
+				float slow = 0.0f;
+				for (const auto &kv : T.travel) {
+					slow = Math::max(slow, kv.second);
+				}
+				check(left == 0, vformat("round %d: %d of %d reached the hall from %d spawn points (slowest %.0f s)", T.phase == 1 ? 1 : 2, int(T.travel.size()), int(T.subjects.size()),
+										 int(D.spawns.size()), slow));
+				if (T.phase == 3) {
+					Engine::get_singleton()->set_time_scale(1.0);
+					finish();
+					return;
+				}
+				T.phase = 2;
+				return;
+			}
+		}
+		return;
+	}
+
+	if (T.name == "lineup") {
+		T.wave_t += dt;
+		Defend *Dp = defend_;
+		const auto snap = [&](const String &name) {
+			if (T.shots.is_empty()) {
+				return;
+			}
+			Ref<Image> img = get_viewport()->get_texture()->get_image();
+			if (img.is_valid()) {
+				img->save_png(T.shots.path_join(name + String(".png")));
+				UtilityFunctions::print("DEFEND_TEST shot ", T.shots.path_join(name + String(".png")));
+			}
+		};
+		// The camera down the road from the walkers (the street is open that way; its sides are shopfronts), a
+		// little to one side and up, looking back at a point `h` up over `at` (the walkers' midpoint).
+		const auto frame = [&](float dist, float h, float upstream) {
+			Defend &D = *Dp;
+			Vector3 back = D.avenues[0].front() - T.focus;
+			back.y = 0.0f;
+			back = back.normalized();
+			const Vector3 at = T.focus + back * upstream;
+			const Vector3 look = at + Vector3(0, h, 0);
+			const Vector3 eye = at - back * dist + T.side * (dist * 0.3f) + Vector3(0, h + dist * 0.28f, 0);
+			camera_->set_cinematic(true);
+			camera_->set_cinematic_cutout(true);
+			camera_->set_cinematic_pose(Transform3D(Basis(), eye).looking_at(look, Vector3(0, 1, 0)), 50.0f);
+		};
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 40.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *Dp;
+				const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+				for (int64_t i = 0; i < args.size(); ++i) {
+					if (args[i].begins_with("--defend-shots=")) {
+						T.shots = args[i].substr(15);
+					}
+				}
+				D.invulnerable = true;
+				D.ignore_player = true;
+				// Wave 5's setup: the boss beacon and the "Next:" line (from the kid at the flag).
+				D.wave = 5;
+				defend_preview();
+				defend_hud(true);
+				// The focus: 30 m down avenue 0 from the hall, and its side.
+				const std::vector<Vector3> &av = D.avenues[0];
+				size_t fi = 0;
+				for (size_t k = 0; k < av.size(); ++k) {
+					if (D.flow.distance(av[k]) > 26.0f) {
+						fi = k;
+					}
+				}
+				T.focus = av[fi];
+				Vector3 along = av[Math::min(fi + 1, av.size() - 1)] - av[fi];
+				along.y = 0.0f;
+				along = along.length() > 0.1f ? along.normalized() : D.fwd;
+				T.side = Vector3(-along.z, 0, along.x);
+				T.phase = 1;
+				T.wave_t = 0.0f;
+				return;
+			}
+			case 1: { // the preview: looking from behind the kid at the hall out to the boss beacon
+				Defend &D = *Dp;
+				if (T.wave_t < 2.0f) {
+					const Vector3 at = D.flag + D.fwd * 1.6f;
+					player_->teleport(Vector3(at.x, streamer_->ground(at.x, at.z) + 0.2f, at.z), D.kid_yaw);
+					return;
+				}
+				const Vector3 beacon = D.avenues[size_t(Math::max(0, D.next.boss_avenue)) % D.avenues.size()].front();
+				Vector3 to = beacon - D.hall;
+				to.y = 0.0f;
+				to = to.normalized();
+				const Vector3 eye = D.hall - to * 9.0f + Vector3(0, 9.0f, 0);
+				camera_->set_cinematic(true);
+				camera_->set_cinematic_pose(Transform3D(Basis(), eye).looking_at(beacon + Vector3(0, 8.0f, 0), Vector3(0, 1, 0)), 60.0f);
+				if (T.wave_t > 3.0f) {
+					snap("preview");
+					defend_preview_clear();
+					T.phase = 2;
+					T.wave_t = 0.0f;
+				}
+				return;
+			}
+			case 2: { // a Normal, a Big and a Huge walking together, the kid beside the road
+				Defend &D = *Dp;
+				const std::vector<Vector3> &av = D.avenues[0];
+				Vector3 start = T.focus;
+				for (size_t k = 0; k + 1 < av.size(); ++k) {
+					if (av[k + 1].distance_to(T.focus) < 0.5f) {
+						start = av[k];
+					}
+				}
+				Vector3 back = start - T.focus;
+				back.y = 0.0f;
+				back = back.length() > 0.1f ? back.normalized() : -T.side.cross(Vector3(0, 1, 0));
+				const Vector3 p0 = T.focus + back * 9.0f;
+				T.subjects.clear();
+				T.subjects.push_back(defend_spawn_monster(MonsterType::Mummy, MonsterTier::Big, p0 + T.side * 1.6f));
+				T.subjects.push_back(defend_spawn_monster(MonsterType::Scarecrow, MonsterTier::Huge, p0 - T.side * 2.0f - back * 1.0f));
+				T.subjects.push_back(defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Normal, p0 + T.side * 0.2f + back * 2.0f));
+				T.subjects.push_back(defend_spawn_monster(MonsterType::Skeleton, MonsterTier::Big, p0 - T.side * 0.4f - back * 3.5f));
+				const Vector3 kid = T.focus + T.side * 3.4f - back * 1.0f;
+				const Vector3 look = p0 - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.2f, kid.z), std::atan2(look.x, look.z));
+				T.phase = 3;
+				T.wave_t = 0.0f;
+				return;
+			}
+			case 3:
+				frame(12.0f, 1.8f, 6.0f);
+				if (T.shot == 0 && T.wave_t > 3.2f) {
+					snap("tiers_a");
+					T.shot = 1;
+				} else if (T.shot == 1 && T.wave_t > 5.0f) {
+					// a hit on the Big Mummy so its bar shows a chunk
+					if (T.subjects[0]) {
+						T.subjects[0]->take_hit(9.0f, T.subjects[0]->get_global_position() + T.side);
+					}
+					T.shot = 2;
+				} else if (T.shot == 2 && T.wave_t > 5.4f) {
+					snap("tiers_b");
+					T.shot = 3;
+				} else if (T.shot == 3 && T.wave_t > 6.4f) {
+					snap("tiers_c");
+					for (Monster *m : std::vector<Monster *>(Dp->alive)) {
+						m->vanish();
+					}
+					T.shot = 0;
+					T.phase = 4;
+					T.wave_t = 0.0f;
+				}
+				return;
+			case 4:
+			case 6:
+			case 8: { // each boss in turn, walking its avenue past the camera
+				Defend &D = *Dp;
+				if (!D.alive.empty()) {
+					return;
+				}
+				const DefendBoss b = T.phase == 4 ? DefendBoss::KingPumpkin : T.phase == 6 ? DefendBoss::WrappedOne : DefendBoss::Broodmother;
+				Vector3 back = D.avenues[0].front() - T.focus;
+				back.y = 0.0f;
+				back = back.normalized();
+				const Vector3 p0 = T.focus + back * 8.0f;
+				Monster *m = defend_spawn_monster(boss_stats(b).type, MonsterTier::Boss, p0, b, 0);
+				T.subjects.assign(1, m);
+				const Vector3 kid = T.focus + T.side * 5.5f - back * 2.0f;
+				const Vector3 look = p0 - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.2f, kid.z), std::atan2(look.x, look.z));
+				defend_hud(true);
+				T.phase++;
+				T.wave_t = 0.0f;
+				T.shot = 0;
+				return;
+			}
+			case 5:
+			case 7:
+			case 9: {
+				frame(19.0f, 3.2f, T.phase == 9 ? 0.5f : T.phase == 7 ? 6.0f : 5.0f);
+				const String n = T.phase == 5 ? "king_pumpkin" : T.phase == 7 ? "wrapped_one" : "broodmother";
+				const float t1 = T.phase == 9 ? 10.6f : 3.0f, t2 = T.phase == 9 ? 12.0f : 4.4f;
+				if (T.shot == 0 && T.wave_t > t1) {
+					snap(n + String("_a"));
+					T.shot = 1;
+				} else if (T.shot == 1 && T.wave_t > t2) {
+					snap(n + String("_b"));
+					for (Monster *m : std::vector<Monster *>(Dp->alive)) {
+						m->vanish();
+					}
+					T.phase++;
+					T.wave_t = 0.0f;
+					if (T.phase == 10) {
+						finish();
+					}
+				}
+				return;
+			}
+		}
+		return;
+	}
+
+	// ---- crew and hooks (the integration): helpers and monsters on the real defenses.
+	// A defense placed where the rules let it go (slid to a free spot), or forced there when they do not (a test's own
+	// layout); its id (items move in the vector, ids do not).
+	const auto put = [&](DefenseKind kind, const Vector3 &want, float yaw) {
+		Vector3 at;
+		String why;
+		bool slid = false;
+		if (!defend_validate(int(kind), want, yaw, true, at, why, slid)) {
+			at = want;
+			at.y = defend_surface(want.x, want.z, want.y);
+		}
+		DefendKitItem k;
+		k.kind = kind;
+		k.tier = 1;
+		k.spent = defense_def(kind).cost;
+		DefendItem *it = defend_place(k, at, yaw);
+		return it ? it->id : -1;
+	};
+	// The nearest open walk-grid spot to p (on the ground).
+	const auto open_crew_spot = [&](Vector3 p) {
+		Defend &D = *defend_;
+		for (int r = 0; r < 14; ++r) {
+			for (int k = 0; k < 16; ++k) {
+				const float a = float(k) * float(Math_TAU) / 16.0f;
+				Vector3 q = p + Vector3(std::cos(a), 0.0f, std::sin(a)) * (float(r) * 0.6f);
+				int x, z;
+				if (D.nav.cell_of(q, x, z) && !D.nav.blocked(x, z)) {
+					q.y = streamer_->ground(q.x, q.z);
+					return q;
+				}
+			}
+		}
+		return p;
+	};
+	const auto footprint_in = [&](const DefendItem &it, const Vector3 &p) {
+		const Vector3 l = Basis(Vector3(0, 1, 0), it.yaw).inverse().xform(p - it.pos);
+		return l;
+	};
+	if (T.name == "crew") {
+		T.phase_t += dt;
+		const auto next = [&](int phase, float wait = 0.0f) {
+			T.phase = phase;
+			T.phase_t = 0.0f;
+			T.wait = wait;
+		};
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				park_kid();
+				D.hall_max = D.hall_hp = 1e6f;
+				wallet_ = 5000;
+				// A Blaster and a Snap Trap out on the north lawn either side of the forecourt, a Goop Cauldron behind.
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const Vector3 fc = D.layout.door_pos + D.fwd * 4.2f;
+				T.blaster_id = put(DefenseKind::Blaster, fc + D.fwd * 3.0f + right * 6.0f, 0.0f);
+				T.trap_id = put(DefenseKind::SnapTrap, fc + D.fwd * 3.0f - right * 6.0f, 0.0f);
+				T.goop_id = put(DefenseKind::Goop, fc + D.fwd * 3.0f - right * 12.0f, 0.0f);
+				String why;
+				check(T.blaster_id > 0 && T.trap_id > 0 && T.goop_id > 0 && D.hire("dragon_kid", &why), "a Blaster, a Snap Trap and a Goop Cauldron placed; the Dragon hired " + why);
+				next(1);
+				return;
+			}
+			case 1: { // out of the door, then crew between the two
+				Defend &D = *defend_;
+				if (D.helpers.empty() || (D.helpers[0].mode == DefendHelper::OUT && T.phase_t < 10.0f)) {
+					return;
+				}
+				DefendItem *bl = D.item(T.blaster_id);
+				DefendItem *tr = D.item(T.trap_id);
+				const Vector3 mid = open_crew_spot(bl->pos.lerp(tr->pos, 0.5f) + D.fwd * 2.0f);
+				D.helpers[0].node->place(mid, 0.0f);
+				D.set_role(0, HELPER_CREW);
+				// The trap sprung (as a monster's slam would leave it).
+				tr->trap = DefendItem::SPRUNG;
+				tr->trap_t = 0.0f;
+				T.t0 = T.t;
+				// A target for the Blaster, held where it stands 9 m out (well clear of the helper): the Blaster is the
+				// turret with a monster in range, the one to man once the trap is done.
+				T.dummy = defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Huge, open_crew_spot(bl->pos + D.fwd * 9.0f));
+				next(2);
+				return;
+			}
+			case 2: { // it resets the trap
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(2.0f);
+				}
+				const DefendItem *tr = D.item(T.trap_id);
+				if (tr->trap == DefendItem::SPRUNG && T.phase_t < 12.0f) {
+					return;
+				}
+				check(tr->trap != DefendItem::SPRUNG && tr->resets == 1 && T.t - T.t0 <= 6.0f,
+						vformat("a crew helper reset the sprung Snap Trap %.1f s after it sprang (within 6; 2 s of it the work)", T.t - T.t0));
+				next(3);
+				return;
+			}
+			case 3: { // ... then mans the Blaster
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(2.0f);
+				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				const DefendHelper &H = D.helpers[0];
+				if (!(bl->crew == 0 && H.node->seated()) && T.phase_t < 15.0f) {
+					return;
+				}
+				const float off = bl->model.seat ? H.node->get_global_position().distance_to(bl->model.seat->get_global_position()) : 99.0f;
+				check(bl->crew == 0 && H.crew_on == bl->id && H.node->seated() && off < 0.05f,
+						vformat("then it mans the Blaster: seated on its seat (%.2f m off) %.1f s later", off, T.phase_t));
+				T.shots0 = bl->shots;
+				T.cd_seen = -1.0f;
+				next(4);
+				return;
+			}
+			case 4: { // the boosted rate, over 4 s
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(2.0f);
+				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				if (bl->shots > T.shots0 && T.cd_seen < 0.0f) {
+					T.cd_seen = bl->cd; // (right after a shot: the gap to the next)
+				}
+				if (T.phase_t < 4.0f) {
+					return;
+				}
+				const float want = 1.0f / (blaster_stats(1).rate * MANNED_BOOST);
+				const int shots = bl->shots - T.shots0;
+				check(T.cd_seen > 0.0f && std::abs(T.cd_seen - want) < 0.02f && shots >= 9 && bl->crew_shots >= shots,
+						vformat("manned by the helper it fires at x1.75: %.3f s between shots (want %.3f), %d shots in 4 s (6 unmanned)", T.cd_seen, want, shots));
+				// Wrapped (as a Mummy's grab leaves it): the helper gets down and unwinds it.
+				DefendItem *b = D.item(T.blaster_id);
+				T.fixes0 = D.unjams;
+				defend_wrap(*b, -1.0f);
+				T.t0 = T.t;
+				next(5);
+				return;
+			}
+			case 5: {
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(2.0f);
+				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				if (bl->wrapped && T.phase_t < 15.0f) {
+					return;
+				}
+				check(!bl->wrapped && D.unjams == T.fixes0 + 1 && bl->fixes == 1 && bl->wrap_node == nullptr,
+						vformat("a wrapped Blaster (it stops firing) is unwound by the crew helper %.1f s later", T.t - T.t0));
+				next(6);
+				return;
+			}
+			case 6: { // and it goes back on
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(2.0f);
+				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				if (bl->crew != 0 && T.phase_t < 10.0f) {
+					return;
+				}
+				check(bl->crew == 0 && D.helpers[0].node->seated(), "and is back on the seat after");
+				if (T.dummy) {
+					T.dummy->vanish(); // (nothing left to march on the helper while the kid tries X)
+					T.dummy = nullptr;
+				}
+				// The kid's own fix: the helper sent off to collect, the Blaster wrapped again, the kid beside it.
+				D.set_role(0, HELPER_COLLECT);
+				DefendItem *b = D.item(T.blaster_id);
+				defend_wrap(*b, -1.0f);
+				defend_upgrade(T.blaster_id); // (a new model while wrapped: its bandages are fitted again)
+				b = D.item(T.blaster_id);
+				const Vector3 kid = open_crew_spot(b->pos - D.fwd * 1.7f);
+				const Vector3 look = b->pos - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
+				camera_->snap();
+				next(7, 0.6f);
+				return;
+			}
+			case 7: {
+				Defend &D = *defend_;
+				const String prompt = D.prompt ? D.prompt->get_text() : String();
+				const DefendItem *wb = D.item(T.blaster_id);
+				check(wb && wb->tier == 2 && wb->wrapped && wb->wrap_node != nullptr, "upgraded while wrapped, it is still wrapped, its bandages on the new model");
+				check(D.highlight == Defend::HL_UNJAM && D.hl_item == T.blaster_id && prompt.contains("Fix turret"),
+						vformat("by the wrapped Blaster it is highlighted to fix (%d; \"%s\")", D.highlight, prompt));
+				press_key(KEY_E, true);
+				T.frames_mark = T.frames;
+				next(8);
+				return;
+			}
+			case 8:
+				if (T.frames - T.frames_mark < 5) {
+					return;
+				}
+				press_key(KEY_E, false);
+				next(9, 0.3f);
+				return;
+			case 9: {
+				Defend &D = *defend_;
+				const DefendItem *bl = D.item(T.blaster_id);
+				check(!bl->wrapped && bl->wrap_node == nullptr && !player_->is_spinning() && D.manning < 0, "a tap of X fixes it at once, the bandages gone (the kid does not spin, nor sit down)");
+				// A follower beside the kid: X on the Goop Cauldron sends it there.
+				D.set_role(0, HELPER_FOLLOW);
+				const DefendItem *gp = D.item(T.goop_id);
+				const Vector3 kid = open_crew_spot(gp->pos - D.fwd * 1.7f);
+				const Vector3 look = gp->pos - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
+				camera_->snap();
+				next(10, 3.0f); // (the follower catches up)
+				return;
+			}
+			case 10: {
+				Defend &D = *defend_;
+				check(D.highlight == Defend::HL_TURRET && D.hl_item == T.goop_id && D.hl_sender == 0,
+						vformat("facing the Goop Cauldron with the Dragon following, X would send it (%d, sender %d)", D.highlight, D.hl_sender));
+				press_key(KEY_E, true);
+				T.frames_mark = T.frames;
+				next(11);
+				return;
+			}
+			case 11:
+				if (T.frames - T.frames_mark < 5) {
+					return;
+				}
+				press_key(KEY_E, false);
+				next(12);
+				return;
+			case 12: {
+				Defend &D = *defend_;
+				const DefendItem *gp = D.item(T.goop_id);
+				if (gp->crew != 0 && T.phase_t < 10.0f) {
+					return;
+				}
+				check(gp->crew == 0 && D.helpers[0].role == HELPER_CREW && D.manning < 0 && D.helpers[0].node->seated(),
+						vformat("the follower runs to it and mans it (%.1f s), the kid stays on foot", T.phase_t));
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+	if (T.name == "hooks") {
+		T.phase_t += dt;
+		const auto next = [&](int phase, float wait = 0.0f) {
+			T.phase = phase;
+			T.phase_t = 0.0f;
+			T.wait = wait;
+		};
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				park_kid();
+				D.invulnerable = true;
+				// King Pumpkin's avenue (north): a Snap Trap 4 m to the side of it, between the crescent and the gate.
+				const std::vector<Vector3> &av = D.avenues[0];
+				const Vector3 a = av[2], b = av[3];
+				Vector3 along = b - a;
+				along.y = 0.0f;
+				along = along.normalized();
+				const Vector3 side(along.z, 0.0f, -along.x);
+				T.trap_id = put(DefenseKind::SnapTrap, a.lerp(b, 0.5f) + side * 4.0f, std::atan2(along.x, along.z));
+				T.barricade_id = put(DefenseKind::Barricade, a.lerp(b, 0.25f), std::atan2(along.x, along.z)); // (across its way: trampled)
+				T.subjects.clear();
+				T.subjects.push_back(defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Boss, av.front(), DefendBoss::KingPumpkin, 0));
+				check(D.hedge_body != nullptr && !D.hedge_cells.empty(), vformat("the hedges are one shot-through body, %d walk-grid cells a Ghost's field opens", int(D.hedge_cells.size())));
+				Engine::get_singleton()->set_time_scale(3.0);
+				next(1);
+				return;
+			}
+			case 1: {
+				Defend &D = *defend_;
+				const DefendItem *tr = D.item(T.trap_id);
+				Monster *kp = T.subjects.empty() ? nullptr : T.subjects[0];
+				const bool on = kp && tr && std::abs(footprint_in(*tr, kp->get_global_position()).x) < TRAP_HALF && std::abs(footprint_in(*tr, kp->get_global_position()).z) < TRAP_HALF;
+				if (on) {
+					T.spun = true; // (it stood on the trap: then the spring proves nothing)
+				}
+				if ((!tr || tr->springs == 0 || D.flattened == 0) && T.phase_t < 120.0f) {
+					return;
+				}
+				check(D.flattened > 0 && D.item(T.barricade_id) == nullptr, vformat("King Pumpkin flattened the Hay Barricade across its avenue (%d flattened)", D.flattened));
+				check(tr && tr->springs > 0 && D.shock_springs > 0 && !T.spun,
+						vformat("a King Pumpkin landing sprang a Snap Trap 4 m off its avenue (the ring; %d springs, it never stood on it; %.0f s)", D.shock_springs, T.phase_t));
+				if (kp) {
+					kp->vanish();
+				}
+				// A Big Mummy 5 m from a Blaster on the west lawn.
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				T.blaster_id = put(DefenseKind::Blaster, D.hall - right * 15.0f + D.fwd * 8.0f, 0.0f);
+				const DefendItem *bl = D.item(T.blaster_id);
+				T.mummy = defend_spawn_monster(MonsterType::Mummy, MonsterTier::Big, open_crew_spot(bl->pos - right * 5.0f));
+				Engine::get_singleton()->set_time_scale(1.0);
+				next(2);
+				return;
+			}
+			case 2: {
+				Defend &D = *defend_;
+				const DefendItem *bl = D.item(T.blaster_id);
+				if (!bl->wrapped && T.phase_t < 40.0f) {
+					return;
+				}
+				check(bl->wrapped && bl->wraps > 0 && bl->wrap_t < 0.0f && T.mummy && T.mummy->turret_hits() > 0,
+						vformat("a Mummy went for the Blaster and wrapped it (until fixed; %.1f s)", T.phase_t));
+				if (T.mummy) {
+					T.mummy->vanish();
+				}
+				// A Spider's way from a spawn point: a Snap Trap across it 9 m along.
+				const int s = 4 % int(D.spawns.size());
+				const std::vector<Vector3> walk = flow_walk_points(D.flow, D.spawns[size_t(s)], D.hall);
+				const size_t k = Math::min(walk.size() - 1, size_t(15));
+				Vector3 dir = walk[Math::min(walk.size() - 1, k + 2)] - walk[k - 2];
+				dir.y = 0.0f;
+				T.trap_id = put(DefenseKind::SnapTrap, walk[k], std::atan2(dir.x, dir.z));
+				T.trap_d0 = D.flow.distance(D.item(T.trap_id)->pos);
+				T.spider = defend_spawn_monster(MonsterType::Spider, MonsterTier::Normal, D.spawns[size_t(s)]);
+				next(3);
+				return;
+			}
+			case 3: {
+				Defend &D = *defend_;
+				const DefendItem *tr = D.item(T.trap_id);
+				const bool past = T.spider && T.spider->target_alive() && D.flow.distance(T.spider->get_global_position()) < T.trap_d0 - 3.0f;
+				if (!past && tr->springs == 0 && T.phase_t < 40.0f) {
+					return;
+				}
+				check(past && T.spider->leaps() > 0 && tr->springs == 0,
+						vformat("a Spider leapt the Snap Trap on its way (%d leaps; the trap sprang %d times; %.1f s)", T.spider ? T.spider->leaps() : -1, tr->springs, T.phase_t));
+				if (T.spider) {
+					T.spider->vanish();
+				}
+				// A Ghost's way (its own field, through the hedges): a Hay Barricade straight across it 10 m along.
+				const int s = 7 % int(D.spawns.size());
+				const std::vector<Vector3> walk = flow_walk_points(D.ghost_flow, D.spawns[size_t(s)], D.hall);
+				const size_t k = Math::min(walk.size() - 3, size_t(17));
+				Vector3 dir = walk[k + 2] - walk[k - 2];
+				dir.y = 0.0f;
+				T.barricade_id = put(DefenseKind::Barricade, walk[k], std::atan2(dir.x, dir.z));
+				T.hits0 = D.barricade_hits;
+				T.ghost = defend_spawn_monster(MonsterType::Ghost, MonsterTier::Normal, D.spawns[size_t(s)]);
+				T.ghost_before = T.ghost_after = T.ghost_through = false;
+				next(4);
+				return;
+			}
+			case 4: {
+				Defend &D = *defend_;
+				const DefendItem *bc = D.item(T.barricade_id);
+				if (bc && T.ghost && T.ghost->target_alive()) {
+					const Vector3 l = footprint_in(*bc, T.ghost->get_global_position());
+					if (l.z < -1.0f) {
+						T.ghost_before = true;
+					}
+					if (T.ghost_before && l.z > 1.0f) {
+						T.ghost_after = true;
+					}
+					if (std::abs(l.z) < BARRICADE_HALF_Z && std::abs(l.x) < BARRICADE_HALF_X) {
+						T.ghost_through = true; // (inside its box: through it, not round it)
+					}
+				}
+				if (!T.ghost_after && T.phase_t < 40.0f) {
+					return;
+				}
+				check(T.ghost_after && T.ghost_through && D.barricade_hits == T.hits0 && bc && bc->hp == bc->hp_max,
+						vformat("a Ghost walked straight through a Hay Barricade across its way (through it %s, %d hits on it; %.1f s)", T.ghost_through ? "yes" : "no", D.barricade_hits - T.hits0, T.phase_t));
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+
+	if (T.name == "integshots") {
+		// Not a check: the integration's capture batch (a windowed run through tools/godot_bg.ps1,
+		// --shots-dir=<dir>): The Wrapped One down the north avenue past a Blaster, a Snap Trap, a Goop Cauldron and a
+		// barricade (before and after its wrap pulse), and a crew helper on a Blaster's seat, the kid pinned beside.
+		T.phase_t += dt;
+		const auto shoot = [&](const char *name) {
+			Ref<Image> img = get_viewport()->get_texture()->get_image();
+			const String path = T.shots_dir.path_join(name);
+			check(img.is_valid() && img->save_png(path) == OK, String("saved ") + path);
+		};
+		const auto pose = [&](const Vector3 &from, const Vector3 &at, float fov) {
+			camera_->set_cinematic(true);
+			camera_->set_cinematic_pose(Transform3D(Basis::looking_at((at - from).normalized(), Vector3(0, 1, 0)), from), fov);
+		};
+		const auto pin_kid = [&](const Vector3 &at, const Vector3 &look) {
+			const Vector3 k = open_crew_spot(at);
+			const Vector3 d = look - k;
+			player_->teleport(Vector3(k.x, streamer_->ground(k.x, k.z) + 0.3f, k.z), std::atan2(d.x, d.z));
+			player_->set_input_enabled(false);
+		};
+		Defend *Dp = defend_;
+		const std::vector<Vector3> *av = Dp && !Dp->avenues.empty() ? &Dp->avenues[0] : nullptr;
+		const auto along = [&]() {
+			Vector3 a = (*av)[3] - (*av)[2];
+			a.y = 0.0f;
+			return a.normalized();
+		};
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 40.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+				for (int64_t i = 0; i < args.size(); ++i) {
+					if (args[i].begins_with("--shots-dir=")) {
+						T.shots_dir = args[i].substr(12);
+					}
+				}
+				Defend &D = *defend_;
+				D.ignore_player = true;
+				D.invulnerable = true;
+				wallet_ = 5000;
+				const Vector3 a = (*av)[2], b = (*av)[3], dir = along(), side(dir.z, 0.0f, -dir.x);
+				const float yaw = std::atan2(dir.x, dir.z);
+				T.blaster_id = put(DefenseKind::Blaster, a.lerp(b, 0.55f) + side * 4.5f, yaw + float(Math_PI));
+				T.trap_id = put(DefenseKind::SnapTrap, a.lerp(b, 0.7f) - side * 3.2f, yaw);
+				T.goop_id = put(DefenseKind::Goop, a.lerp(b, 0.75f) + side * 5.0f, yaw + float(Math_PI));
+				T.barricade_id = put(DefenseKind::Barricade, a.lerp(b, 0.85f) - side * 3.5f, yaw + 0.3f);
+				// The boss, starting where the avenue leaves the crescent.
+				T.subjects.clear();
+				T.subjects.push_back(defend_spawn_monster(MonsterType::Mummy, MonsterTier::Boss, a + dir * 2.0f, DefendBoss::WrappedOne, 0));
+				pin_kid(a.lerp(b, 0.62f) + side * 7.0f, a.lerp(b, 0.4f));
+				T.phase = 1;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 1: { // it walks in: the shot once it is between the turrets
+				Defend &D = *defend_;
+				Monster *boss = T.subjects.empty() ? nullptr : T.subjects[0];
+				const DefendItem *bl = D.item(T.blaster_id);
+				const Vector3 dir = along(), side(dir.z, 0.0f, -dir.x);
+				const Vector3 mid = (*av)[2].lerp((*av)[3], 0.62f);
+				pose(mid + side * 15.0f + dir * 9.0f + Vector3(0, 6.5f, 0), mid - dir * 2.0f + Vector3(0, 2.0f, 0), 55.0f);
+				Engine::get_singleton()->set_time_scale(boss && bl && flat_distance_xz(boss->get_global_position(), bl->pos) > 11.0f ? 4.0f : 1.0f);
+				if (boss && bl && flat_distance_xz(boss->get_global_position(), bl->pos) < 9.0f && !bl->wrapped) {
+					Engine::get_singleton()->set_time_scale(1.0);
+					shoot("integ_boss_avenue.png");
+					T.phase = 2;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 150.0f) {
+					check(false, "The Wrapped One came down the avenue");
+					finish();
+				}
+				return;
+			}
+			case 2: { // the wrap pulse: the Blaster in bandages, the cauldron gummed (as a Slime's goo would leave it)
+				Defend &D = *defend_;
+				const DefendItem *bl = D.item(T.blaster_id);
+				const Vector3 dir = along(), side(dir.z, 0.0f, -dir.x);
+				const Vector3 mid = (*av)[2].lerp((*av)[3], 0.62f);
+				pose(mid + side * 15.0f + dir * 9.0f + Vector3(0, 6.5f, 0), mid - dir * 2.0f + Vector3(0, 2.0f, 0), 55.0f);
+				if (DefendItem *gp = D.item(T.goop_id)) {
+					if (gp->gum_t <= 0.0f) {
+						gp->gum_t = 30.0f;
+						defend_jam_looks(*gp);
+					}
+				}
+				Engine::get_singleton()->set_time_scale(bl && bl->wrapped ? 1.0f : 3.0f);
+				if (bl && bl->wrapped && T.hit_t < 0.0f) {
+					T.hit_t = T.phase_t; // (the pulse: its bandages show from the next frame)
+				}
+				if (bl && bl->wrapped && T.phase_t > T.hit_t + 0.5f) {
+					Engine::get_singleton()->set_time_scale(1.0);
+					shoot("integ_boss_wrap.png");
+					// Close on the Blaster's bandages.
+					pose(bl->pos + side * 3.2f + dir * 2.2f + Vector3(0, 2.2f, 0), bl->pos + Vector3(0, 1.0f, 0), 45.0f);
+					T.phase = 3;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 60.0f) {
+					check(false, "the wrap pulse");
+					finish();
+				}
+				return;
+			}
+			case 3:
+				if (T.phase_t > 0.3f) {
+					shoot("integ_wrap_close.png");
+					for (Monster *m : std::vector<Monster *>(defend_->alive)) {
+						m->vanish();
+					}
+					String why;
+					defend_->hire("dragon_kid", &why);
+					T.phase = 4;
+					T.phase_t = 0.0f;
+				}
+				return;
+			case 4: { // a crew helper on a Blaster by the west hedge, a stunned target in its range
+				Defend &D = *defend_;
+				if (D.helpers.empty() || (D.helpers[0].mode == DefendHelper::OUT && T.phase_t < 10.0f)) {
+					return;
+				}
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const int id = put(DefenseKind::Blaster, D.hall - right * 14.0f + D.fwd * 9.0f, std::atan2(D.fwd.x, D.fwd.z));
+				T.blaster_id = id;
+				const DefendItem *bl = D.item(id);
+				D.helpers[0].node->place(open_crew_spot(bl->pos + D.fwd * 2.5f), 0.0f);
+				D.set_role(0, HELPER_CREW);
+				T.dummy = defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Huge, open_crew_spot(bl->pos + D.fwd * 10.0f - right * 2.0f));
+				pin_kid(bl->pos + right * 2.6f - D.fwd * 0.8f, bl->pos);
+				T.phase = 5;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 5: {
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(1.0f);
+				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				pose(bl->pos - D.fwd * 5.5f + right * 3.5f + Vector3(0, 2.6f, 0), bl->pos + D.fwd * 2.0f + Vector3(0, 0.9f, 0), 50.0f);
+				if (bl->crew == 0 && T.phase_t > 3.0f && bl->fire_anim > 0.5f) {
+					shoot("integ_crew_turret.png");
+					T.phase = 6;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 30.0f) {
+					check(false, "the crew helper manned the Blaster");
+					finish();
+				}
+				return;
+			}
+			case 6: {
+				Defend &D = *defend_;
+				if (T.dummy && T.dummy->target_alive()) {
+					T.dummy->siege_stun(1.0f);
+				}
+				const DefendItem *bl = D.item(T.blaster_id);
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				pose(bl->pos - D.fwd * 2.4f - right * 1.8f + Vector3(0, 1.7f, 0), bl->pos + Vector3(0, 1.1f, 0), 45.0f);
+				if (T.phase_t > 0.5f) {
+					shoot("integ_crew_close.png");
+					camera_->set_cinematic(false);
+					player_->set_input_enabled(true);
+					finish();
+				}
+				return;
+			}
+		}
+		return;
+	}
+
+	// ---- helpers (phase 4) and the capture script for them.
+	const auto open_near = [&](Vector3 p) {
+		Defend &D = *defend_;
+		for (int r = 0; r < 14; ++r) {
+			for (int k = 0; k < 16; ++k) {
+				const float a = float(k) * float(Math_TAU) / 16.0f;
+				Vector3 q = p + Vector3(std::cos(a), 0.0f, std::sin(a)) * (float(r) * 0.6f);
+				int x, z;
+				if (D.nav.cell_of(q, x, z) && !D.nav.blocked(x, z)) {
+					q.y = streamer_->ground(q.x, q.z);
+					return q;
+				}
+			}
+		}
+		return p;
+	};
+	const auto spawn_monster = [&](MonsterType type, const Vector3 &at) {
+		// (the one spawn path, defend_spawn_monster; the test also hears when it goes)
+		Monster *m = defend_spawn_monster(type, MonsterTier::Normal, at);
+		if (m) {
+			const auto gone_before = m->on_gone;
+			m->on_gone = [this, gone_before](Monster *gone) {
+				if (gone_before) {
+					gone_before(gone);
+				}
+				if (defend_test_ && defend_test_->mon == gone) {
+					defend_test_->mon = nullptr;
+				}
+			};
+		}
+		return m;
+	};
+	const auto flat = [](const Vector3 &a, const Vector3 &b) { return Vector2(a.x - b.x, a.z - b.z).length(); };
+	if (T.name == "helpers") {
+		T.phase_t += dt;
+		const auto next = [&](int phase, float wait = 0.0f) {
+			T.phase = phase;
+			T.phase_t = 0.0f;
+			T.wait = wait;
+		};
+		switch (T.phase) {
+			case 0: { // hiring, the room, the costume unlocks and the profile
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				// A clean profile (this test's own file): nothing past the two open costumes, no waves.
+				if (FileAccess::file_exists(D.profile_path)) {
+					DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(D.profile_path));
+				}
+				D.waves_total = 0;
+				defend_load_profile();
+				D.ignore_player = true;
+				D.hall_max = D.hall_hp = 1e6f;
+				wallet_ = 5000;
+				String why;
+				check(D.room() == 2 && D.helpers.empty(), "room for 2 helpers to start, none hired");
+				check(D.unlocked("dragon_kid") && D.unlocked("kid_cat") && !D.unlocked("kid_ghost") && !D.unlocked("kid_skeleton") && !D.unlocked("kid_witch") && !D.unlocked("kid_pumpkin"),
+						"Dragon and Black Cat are open from the start, the other four locked");
+				// (each call made before its check: the message's `why` must be the call's own)
+				bool ok = D.hire("kid_ghost", &why);
+				check(!ok && D.helpers.empty(), "a locked costume can't be hired: " + why);
+				int w0 = wallet_;
+				why = String();
+				ok = D.hire("dragon_kid", &why);
+				check(ok && wallet_ == w0 - 80 && D.helpers.size() == 1, vformat("the first hire (Dragon) costs 80 (paid %d) %s", w0 - wallet_, why));
+				w0 = wallet_;
+				ok = D.hire("kid_cat", &why);
+				check(ok && wallet_ == w0 - 140 && D.helpers.size() == 2, vformat("the second (Black Cat) costs 140 (paid %d) %s", w0 - wallet_, why));
+				w0 = wallet_;
+				ok = D.hire("dragon_kid", &why);
+				check(!ok && wallet_ == w0 && D.helpers.size() == 2, "each costume is hired once: " + why);
+				// The unlocks: gated by the profile's total waves cleared across every night.
+				D.waves_total = 5;
+				defend_save_profile();
+				ok = D.unlock("kid_pumpkin", &why);
+				check(!ok && wallet_ == w0 && !D.unlocked("kid_pumpkin"), "at 5 waves in total, Pumpkin (35) is refused: " + why);
+				ok = D.hire("kid_pumpkin", &why);
+				check(!ok && D.helpers.size() == 2, "and can't be hired: " + why);
+				ok = D.unlock("kid_ghost", &why);
+				check(ok && wallet_ == w0 - 150 && D.unlocked("kid_ghost"), vformat("at 5 waves in total, Bedsheet Ghost unlocks for 150 (paid %d)", w0 - wallet_));
+				Ref<ConfigFile> cfg;
+				cfg.instantiate();
+				const bool loaded = cfg->load(D.profile_path) == OK;
+				const PackedStringArray saved = loaded ? PackedStringArray(cfg->get_value("profile", "costumes_unlocked", PackedStringArray())) : PackedStringArray();
+				check(loaded && saved.has("kid_ghost") && int(cfg->get_value("profile", "waves_cleared_total", -1)) == 5, vformat("the unlock is written to the profile (%s)", D.profile_path));
+				D.costumes = PackedStringArray();
+				D.waves_total = 0;
+				defend_load_profile();
+				check(D.unlocked("kid_ghost") && D.waves_total == 5, "and is still there after reloading the profile");
+				// The room.
+				w0 = wallet_;
+				ok = D.hire("kid_ghost", &why);
+				check(!ok && D.helpers.size() == 2 && wallet_ == w0, "a third hire is refused with room for 2: " + why);
+				D.bunk = 1;
+				ok = D.hire("kid_ghost", &why);
+				check(ok && D.room() == 4 && D.helpers.size() == 3 && wallet_ == w0 - 220, vformat("with Bunk Beds (room 4) the third hire goes through for 220 (paid %d)", w0 - wallet_));
+				next(1);
+				return;
+			}
+			case 1: { // out through the door
+				Defend &D = *defend_;
+				if (T.phase_t > 0.4f && T.phase_t - dt <= 0.4f) {
+					int out = 0;
+					for (const DefendHelper &h : D.helpers) {
+						out += h.mode == DefendHelper::OUT ? 1 : 0;
+					}
+					check(D.door_open > 0.5f && out > 0, vformat("the hall door swings open (%.2f) as they come out (%d in the doorway)", D.door_open, out));
+				}
+				bool all = true;
+				for (const DefendHelper &h : D.helpers) {
+					all = all && h.mode != DefendHelper::OUT;
+				}
+				if (!all && T.phase_t < 10.0f) {
+					return;
+				}
+				float low = 1e9f, high = -1e9f;
+				for (const DefendHelper &h : D.helpers) {
+					const Vector3 p = h.node->get_global_position();
+					low = Math::min(low, p.y - streamer_->ground(p.x, p.z));
+					high = Math::max(high, p.y - streamer_->ground(p.x, p.z));
+				}
+				check(all && low > -0.1f && high < 0.15f, vformat("every kid came out of the door and down the steps onto the forecourt (%.1f s; feet %.2f to %.2f m off the ground)", T.phase_t, low, high));
+				// The bucket fills with what it carries (each costume's bucket_candy heap).
+				String heaps;
+				bool fills = true;
+				for (DefendHelper &h : D.helpers) {
+					h.node->set_carry(0, 20, false);
+					const float empty = h.node->bucket_heap();
+					h.node->set_carry(10, 20, true);
+					const float half = h.node->bucket_heap();
+					h.node->set_carry(20, 20, true);
+					const float full = h.node->bucket_heap();
+					fills = fills && empty >= 0.0f && half > empty && full > half;
+					heaps += vformat(" %s %.2f/%.2f/%.2f", h.costume, empty, half, full);
+					h.shown_carry = -1; // (the game shows its real carry again)
+				}
+				check(fills, "each kid's bucket heap grows with its candy (empty/half/full):" + heaps);
+				next(2);
+				return;
+			}
+			case 2: { // they follow; then the jobs
+				if (T.phase_t < 4.0f) {
+					return;
+				}
+				Defend &D = *defend_;
+				const Vector3 pp = player_->get_global_position();
+				float worst = 0.0f;
+				for (const DefendHelper &h : D.helpers) {
+					worst = Math::max(worst, flat(h.node->get_global_position(), pp));
+				}
+				check(worst < 3.5f, vformat("all three follow the kid (furthest %.1f m)", worst));
+				Vector3 out = D.spawns[0] - D.hall;
+				out.y = 0.0f;
+				T.post = open_near(D.hall + out.normalized() * 26.0f);
+				D.helpers[1].node->place(T.post, 0.0f);
+				D.set_role(1, HELPER_CREW); // the Cat: a crew post out toward the west alleys
+				D.set_role(2, HELPER_CREW); // the Ghost: where it stands
+				D.set_role(0, HELPER_COLLECT); // the Dragon collects
+				loose_->clear();
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				T.spot = open_near(D.layout.door_pos + D.fwd * 4.2f + right * 12.0f);
+				loose_->spill(T.spot, 30, false);
+				T.expect = loose_->value_total();
+				T.wallet_before = wallet_;
+				Engine::get_singleton()->set_time_scale(2.0);
+				next(3);
+				return;
+			}
+			case 3: { // the collector banks it all
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				T.max_carry = Math::max(T.max_carry, C.carry);
+				if (C.banked < T.expect && T.phase_t < 90.0f) {
+					return;
+				}
+				check(T.expect == 30 && C.banked == T.expect && wallet_ - T.wallet_before == T.expect,
+						vformat("the collector banked all %d candy spilled 12 m from the door (banked %d, the wallet +%d, %.0f s)", T.expect, C.banked, wallet_ - T.wallet_before, T.phase_t));
+				check(T.max_carry > 0 && T.max_carry <= D.carry_cap(), vformat("never more than the cap of %d in its bucket (most %d: two trips)", D.carry_cap(), T.max_carry));
+				check(loose_->value_total() == 0, "nothing left on the ground");
+				DefendHelper &K = D.helpers[1];
+				check(K.job < 0 && flat(K.node->get_global_position(), K.post) < 1.5f && flat(K.post, T.post) < 0.5f, "with no crew jobs, a crew helper waits at its post");
+				// Home early: candy out there again, a little in the bucket, then a monster close by.
+				loose_->spill(T.spot, 10, false);
+				Engine::get_singleton()->set_time_scale(1.0);
+				next(19, 1.0f); // (the pieces land and can be seen)
+				return;
+			}
+			case 19:
+				defend_->helpers[0].carry = 3;
+				defend_->helpers[0].banking = false;
+				next(20, 0.4f);
+				return;
+			case 20: {
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				check(!C.banking && C.carry >= 3 && C.carry < D.carry_cap(), vformat("a collector with room left heads for the candy (carrying %d)", C.carry));
+				const Vector3 p = C.node->get_global_position();
+				T.mon = spawn_monster(MonsterType::Gremlin, open_near(p + D.fwd * 4.0f));
+				next(21, 0.25f);
+				return;
+			}
+			case 21: {
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				check(C.banking && C.spooks == 0, vformat("a monster comes within 6 m: it heads home to bank early (carrying %d)", C.carry));
+				if (T.mon) {
+					T.mon->vanish();
+				}
+				loose_->clear();
+				next(22, 1.0f);
+				return;
+			}
+			case 22: {
+				// The spook: a Pumpkin Hopper by the crew helper's post (a Gremlin, a Runner, only turns on someone right on it).
+				Defend &D = *defend_;
+				DefendHelper &K = D.helpers[1];
+				K.carry = 10;
+				T.loose_before = loose_->value_total();
+				Vector3 toward = D.hall - T.post;
+				toward.y = 0.0f;
+				T.mon = spawn_monster(MonsterType::PumpkinHopper, open_near(T.post + toward.normalized() * 3.5f));
+				Engine::get_singleton()->set_time_scale(1.0);
+				next(4);
+				return;
+			}
+			case 4: { // a siege monster hits it
+				Defend &D = *defend_;
+				const DefendHelper &K = D.helpers[1];
+				if (K.spooks == 0 && T.phase_t < 30.0f) {
+					return;
+				}
+				check(K.spooks > 0, vformat("a siege monster went for the helper by its post and hit it (%.1f s)", T.phase_t));
+				check(K.carry == 5 && loose_->value_total() - T.loose_before == 5, vformat("it dropped half its candy (10 -> %d; %d on the ground)", K.carry, loose_->value_total() - T.loose_before));
+				check(K.mode == DefendHelper::SPOOKED && D.helpers.size() == 3, "spooked, never hurt, still hired");
+				if (T.mon) {
+					T.mon->vanish(); // (the run and the walk back, with nothing chasing)
+				}
+				next(5);
+				return;
+			}
+			case 5: { // runs off, comes back
+				Defend &D = *defend_;
+				const DefendHelper &K = D.helpers[1];
+				// The arms: the elbows' height over the feet while it runs off (thrown up) and once it is back.
+				const auto elbows = [&]() {
+					float y = 1e9f;
+					for (int j : { int(KidRig::J_FOREARM_L), int(KidRig::J_FOREARM_R) }) {
+						if (Node3D *n = K.node->rig().joint(j)) {
+							y = Math::min(y, n->get_global_position().y - K.node->get_global_position().y);
+						}
+					}
+					return y;
+				};
+				if (K.mode == DefendHelper::SPOOKED && K.t > 1.0f) {
+					T.dev_hi = Math::max(T.dev_hi, elbows());
+				}
+				const bool back = K.mode == DefendHelper::WORK && flat(K.node->get_global_position(), K.post) < 1.5f;
+				if (!back && T.phase_t < 30.0f) {
+					return;
+				}
+				check(K.spooked_far >= 8.0f, vformat("it ran off %.1f m from its post (at least 8)", K.spooked_far));
+				check(back && T.phase_t <= 20.0f, vformat("and was back at its post %.1f s after the hit (within 20)", T.phase_t));
+				const float standing = elbows();
+				check(T.dev_hi < 1e8f && T.dev_hi > standing + 0.15f, vformat("it ran with its arms up (elbows %.2f m over its feet; %.2f standing)", T.dev_hi, standing));
+				// A new hit while spooked starts the run again (by hand, on the Ghost).
+				DefendHelper &G = D.helpers[2];
+				defend_helper_hit(2, G.node->get_global_position() + Vector3(1, 0, 0));
+				G.spook_t = 3.0f; // (as if five seconds in)
+				defend_helper_hit(2, G.node->get_global_position() + Vector3(0, 0, 1));
+				check(G.mode == DefendHelper::SPOOKED && G.spook_t > 7.99f && G.spooks == 2, "a second hit while spooked restarts the 8 s");
+				next(6);
+				return;
+			}
+			case 6: { // the whistle
+				Defend &D = *defend_;
+				if (D.helpers[2].mode != DefendHelper::WORK && T.phase_t < 25.0f) {
+					return;
+				}
+				T.post = D.helpers[1].post;
+				press_key(KEY_V, true);
+				next(7, 0.1f);
+				return;
+			}
+			case 7: {
+				Defend &D = *defend_;
+				press_key(KEY_V, false);
+				bool all = D.whistled;
+				for (const DefendHelper &h : D.helpers) {
+					all = all && h.role == HELPER_FOLLOW;
+				}
+				check(all, "the whistle (V) calls every helper to Follow");
+				next(8, 2.0f);
+				return;
+			}
+			case 8:
+				press_key(KEY_V, true);
+				next(9, 0.1f);
+				return;
+			case 9: {
+				Defend &D = *defend_;
+				press_key(KEY_V, false);
+				check(!D.whistled && D.helpers[0].role == HELPER_COLLECT && D.helpers[1].role == HELPER_CREW && D.helpers[2].role == HELPER_CREW && flat(D.helpers[1].post, T.post) < 0.01f,
+						"pressing it again sends each back to the job it had (the crew post kept)");
+				// Interact: the Ghost on crew at a spot of its own, the kid right in front of it.
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const Vector3 at = open_near(D.layout.door_pos + D.fwd * 6.0f - right * 11.0f);
+				D.helpers[2].node->place(at, 0.0f);
+				D.set_role(2, HELPER_CREW);
+				T.spot = at;
+				const Vector3 kid = open_near(at + D.fwd * 1.4f);
+				const Vector3 look = at - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
+				camera_->snap();
+				next(10, 0.6f);
+				return;
+			}
+			case 10:
+				check(defend_->highlight == Defend::HL_HELPER && defend_->highlight_helper == 2, vformat("the helper in front of the kid is highlighted (%d, %d)", defend_->highlight, defend_->highlight_helper));
+				press_key(KEY_E, true);
+				T.frames_mark = T.frames;
+				next(11);
+				return;
+			case 11:
+				if (T.frames - T.frames_mark < 6) {
+					return;
+				}
+				press_key(KEY_E, false);
+				next(12, 0.3f);
+				return;
+			case 12: {
+				Defend &D = *defend_;
+				check(D.helpers[2].role == HELPER_COLLECT && !player_->is_spinning(), "a tap of X cycles its job (Crew to Collect), and the kid does not spin");
+				D.helpers[2].node->place(T.spot, 0.0f);
+				D.set_role(2, HELPER_CREW);
+				next(13, 0.4f);
+				return;
+			}
+			case 13:
+				check(defend_->highlight == Defend::HL_HELPER && defend_->highlight_helper == 2, "highlighted again");
+				press_key(KEY_E, true);
+				next(14);
+				return;
+			case 14: {
+				if (T.phase_t < 0.6f) {
+					return;
+				}
+				check(defend_->radial && defend_->radial_helper == 2 && defend_->radial_item < 0, "holding X on a helper opens the role radial (the build loop's, over the helper)");
+				defend_->radial_sel = 0; // (pointing at Follow: up)
+				press_key(KEY_E, false);
+				next(15, 0.3f);
+				return;
+			}
+			case 15: {
+				Defend &D = *defend_;
+				check(!D.radial && D.helpers[2].role == HELPER_FOLLOW, "letting go of X picks the job pointed at (Follow)");
+				// The player's own way to hire: X at the hall door, the Helpers panel, a kid's button.
+				const Vector3 at = D.layout.door_pos + D.fwd * 0.9f;
+				player_->teleport(at + Vector3(0, 0.3f, 0), std::atan2(-D.fwd.x, -D.fwd.z));
+				camera_->snap();
+				next(30, 0.6f);
+				return;
+			}
+			case 30:
+				check(defend_->highlight == Defend::HL_DOOR, vformat("on the porch facing the door, the hall door is highlighted (%d)", defend_->highlight));
+				press_key(KEY_E, true);
+				T.frames_mark = T.frames;
+				next(31);
+				return;
+			case 31:
+				if (T.frames - T.frames_mark < 6) {
+					return;
+				}
+				press_key(KEY_E, false);
+				next(32, 0.3f);
+				return;
+			case 32: {
+				Defend &D = *defend_;
+				check(menu_open_ && D.menu, "a tap of X at the door opens the hall menu");
+				D.menu_tab = 0;
+				hud_->emit_signal("shop_tab", 1); // (the next tab: Helpers)
+				check(menu_open_ && D.menu && D.menu_tab == 1 && D.helpers_panel, vformat("its next tab is the Helpers panel (tab %d)", D.menu_tab));
+				// The Hall tab's helper upgrades, bought through the menu's own signal: the second Bunk Beds, bigger buckets.
+				T.wallet_before = wallet_;
+				hud_->emit_signal("purchase", String("hall:bunk"));
+				hud_->emit_signal("purchase", String("hall:carry"));
+				check(D.bunk == 2 && D.room() == 6 && D.carry_level == 1 && D.carry_cap() == 35 && wallet_ == T.wallet_before - 350 - 100 && D.menu_tab == 1,
+						vformat("Bunk Beds (room 6) for 350 and bigger buckets (35) for 100 (paid %d), the Helpers tab kept", T.wallet_before - wallet_));
+				D.waves_total = 12; // (Skeleton can be unlocked now)
+				T.wallet_before = wallet_;
+				hud_->emit_signal("helper_pick", String("kid_skeleton"));
+				check(D.unlocked("kid_skeleton") && wallet_ == T.wallet_before - 250, vformat("the panel's button unlocks the Skeleton at 12 waves (paid %d)", T.wallet_before - wallet_));
+				T.wallet_before = wallet_;
+				hud_->emit_signal("helper_pick", String("kid_skeleton"));
+				check(D.hired("kid_skeleton") && D.helpers.size() == 4 && wallet_ == T.wallet_before - 320 && menu_open_,
+						vformat("and again hires it: the fourth hire costs 320 (paid %d), the panel stays open", T.wallet_before - wallet_));
+				press_key(KEY_ESCAPE, true);
+				next(33, 0.2f);
+				return;
+			}
+			case 33:
+				press_key(KEY_ESCAPE, false);
+				check(!menu_open_ && !defend_->helpers_panel, "the panel closes");
+				start_world(seed_); // a new night: the profile again
+				T.t = 0.0f;
+				T.frames = 0;
+				next(16);
+				return;
+			case 16: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded again");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				check(D.unlocked("kid_ghost") && D.unlocked("kid_skeleton") && D.waves_total == 12 && D.helpers.empty() && !D.unlocked("kid_pumpkin"),
+						"a new night: the Ghost's and the Skeleton's unlocks and the wave total are still in the profile, no helpers hired yet");
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+	if (T.name == "shots") {
+		// The capture script (a windowed run through tools/godot_bg.ps1, --shots-dir=<dir>): helpers out of the door,
+		// a collector carrying candy, a spooked helper, the Helpers panel.
+		T.phase_t += dt;
+		const auto shoot = [&](const char *name) {
+			Ref<Image> img = get_viewport()->get_texture()->get_image();
+			const String path = T.shots_dir.path_join(name);
+			check(img.is_valid() && img->save_png(path) == OK, String("saved ") + path);
+		};
+		const auto pose = [&](const Vector3 &from, const Vector3 &at, float fov) {
+			camera_->set_cinematic(true);
+			camera_->set_cinematic_pose(Transform3D(Basis::looking_at((at - from).normalized(), Vector3(0, 1, 0)), from), fov);
+		};
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 40.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+				for (int64_t i = 0; i < args.size(); ++i) {
+					if (args[i].begins_with("--shots-dir=")) {
+						T.shots_dir = args[i].substr(12);
+					}
+				}
+				Defend &D = *defend_;
+				D.ignore_player = true;
+				D.hall_max = D.hall_hp = 1e6f;
+				wallet_ = 5000;
+				D.waves_total = 12;
+				D.bunk = 2;
+				D.unlock("kid_ghost");
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const Vector3 kid = open_near(D.layout.door_pos + D.fwd * 6.5f + right * 3.2f);
+				const Vector3 look = D.layout.door_pos - kid;
+				player_->teleport(Vector3(kid.x, streamer_->ground(kid.x, kid.z) + 0.3f, kid.z), std::atan2(look.x, look.z));
+				D.hire("dragon_kid");
+				T.phase = 1;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 1: {
+				Defend &D = *defend_;
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				pose(D.layout.door_pos + D.fwd * 9.5f - right * 2.6f + Vector3(0, 2.1f, 0), D.layout.door_pos + D.fwd * 2.0f + Vector3(0, 0.9f, 0), 50.0f);
+				if (T.phase_t > 0.45f && D.helpers.size() == 1) {
+					D.hire("kid_cat");
+				}
+				if (T.phase_t > 0.9f && D.helpers.size() == 2) {
+					D.hire("kid_ghost");
+				}
+				if (T.phase_t > 1.3f) {
+					shoot("helpers_door.png");
+					T.phase = 2;
+					T.phase_t = 0.0f;
+				}
+				return;
+			}
+			case 2: {
+				Defend &D = *defend_;
+				if (T.phase_t < 3.0f) {
+					return;
+				}
+				camera_->set_cinematic(false);
+				D.set_role(0, HELPER_COLLECT);
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				T.spot = open_near(D.layout.door_pos + D.fwd * 5.0f + right * 10.0f);
+				loose_->spill(T.spot, 60, false);
+				loose_->spill(T.spot + right * 3.0f, 40, false);
+				T.phase = 3;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 3: {
+				Defend &D = *defend_;
+				const DefendHelper &C = D.helpers[0];
+				const Vector3 p = C.node->get_global_position();
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				pose(p + D.fwd * 3.6f + right * 1.2f + Vector3(0, 1.7f, 0), p + Vector3(0, 0.6f, 0), 45.0f);
+				if ((C.carry >= 14 && C.node->speed() > 3.0f) || T.phase_t > 25.0f) {
+					shoot("helpers_collector.png");
+					// The spook: the Cat on crew out on the lawn, a Gremlin beside it.
+					Vector3 post = open_near(D.layout.door_pos + D.fwd * 8.0f - right * 9.0f);
+					D.helpers[1].node->place(post, 0.0f);
+					D.set_role(1, HELPER_CREW);
+					T.post = post;
+					T.mon = spawn_monster(MonsterType::Gremlin, open_near(post - right * 3.0f));
+					T.phase = 4;
+					T.phase_t = 0.0f;
+				}
+				return;
+			}
+			case 4: {
+				Defend &D = *defend_;
+				const DefendHelper &K = D.helpers[1];
+				const Vector3 p = K.node->get_global_position();
+				pose(T.post + D.fwd * 7.0f + Vector3(0, 2.4f, 0), p + Vector3(0, 0.7f, 0), 50.0f);
+				if (K.mode == DefendHelper::SPOOKED && K.t > 0.9f) {
+					shoot("helpers_spook.png");
+					if (T.mon) {
+						T.mon->vanish();
+					}
+					camera_->set_cinematic(false);
+					D.waves_total = 12; // (Skeleton unlockable; Little Witch and Pumpkin still silhouettes)
+					defend_open_helpers("kid_witch");
+					T.phase = 5;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 30.0f) {
+					check(false, "the Cat got spooked for its shot");
+					T.phase = 5;
+					T.phase_t = 0.0f;
+				}
+				return;
+			}
+			case 5:
+				if (T.phase_t > 0.8f) {
+					shoot("helpers_panel.png");
+					finish();
+				}
+				return;
+		}
+		return;
+	}
+	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, map, build, look, tiers, roles, night, march, lineup, crew, hooks, helpers)");
 	check(false, "a known test");
 	finish();
 }

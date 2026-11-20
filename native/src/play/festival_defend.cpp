@@ -111,6 +111,10 @@ std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layo
 
 void FestivalGame::Defend::rebuild_flow() {
 	flow.build(nav, hall, 0.0f, goal_out, siege.hall_half, flow_cost.empty() ? nullptr : &flow_cost, flow_extra.empty() ? nullptr : &flow_extra);
+	// A Ghost's: the same grid (defense bases and all) with the hedges open, barricades costing it nothing.
+	ghost_nav = nav;
+	ghost_nav.open_cells(hedge_cells);
+	ghost_flow.build(ghost_nav, hall, 0.0f, goal_out, siege.hall_half, flow_cost.empty() ? nullptr : &flow_cost);
 }
 
 bool FestivalGame::Defend::routes_ok(const std::vector<int> &blocked) const {
@@ -135,17 +139,35 @@ void FestivalGame::defend_begin(int64_t seed) {
 	add_child(D.root);
 	D.world = mworld_;
 	D.world.player_pos = [this]() { return defend_ && defend_->ignore_player ? Vector3(0, -1000.0f, 0) : player_->get_global_position(); };
-	D.world.drop_candy = [this](const Vector3 &p, int) { loose_->spill(p, DEFEND_NORMAL_DROP, false); }; // a Normal's 3 (40 s on the ground)
+	D.world.drop_candy = [this](const Vector3 &p, int count) {
+		// The tier's drop (section 3: 3, 14, 40, a boss 150 to 400; 40 s on the ground). A spill makes at most a
+		// dozen pieces (300 candy at most): a big drop goes in several.
+		for (int left = count; left > 0; left -= 300) {
+			loose_->spill(p, Math::min(left, 300), false);
+		}
+		if (defend_) {
+			defend_->candy_dropped += count;
+			defend_->wave_candy += count;
+		}
+	};
 	D.world.route = [this](const Vector3 &from, const Vector3 &to, std::vector<Vector3> &path) { return defend_ && defend_->nav.route(from, to, path); };
 	D.world.event = [this](const char *e, const Vector3 &p) {
 		if (defend_ && String(e) == "monster_die") {
 			defend_->popped++;
+		}
+		if (defend_ && String(e) == "boss_land") {
+			// A boss's footfall: the ground shakes for anyone near.
+			const float d = flat_distance(player_->get_global_position(), p);
+			if (d < 30.0f) {
+				camera_->shake(0.35f * (1.0f - d / 30.0f));
+			}
 		}
 		monster_event(e, p);
 	};
 	D.siege.hall_radius = 0.0f; // (the porch's rectangle: set when the arena loads)
 	D.siege.hall_damage = DEFEND_NORMAL_HALL_DAMAGE;
 	D.siege.flow = [this](const Vector3 &pos, const Vector3 &fallback) { return defend_ ? defend_->flow.next(pos, fallback) : fallback; };
+	D.siege.flow_phase = [this](const Vector3 &pos, const Vector3 &fallback) { return defend_ ? defend_->ghost_flow.next(pos, fallback) : fallback; };
 	D.siege.hit_hall = [this](const Vector3 &from, float damage, MonsterType type) { defend_hall_hit(from, damage, type); };
 	// Phase 3: barricades in the way are chewed through.
 	D.siege.blocker = [this](const Vector3 &pos, const Vector3 &wp, int &id, Vector3 &point) { return defend_ && defend_blocker(pos, wp, id, point); };
@@ -155,6 +177,8 @@ void FestivalGame::defend_begin(int64_t seed) {
 		}
 	};
 	D.setup_id = 1;
+	defend_monsters_begin(); // phase 5: the role and boss hooks, the health bars' material
+	defend_helpers_begin(); // phase 4: the helpers (monsters swing at them too)
 }
 
 // Monsters, flag and director go (start_world, _exit_tree). The monsters stop at once: nothing of theirs may
@@ -168,6 +192,10 @@ void FestivalGame::defend_stop() {
 		m->set_siege(nullptr);
 		m->set_physics_process(false);
 		m->set_process(false);
+	}
+	for (DefendHelper &h : defend_->helpers) {
+		h.node->set_physics_process(false); // (its routes read the freed Defend's walk grid)
+		h.node->set_process(false);
 	}
 	if (defend_->root) {
 		defend_->root->queue_free(); // (the defenses, the ghost, shots and puddles are all under it)
@@ -199,6 +227,7 @@ float FestivalGame::defend_spawn_yaw() const {
 void FestivalGame::defend_area_unloading(Area &a) {
 	if (defend_ && a.key == defend_->key) {
 		defend_->loaded = false; // (the grid, the field and the hall are copies: the night goes on)
+		defend_->hedge_body = nullptr; // (the area's own body: never kept past it)
 	}
 }
 
@@ -215,7 +244,12 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	D.key = a.key;
 	D.loaded = true;
 	if (D.arena) {
-		return; // a re-attach: everything is kept
+		// A re-attach: everything is kept but the area's own hedge body (Ghosts drift through it), found again.
+		D.hedge_body = Object::cast_to<StaticBody3D>(a.gen->find_child("Fences", true, false));
+		for (Monster *m : D.alive) {
+			defend_ghost_pass(m);
+		}
+		return;
 	}
 	const GenContext &ctx = *a.gen->context();
 	D.map = ctx.defend;
@@ -241,6 +275,30 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	D.nav.build(ctx, a.plan);
 	D.flow_cost = defend_flow_cost(D.nav, L);
 	D.flow_extra.assign(size_t(D.nav.cell_count()), 0.0f); // (barricades add to it: defend_rebuild_nav)
+	// The hedges' cells (the blocks, not the stone piers at their ends), grown as the grid grows walls: a Ghost's
+	// field has them open, and the arena's shot-through body (the hedges) lets it drift through.
+	for (const DefendBox &h : L.hedges) {
+		if (h.half.x < 0.6f && h.half.y < 0.6f) {
+			continue; // (a pier)
+		}
+		const float grow = 0.5f, reach = h.half.length() + grow + NavGrid::CELL;
+		int x0, z0, x1, z1;
+		D.nav.cell_of(Vector3(h.c.x - reach, 0, h.c.y - reach), x0, z0);
+		D.nav.cell_of(Vector3(h.c.x + reach, 0, h.c.y + reach), x1, z1);
+		for (int z = Math::max(z0, 0); z <= Math::min(z1, D.nav.height() - 1); ++z) {
+			for (int x = Math::max(x0, 0); x <= Math::min(x1, D.nav.width() - 1); ++x) {
+				const Vector3 cc = D.nav.centre(x, z, 0.0f);
+				bool pier = false;
+				for (const DefendBox &p : L.hedges) {
+					pier = pier || (p.half.x < 0.6f && p.half.y < 0.6f && p.contains(Vector2(cc.x, cc.z), grow));
+				}
+				if (!pier && h.contains(Vector2(cc.x, cc.z), grow) && D.nav.blocked(x, z)) {
+					D.hedge_cells.push_back(D.nav.index(x, z));
+				}
+			}
+		}
+	}
+	D.hedge_body = Object::cast_to<StaticBody3D>(a.gen->find_child("Fences", true, false));
 	D.rebuild_flow();
 	// The spawn points behind the shops, and how far each walks to the porch.
 	for (const Vector3 &s : L.spawns) {
@@ -251,6 +309,8 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	D.root->add_child(D.flag_node);
 	D.flag_node->set_global_transform(Transform3D(Basis(Vector3(0, 1, 0), L.hall_yaw), D.flag)); // (the pennant's face to the fields)
 	D.arena = true;
+	defend_avenues(); // phase 5: the three boss avenues
+	defend_preview(); // and the first wave's beacons and "Next:" line
 	String sp;
 	for (size_t i = 0; i < D.spawns.size(); ++i) {
 		sp += vformat(" %.0f", D.spawn_walk[i] >= FlowField::UNREACHED ? -1.0f : D.spawn_walk[i]);
@@ -332,7 +392,7 @@ void FestivalGame::defend_load_profile() {
 	Ref<ConfigFile> cfg;
 	cfg.instantiate();
 	D.costumes = PackedStringArray();
-	D.costumes.push_back("kid_pumpkin"); // open from the start (section 7)
+	D.costumes.push_back("dragon_kid"); // open from the start (section 7: Dragon and Black Cat)
 	D.costumes.push_back("kid_cat");
 	if (cfg->load(D.profile_path) == OK) {
 		D.waves_total = int(cfg->get_value("profile", "waves_cleared_total", 0));
@@ -383,7 +443,17 @@ void FestivalGame::defend_start_wave(bool early) {
 	}
 	D.phase = Defend::WAVE;
 	D.timer = 0.0f;
-	D.plan = defend_plan_wave(D.wave, int(D.spawns.size()), D.seed);
+	// The plan the preview showed (the same night and wave always give the same one).
+	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()));
+	defend_preview_clear();
+	for (auto &row : D.spawned_by) {
+		for (int &n : row) {
+			n = 0;
+		}
+	}
+	D.leaks = D.wave_candy = D.splits = D.broods = D.heals = D.stomps = D.wraps = D.tramples = D.max_live = 0;
+	D.hall_damage_taken = 0.0f;
+	D.boss_spawned = DefendBoss::None;
 	D.next_group = 0;
 	D.hit_this_wave = false;
 	D.press_armed = false;
@@ -394,31 +464,29 @@ void FestivalGame::defend_start_wave(bool early) {
 	call_audio("play_telegraph");
 	UtilityFunctions::print(vformat("DEFEND wave %d start%s: %d monsters (budget %d) in %d groups from %d of %d spawn points", D.wave, early ? " (flag)" : "", D.plan.monsters,
 			D.plan.budget, int(D.plan.groups.size()), int(D.plan.active.size()), int(D.spawns.size())));
+	UtilityFunctions::print(vformat("DEFEND wave %d plan: Normal %d, Big %d, Huge %d, boss %s (avenue %d, %.0f HP)%s%s; peak alive %d (%d upgrades); next line \"%s\"", D.wave, D.plan.by_tier[0],
+			D.plan.by_tier[1], D.plan.by_tier[2], D.plan.boss == DefendBoss::None ? "none" : boss_stats(D.plan.boss).name, D.plan.boss_avenue, D.plan.boss_hp, D.plan.rush ? ", rush" : "",
+			D.plan.double_groups ? ", double groups" : "", D.plan.peak, D.plan.upgrades, String(defend_wave_summary(D.plan).c_str())));
 	defend_hud(true);
 }
 
 void FestivalGame::defend_spawn_group(const DefendGroup &g) {
 	Defend &D = *defend_;
+	if (g.boss != DefendBoss::None && g.avenue >= 0 && !D.avenues.empty()) {
+		// A boss: at the head of its avenue, walking it to the hall.
+		const int av = g.avenue % int(D.avenues.size());
+		defend_spawn_monster(g.members.empty() ? boss_stats(g.boss).type : g.members[0], MonsterTier::Boss, D.avenues[size_t(av)].front(), g.boss, av);
+		monster_event("spawn", D.avenues[size_t(av)].front());
+		return;
+	}
 	const Vector3 base = D.spawns[size_t(g.spawn) % D.spawns.size()];
+	float ring = 1.4f;
 	for (size_t k = 0; k < g.members.size(); ++k) {
-		const MonsterType type = g.members[k];
-		const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : 1.4f;
-		Vector3 p = base + Vector3(std::cos(a) * r, 0, std::sin(a) * r);
-		p.y = streamer_->ground(p.x, p.z) + (tuning(type).flying ? 1.3f : 0.3f);
-		Monster *m = memnew(Monster);
-		D.root->add_child(m);
-		m->set_global_position(p);
-		m->init(type, &D.world, nullptr, sub_seed(D.seed, 0x51E6E, uint64_t(D.wave), uint64_t(D.spawned)), Rect2(-1e5f, -1e5f, 2e5f, 2e5f));
-		m->set_siege(&D.siege);
-		m->on_gone = [this](Monster *gone) {
-			if (defend_) {
-				defend_->alive.erase(std::remove(defend_->alive.begin(), defend_->alive.end(), gone), defend_->alive.end());
-				defend_forget(gone); // (turrets and shots let go of it)
-			}
-		};
-		D.alive.push_back(m);
-		D.spawned++;
-		combat_->puff(p, tuning(type).color, 16, 2.5f);
+		ring = Math::max(ring, 1.4f * tier_stats(g.tier(k)).scale); // (room for the biggest of them)
+	}
+	for (size_t k = 0; k < g.members.size(); ++k) {
+		const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : ring;
+		defend_spawn_monster(g.members[k], g.tier(k), base + Vector3(std::cos(a) * r, 0, std::sin(a) * r), g.boss);
 	}
 	monster_event("spawn", base);
 }
@@ -428,7 +496,10 @@ void FestivalGame::defend_hall_hit(const Vector3 &from, float damage, MonsterTyp
 		return;
 	}
 	Defend &D = *defend_;
-	D.hall_hp = Math::max(0.0f, D.hall_hp - damage);
+	D.hall_damage_taken += damage;
+	if (!D.invulnerable) {
+		D.hall_hp = Math::max(0.0f, D.hall_hp - damage);
+	}
 	D.hall_hits++;
 	D.hits_by_type[int(type) % int(MonsterType::Count)]++;
 	D.hit_flash = 0.35f;
@@ -484,6 +555,7 @@ void FestivalGame::defend_wave_cleared() {
 	}
 	UtilityFunctions::print(vformat("DEFEND wave %d cleared at %.1f s: hall %.0f/%.0f, bonus %d, popped %d, profile waves %d", D.wave, took, D.hall_hp, D.hall_max, bonus, D.popped,
 			D.waves_total));
+	defend_tally(took);
 	defend_hud(true);
 }
 
@@ -531,24 +603,26 @@ void FestivalGame::defend_shop() {
 // ---------------------------------------------------------------- interact (section 10)
 // X / E share the button with the tail spin. Section 10's order: a menu open does nothing in the world; build
 // mode places (festival_defend_build.cpp); on a turret X gets off; in the air it spins; something urgent
-// highlighted (a sprung trap) interacts even with monsters close; a live monster within 2.5 m spins; anything
-// else highlighted interacts; else it spins. "Highlighted" is the nearest interactable within 2.2 m, roughly
-// in front, ties broken by section 10's list (sprung trap, flag, turret, hall door, then the other defenses).
+// highlighted (a sprung trap, a jammed turret) interacts even with monsters close; a live monster within 2.5 m
+// spins; anything else highlighted interacts; else it spins. "Highlighted" is the nearest interactable within
+// 2.2 m, roughly in front, ties broken by section 10's list: a sprung trap (reset), a jammed turret (fix), the
+// bell rope (none yet), the start flag (setup only), a helper (cycle its role), a turret (man it, or send the
+// follower beside you to it), the hall door (the hall menu); then the other defenses (their radial).
 // While X would interact the spin is held back (DragonController::set_spin_hold, every frame, never consuming
-// the press). A tap acts on release; a 0.35 s hold on a defense opens its radial menu. J is always spin.
+// the press). A tap acts on release; a 0.35 s hold on a defense or a helper opens its radial menu. J is always spin.
 void FestivalGame::defend_interact(float dt) {
 	Defend &D = *defend_;
 	Input *in = Input::get_singleton();
 	const Vector3 pp = player_->get_global_position();
 	const bool can = !menu_open_ && !in_menu_ && teleport_t_ < 0.0f && player_->get_input_enabled() && !D.radial && D.manning < 0 && !D.build;
-	int hl = Defend::HL_NONE, hl_item = -1;
+	int hl = Defend::HL_NONE, hl_item = -1, helper = -1;
 	Vector3 hl_at;
 	if (can) {
 		const Vector3 face = player_->facing_dir();
 		int best_rank = 99;
 		float best_d = 1e9f;
 		// p: the thing's nearest point to the kid (its footprint's edge, or the kid's own spot when on it).
-		auto consider = [&](int kind, int rank, const Vector3 &p, int item, const Vector3 &label) {
+		auto consider = [&](int kind, int rank, const Vector3 &p, int item, const Vector3 &label, int helper_i = -1) {
 			Vector3 to = p - pp;
 			to.y = 0.0f;
 			const float d = to.length();
@@ -559,6 +633,7 @@ void FestivalGame::defend_interact(float dt) {
 				hl = kind;
 				hl_item = item;
 				hl_at = label;
+				helper = helper_i;
 			}
 		};
 		for (const DefendItem &it : D.items) {
@@ -584,6 +659,8 @@ void FestivalGame::defend_interact(float dt) {
 			const Vector3 label = it.pos + Vector3(0, top, 0);
 			if (it.kind == DefenseKind::SnapTrap && it.trap == DefendItem::SPRUNG) {
 				consider(Defend::HL_TRAP_RESET, 0, Vector3(p.x, it.pos.y, p.z), it.id, label);
+			} else if (it.turret() && it.wrapped) {
+				consider(Defend::HL_UNJAM, 1, Vector3(p.x, it.pos.y, p.z), it.id, label);
 			} else if (it.turret()) {
 				consider(Defend::HL_TURRET, 5, Vector3(p.x, it.pos.y, p.z), it.id, label);
 			} else {
@@ -593,14 +670,25 @@ void FestivalGame::defend_interact(float dt) {
 		if (D.phase == Defend::SETUP && D.flag_node) {
 			consider(Defend::HL_FLAG, 3, D.flag, -1, D.flag + Vector3(0, 4.05f, 0));
 		}
+		for (size_t i = 0; i < D.helpers.size(); ++i) {
+			const DefendHelper &H = D.helpers[i];
+			if (H.node && H.mode != DefendHelper::OUT && H.crew_on < 0) { // (one on a turret: X there is the turret's)
+				consider(Defend::HL_HELPER, 4, H.node->get_global_position(), -1, H.node->get_global_position() + Vector3(0, 2.3f, 0), int(i));
+			}
+		}
 		consider(Defend::HL_DOOR, 6, D.door, -1, D.door + Vector3(0, 2.6f, 0));
 	}
-	if (hl != D.highlight || hl_item != D.hl_item) {
+	// The follower that X on this turret would send (section 7: a Follow helper beside the kid mans it).
+	const int sender = hl == Defend::HL_TURRET ? defend_follower_for(hl_item) : -1;
+	if (hl != D.highlight || hl_item != D.hl_item || helper != D.highlight_helper || sender != D.hl_sender) {
 		if (DefendItem *old = D.item(D.hl_item)) {
 			defend_set_glow(*old, false);
 		}
 		D.highlight = hl;
 		D.hl_item = hl_item;
+		D.highlight_helper = helper;
+		D.hl_sender = sender;
+		defend_highlight_helpers(hl, helper); // (a helper's glow and its own bubble; the hall door's leaves)
 		if (D.flag_prompt) {
 			String text = "{interact}  Start the wave";
 			Node *s = get_node_or_null(NodePath("/root/Settings"));
@@ -619,9 +707,12 @@ void FestivalGame::defend_interact(float dt) {
 		if (D.prompt) {
 			String text;
 			switch (hl) {
-				case Defend::HL_DOOR: text = "{interact}  Town Hall shop"; break;
+				case Defend::HL_DOOR: text = "{interact}  Town Hall: defenses, helpers, upgrades"; break;
 				case Defend::HL_TRAP_RESET: text = "{interact}  Reset trap"; break;
-				case Defend::HL_TURRET: text = "{interact}  Man it    hold: more"; break;
+				case Defend::HL_UNJAM: text = "{interact}  Fix turret"; break;
+				case Defend::HL_TURRET:
+					text = sender >= 0 ? vformat("{interact}  Send %s to man it    hold: more", D.helpers[size_t(sender)].name) : String("{interact}  Man it    hold: more");
+					break;
 				case Defend::HL_ITEM: text = "{interact}  Upgrade, move, sell"; break;
 				default: break;
 			}
@@ -640,7 +731,7 @@ void FestivalGame::defend_interact(float dt) {
 	for (const Monster *m : D.alive) {
 		danger = danger || (m->target_alive() && m->get_global_position().distance_to(pp) < DANGER);
 	}
-	const bool urgent = hl == Defend::HL_TRAP_RESET;
+	const bool urgent = hl == Defend::HL_TRAP_RESET || hl == Defend::HL_UNJAM;
 	const bool wins = hl != Defend::HL_NONE && player_->is_on_floor() && (urgent || !danger);
 	player_->set_spin_hold(wins || D.build || D.manning >= 0 || D.radial);
 	if (wins && !D.hush && in->is_action_just_pressed("interact")) {
@@ -655,9 +746,13 @@ void FestivalGame::defend_interact(float dt) {
 	}
 	D.press_t += dt;
 	if (in->is_action_pressed("interact")) {
-		if (D.press_t >= 0.35f && D.item(hl_item)) {
+		if (D.press_t >= 0.35f && (D.item(hl_item) || (hl == Defend::HL_HELPER && helper >= 0))) {
 			D.press_armed = false;
-			defend_radial_open(hl_item, true); // a hold on a defense: the radial menu
+			if (hl == Defend::HL_HELPER) {
+				defend_open_radial(helper); // a hold on a helper: its role radial
+			} else {
+				defend_radial_open(hl_item, true); // a hold on a defense: the radial menu
+			}
 		}
 		return;
 	}
@@ -669,11 +764,30 @@ void FestivalGame::defend_interact(float dt) {
 			break;
 		case Defend::HL_DOOR: defend_open_menu(); break;
 		case Defend::HL_TRAP_RESET: defend_reset_trap(hl_item); break;
-		case Defend::HL_TURRET: defend_man(hl_item, true); break;
+		case Defend::HL_UNJAM: defend_unjam(hl_item, true); break;
+		case Defend::HL_TURRET:
+			if (sender >= 0) {
+				defend_send_to_turret(sender, hl_item);
+			} else {
+				defend_man(hl_item, true);
+			}
+			break;
+		case Defend::HL_HELPER:
+			if (helper >= 0) {
+				const int i = helper;
+				D.set_role(i, (D.helpers[size_t(i)].role + 1) % HELPER_ROLE_COUNT); // Follow, Crew, Collect, Follow
+				call_audio("play_purchase");
+				popup(D.helpers[size_t(i)].node->get_global_position() + Vector3(0, 2.4f, 0), D.helpers[size_t(i)].role == HELPER_FOLLOW ? "Follow" : D.helpers[size_t(i)].role == HELPER_CREW ? "Crew" : "Collect",
+						Color(0.75f, 1.0f, 0.9f), 1.1f, 1.1f);
+				D.highlight = -1; // (the prompt names the next role: refresh it)
+				defend_roster(true);
+			}
+			break;
 		case Defend::HL_ITEM: defend_radial_open(hl_item, false); break;
 		default: break;
 	}
 }
+
 // ---------------------------------------------------------------- frame
 void FestivalGame::defend_step(float dt) {
 	Defend &D = *defend_;
@@ -728,7 +842,7 @@ void FestivalGame::defend_step(float dt) {
 				live += int(D.plan.groups[D.next_group].members.size());
 				D.next_group++;
 			}
-			if (D.next_group >= D.plan.groups.size() && live == 0) {
+			if (D.next_group >= D.plan.groups.size() && live == 0 && D.pending.empty()) { // (a popped Big Slime's two halves are still to come)
 				defend_wave_cleared();
 			}
 			break;
@@ -740,9 +854,11 @@ void FestivalGame::defend_step(float dt) {
 				D.phase = Defend::SETUP;
 				D.setup_id++; // (a sale in this setup of something bought in it is an undo)
 				D.timer = DEFEND_SETUP_TIME;
+				defend_preview(); // the next wave's beacons and line
 				Array b;
 				b.push_back(vformat("Wave %d is coming", D.wave));
-				b.push_back(String("Get ready, or press {interact} at the flag to start early for a bonus."));
+				b.push_back(D.next.boss != DefendBoss::None ? vformat("%s is coming! Watch the tall beacon.", boss_stats(D.next.boss).name)
+															 : String("Get ready, or press {interact} at the flag to start early for a bonus."));
 				call_ui("banner", b);
 				defend_hud(true);
 			}
@@ -758,6 +874,8 @@ void FestivalGame::defend_step(float dt) {
 		defend_items_step(dt);
 		defend_build_step(dt);
 		defend_field_step(dt);
+		defend_monsters_step(dt);
+		defend_helpers_step(dt);
 		defend_interact(dt);
 		// The flag: the pennant sways, it glows while it can be pressed.
 		D.flag_t += dt;
@@ -808,6 +926,7 @@ void FestivalGame::defend_hud(bool force) {
 	d["build"] = D.build;
 	d["manning"] = D.manning >= 0;
 	d["placed"] = int(D.items.size());
+	defend_hud_extra(d); // phase 5: the "Next:" line and the boss bar
 	Array a;
 	a.push_back(d);
 	call_ui("set_defend", a);

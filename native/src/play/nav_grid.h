@@ -50,6 +50,9 @@ public:
 	// The cells a disc would block (the route check stamps a ghost base into a scratch copy).
 	void disc_cells(const godot::Vector3 &c, float r, std::vector<int> &out) const;
 	int index(int x, int z) const { return z * w_ + x; }
+	// Defend Town Hall: these cells (grid indices) open, as on a Ghost's copy of the grid (it drifts through the
+	// hedges). Nothing else calls it.
+	void open_cells(const std::vector<int> &cells);
 	bool blocked_index(int i) const { return cells_[i] != 0; }
 
 private:

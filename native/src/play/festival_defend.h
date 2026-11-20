@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 
 #include <vector>
@@ -17,6 +18,7 @@
 #include "play/defend_waves.h"
 #include "play/defenses.h"
 #include "play/festival_game.h"
+#include "play/helper.h"
 #include "play/monsters.h"
 #include "play/nav_grid.h"
 
@@ -50,6 +52,19 @@ struct DefendItem {
 	godot::Node3D *bar = nullptr;
 	godot::MeshInstance3D *bar_fill = nullptr;
 	int pops = 0; // monsters it finished off
+	// Jams (section 3's roles and bosses; never destroyed): wrapped in bandages (a Mummy's grab: until someone fixes
+	// it; The Wrapped One's pulse: until fixed or wrap_t runs out), gummed (a Slime's goo: half the fire rate while
+	// gum_t lasts). A wrapped turret neither turns nor fires.
+	bool wrapped = false;
+	float wrap_t = -1.0f; // seconds the wrap has left (-1: until fixed)
+	float gum_t = 0.0f;
+	godot::Node3D *wrap_node = nullptr, *gum_node = nullptr;
+	int wraps = 0, gums = 0, knocks = 0, fixes = 0; // (tests)
+	// Crew (section 7): the helper on it (an index into Defend::helpers; it fires at x1.75 as if manned), and the
+	// one holding a crew job on it (its kind: 0 unjam, 1 reset, 2 man) with that job's progress.
+	int crew = -1, claimed = -1, claimed_kind = -1;
+	float work_t = 0.0f;
+	int crew_shots = 0; // (tests: shots fired with a helper on it)
 	bool solid() const { return defense_def(kind).solid; }
 	bool turret() const { return defense_def(kind).family == DefenseFamily::Turret; }
 };
@@ -79,7 +94,58 @@ struct DefendPuddle {
 	int owner = 0;
 };
 
+// Crew work for helpers (section 7): what the defenses need doing (Defend::crew_jobs, from Defend::items; in
+// festival_defend_helpers.cpp). Nothing to do: a crew helper waits at its post.
+struct CrewJob {
+	int id = 0;
+	int kind = 0; // 0 unjam a turret, 1 reset a sprung trap, 2 man a turret
+	godot::Vector3 pos; // where the helper stands to do it
+	int priority = 0; // within a kind, higher first (man: the monsters in the turret's range)
+};
+
+// The six costume kids (section 7), in the Helpers tab's order: costume id, name, total waves cleared across
+// every night before it can be unlocked (0: open from the start), the one-time unlock price.
+struct HelperCostume {
+	const char *id, *name;
+	int waves, unlock;
+};
+constexpr int HELPER_COSTUMES = 6;
+extern const HelperCostume HELPER_COSTUME[HELPER_COSTUMES];
+const HelperCostume *helper_costume(const godot::String &id);
+// Section 7's hire prices (the nth hire of the night), the room (2, then 4 and 6 with Bunk Beds), the carry cap
+// (20, then 35 / 50 / 80 with the Hall upgrade).
+int helper_hire_price(int nth);
+int helper_room(int bunk_level);
+int helper_carry_cap(int level);
+
+// One hired helper: its body (play/helper.h) and what it is doing.
+struct DefendHelper {
+	Helper *node = nullptr;
+	godot::String costume, name;
+	int role = HELPER_FOLLOW;
+	int whistle_role = -1; // the role it had before the whistle called it (-1: not whistled)
+	godot::Vector3 post; // where its role was set (a crew helper stays within 25 m of it)
+	int carry = 0; // collector: candy in its bucket, not yet banked
+	int banked = 0; // all it has banked tonight
+	int job = -1; // the crew job it holds (crew_claim)
+	int job_kind = 0, job_priority = 0;
+	godot::Vector3 job_pos;
+	int shown_carry = -1, shown_cap = -1, shown_role = -1; // what its bucket and count last showed
+	enum Mode { OUT, WORK, SPOOKED, LOOKING, RETURNING } mode = OUT;
+	float t = 0.0f; // seconds in the mode
+	float spook_t = 0.0f; // the spook's run left (8 s, restarted by a new hit)
+	godot::Vector3 spook_from, anchor; // the monster that hit it; where it was hit (the run stays within reach of it)
+	godot::Vector3 flee_to;
+	float flee_pick = 0.0f, think = 0.0f;
+	bool banking = false;
+	int slot = 0; // its place round the kid when following
+	float spooked_far = 0.0f; // tests: the furthest from `post` while spooked
+	int spooks = 0;
+	int crew_on = -1; // the turret id it sits on, manning it (-1: none)
+};
+
 struct FestivalGame::Defend {
+	FestivalGame *game = nullptr;
 	uint64_t seed = 0;
 	// The arena (the home area): the fixed crescent map (gen/defend_map.h), its Town Hall at the centre.
 	bool arena = false, loaded = false, map = false; // map: the area is the crescent map (ctx.defend)
@@ -93,6 +159,12 @@ struct FestivalGame::Defend {
 	// route check floods too: the open cells within goal_out of the porch's steps (siege.hall_half round hall).
 	NavGrid nav;
 	FlowField flow;
+	// Ghosts drift through hedges (role ignores_hedges): their own field over a copy of the grid with the hedges open,
+	// and the arena's hedge body (shot_through) as a collision exception. Rebuilt with the main field.
+	NavGrid ghost_nav;
+	FlowField ghost_flow;
+	godot::StaticBody3D *hedge_body = nullptr;
+	std::vector<int> hedge_cells; // the walk-grid cells the hedges block (open on ghost_nav)
 	float goal_out = 2.2f;
 	// The flow field over the grid as it stands, the footpath cost and the barricades' extra both kept
 	// (festival_defend.cpp; the one place that spells the goal).
@@ -127,9 +199,10 @@ struct FestivalGame::Defend {
 	bool hit_this_wave = false;
 	float hit_flash = 0.0f, bell2 = -1.0f, clang_t = 0.0f;
 	// Interact (section 10).
-	enum Highlight { HL_NONE, HL_FLAG, HL_DOOR, HL_TRAP_RESET, HL_TURRET, HL_ITEM };
+	enum Highlight { HL_NONE, HL_FLAG, HL_DOOR, HL_TRAP_RESET, HL_TURRET, HL_ITEM, HL_UNJAM, HL_HELPER };
 	int highlight = 0; // a Highlight (1: the start flag)
 	int hl_item = -1; // the DefendItem id highlighted (traps, turrets, other items)
+	int hl_sender = -1; // with a turret highlighted: the follower X would send to man it (-1: the kid mans it)
 	bool press_armed = false; // interact went down on something highlighted: it acts on release
 	float press_t = 0.0f; // how long it has been held (0.35 s: the radial menu)
 	godot::Label3D *prompt = nullptr; // the bubble over what X will act on (the flag has its own)
@@ -198,6 +271,43 @@ struct FestivalGame::Defend {
 		}
 		return false;
 	}
+
+	// ---- helpers (phase 4; festival_defend_helpers.cpp)
+	std::vector<DefendHelper> helpers; // (never shrinks in a night: the index is the monsters' friend id)
+	int bunk = 0; // the Bunk Beds hall upgrade (0..2): room for 2, 4, 6
+	int carry_level = 0; // the carry cap hall upgrade (0..3): 20, 35, 50, 80
+	bool whistled = false; // the whistle called everyone to Follow; the next press sends them back
+	// The hall door's two leaves (they swing out as a hired kid comes through).
+	godot::Node3D *door_leaf[2] = {};
+	godot::MeshInstance3D *door_mesh[2] = {};
+	godot::OmniLight3D *door_glow = nullptr;
+	float door_open = 0.0f, door_hold = 0.0f;
+	int highlight_helper = -1; // the helper highlighted (highlight 2)
+	int radial_helper = -1; // the helper the radial menu is for (the build loop's radial, with the three roles)
+	bool helpers_panel = false; // the hall menu is open on its Helpers tab
+	godot::String roster_sent; // the HUD roster as last sent
+	// Hiring (section 7). why: the reason it was refused (for the HUD and the tests).
+	bool hire(const godot::String &costume, godot::String *why = nullptr);
+	bool unlock(const godot::String &costume, godot::String *why = nullptr);
+	bool unlocked(const godot::String &costume) const { return costumes.has(costume); }
+	bool hired(const godot::String &costume) const;
+	int room() const { return helper_room(bunk); }
+	int hire_price() const { return helper_hire_price(int(helpers.size())); }
+	int carry_cap() const { return helper_carry_cap(carry_level); }
+	void set_role(int i, int role, bool by_whistle = false);
+	// The wallet: the night's own (FestivalGame::wallet_, the build loop's). Every helper price and banked candy, and
+	// every hall-menu purchase, goes through these two.
+	int wallet() const;
+	bool pay(int amount);
+	void earn(int amount, const godot::Vector3 &at, bool popup);
+	// Crew work (section 7) on the placed defenses: unjam a wrapped turret (2.5 s), reset a sprung Snap Trap (2 s),
+	// man the unmanned turret with the most monsters in range (on its seat, x1.75).
+	// Job ids are item id x 4 + kind. sking: the helper looking (jobs another helper holds are left out).
+	std::vector<CrewJob> crew_jobs(godot::Vector3 near, float radius, int asking = -1);
+	bool crew_claim(int id, Helper *h);
+	void crew_release(int id);
+	void crew_work(int id, float dt);
+
 	int live() const {
 		int n = 0;
 		for (const Monster *m : alive) {
@@ -205,6 +315,41 @@ struct FestivalGame::Defend {
 		}
 		return n;
 	}
+
+	// ---- Phase 5 (festival_defend_monsters.cpp): tiers, bosses, roles, the next-wave preview.
+	godot::Ref<godot::ShaderMaterial> bar_mat; // every health bar's (HealthBar::make_material)
+	// The boss avenues (section 2; on the stock town: three road routes from spread-out spawn points to the hall,
+	// pushed off the walls). Each starts at spawns[avenue_spawn[k]] and ends by the hall.
+	std::vector<std::vector<godot::Vector3>> avenues;
+	std::vector<int> avenue_spawn;
+	// The preview: the next wave's plan (made when its setup begins; defend_start_wave uses this same plan), the
+	// beacons on its spawn points and its boss's avenue, the HUD line.
+	DefendWavePlan next;
+	bool next_ok = false;
+	std::vector<godot::MeshInstance3D *> beacons;
+	godot::String next_line;
+	Monster *boss = nullptr; // the live boss (the HUD's wide bar)
+	godot::String boss_name;
+	// Per-wave tallies (the night check prints them) and the night's.
+	int spawned_by[int(MonsterType::Count)][4] = {};
+	int leaks = 0, candy_dropped = 0, wave_candy = 0, splits = 0, broods = 0, heals = 0, stomps = 0, wraps = 0, tramples = 0, max_live = 0;
+	int shock_springs = 0, wrapped_turrets = 0, flattened = 0, unjams = 0; // (the hooks' tallies, for the tests)
+	float hall_damage_taken = 0.0f;
+	DefendBoss boss_spawned = DefendBoss::None;
+	bool invulnerable = false; // tests: hits count, the hall's HP never falls
+	// Monsters that come out of other monsters (slime splits, brood packs) wait for the next frame step: the
+	// hooks fire from inside a hit or a physics tick, perhaps while something walks the alive list.
+	struct Pending {
+		MonsterType type;
+		MonsterTier tier;
+		godot::Vector3 at;
+	};
+	std::vector<Pending> pending;
+	std::vector<const Monster *> leaked; // reached the hall this wave (counted once each)
+	// The boss hooks on the real defenses (festival_defend_monsters.cpp, "hooks").
+	void on_boss_shockwave(const godot::Vector3 &pos, float radius); // King Pumpkin landed: spring every trap within radius
+	void on_wrap_turrets(const godot::Vector3 &pos, float radius, float secs); // The Wrapped One: wrap every turret within radius
+	void on_boss_trample(const godot::Vector3 &pos, float radius); // a boss's footprint: flatten barricades (and decoys) within radius
 };
 
 // Metres walked from p to the flow field's goal ring, following its waypoints (FlowField::next) as a marcher

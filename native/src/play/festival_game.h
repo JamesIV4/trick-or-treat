@@ -309,7 +309,7 @@ private:
 	bool defend_reset_trap(int id);
 	void defend_rebuild_nav();
 	void defend_ghost_refresh();
-	void defend_radial_open(int id, bool held);
+	void defend_radial_open(int id, bool held, int helper = -1); // a defense's (id), or a helper's (id -1)
 	void defend_radial_close();
 	void defend_radial_choose(int option);
 	bool defend_blocker(const godot::Vector3 &pos, const godot::Vector3 &wp, int &id, godot::Vector3 &point);
@@ -319,11 +319,44 @@ private:
 	float defend_surface(float x, float z, float y);
 	godot::Node3D *defend_preview(int kind, int tier);
 	void defend_set_glow(DefendItem &it, bool on);
+	// Helpers (phase 4, festival_defend_helpers.cpp): hiring through the hall door, the three roles, the spook,
+	// the whistle, the Helpers panel and the role radial (hud.gd), the roster.
+	void defend_helpers_begin(); // the monsters' friend hooks (MonsterSiege::friend_*)
+	void defend_helpers_step(float dt);
+	void defend_helper_think(int i, float dt);
+	void defend_helper_hit(int i, const godot::Vector3 &from);
+	void defend_highlight_helpers(int hl, int helper);
+	void defend_whistle();
+	void defend_open_helpers(const godot::String &focus = godot::String()); // the hall menu on its Helpers tab
+	void defend_helpers_data(godot::Array &kids, godot::Array &previews, godot::Dictionary &info); // that tab's panel
+	void defend_open_radial(int helper); // the build loop's radial, with the three roles
+	// Crew and the turrets (section 7): the follower X on a turret would send (-1: none), sending it, the kid's (or a
+	// crew helper's) fix of a wrapped turret, the looks of a wrap and of goo.
+	int defend_follower_for(int turret_id);
+	void defend_send_to_turret(int helper, int turret_id);
+	void defend_unjam(int id, bool by_player);
+	void defend_jam_looks(DefendItem &it);
+	void defend_wrap(DefendItem &it, float secs); // (secs < 0: until fixed)
+	void defend_ghost_pass(Monster *m); // a Ghost: through the hedges and barricades (collision exceptions)
+	void defend_make_door();
+	void defend_roster(bool force);
+	void on_helper_pick(godot::String id); // hud.gd: a kid's button in the Helpers panel (hire or unlock)
 	struct DefendTest;
 	DefendTest *defend_test_ = nullptr;
 	void defend_test_start(const godot::String &name);
 	void defend_test_step(float dt);
 	void defend_test_bot(float dt);
+	// Defend Town Hall phase 5 (festival_defend_monsters.cpp): tiers, bosses, roles and the next-wave preview.
+	// One spawn path for every monster of a night (groups, bosses, slime splits, brood packs): it holds the
+	// alive cap (null when the night is full) and keeps the tallies.
+	Monster *defend_spawn_monster(MonsterType type, MonsterTier tier, const godot::Vector3 &at, DefendBoss boss = DefendBoss::None, int avenue = -1);
+	void defend_monsters_begin(); // the siege's role and boss hooks, the bar material (from defend_begin)
+	void defend_avenues(); // the boss avenues (from defend_area_loaded)
+	void defend_preview(); // the next wave's plan, beacons and HUD line (each setup)
+	void defend_preview_clear();
+	void defend_monsters_step(float dt); // the boss bar, tallies
+	void defend_hud_extra(godot::Dictionary &d); // the HUD's next-wave line and boss bar
+	void defend_tally(float took); // at a wave's clear: one DEFEND_WAVE line (time, spawns by type and tier, leaks, hall, candy)
 	void parse_cmdline();
 	void capture_and_maybe_quit();
 

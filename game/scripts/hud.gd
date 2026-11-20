@@ -9,6 +9,7 @@ signal pause_choice(choice: String)
 signal shop_tab(dir: int)
 signal travel(index: int)
 signal menu_closed
+signal helper_pick(id: String) # Defend Town Hall's Helpers panel: hire (or unlock) this costume kid
 
 const NAVY := Color(0.07, 0.08, 0.2, 0.78)
 const ORANGE := Color(1.0, 0.62, 0.25)
@@ -62,6 +63,11 @@ var _defend_template := ""
 var _defend_kit: Label
 var _defend_build := false # build mode is on: H turns the ghost, not the HUD
 var _defend_hp := -1.0
+# Defend Town Hall's helpers: the roster (set_helpers). (Their role radial is the build loop's, in the world.)
+var _roster_panel: PanelContainer
+var _roster_list: VBoxContainer
+var _roster_on := false
+var _role_tex: Array[Texture2D] = []
 
 
 func _ready() -> void:
@@ -129,6 +135,7 @@ func _ready() -> void:
 	_area_candy = _label(16, Color(0.9, 0.85, 1.0, 0.8))
 	col.add_child(_area_candy)
 	_build_defend_panel()
+	_build_roster()
 
 	# Callout (milestones) and the area banner.
 	_callout = _display_label(64, Color(1, 1, 1))
@@ -322,6 +329,12 @@ func world_started(seed: int) -> void:
 		_defend_panel.visible = false
 		_area_panel.visible = _candy_panel.visible
 		_defend_hp = -1.0
+		if _boss_panel:
+			_boss_panel.visible = false
+			_boss_hp = -1.0
+	if _roster_on:
+		_roster_on = false
+		_roster_panel.visible = false
 	_last_value = 0
 	_hint_t = 10.0
 	_hint.modulate.a = 1.0
@@ -518,6 +531,110 @@ func set_defend(d: Dictionary) -> void:
 	_defend_template = line
 	_defend_line.text = Settings.prompts(line)
 	_defend_line.visible = line != ""
+	_defend_extra(d)
+
+
+# ---- Defend Town Hall phase 5: the "Next:" line in the panel and the boss's wide bar across the top.
+var _defend_next: Label
+var _boss_panel: PanelContainer
+var _boss_name: Label
+var _boss_fill: ColorRect
+var _boss_trail: ColorRect
+var _boss_hp := -1.0
+var _boss_trail_f := 1.0
+
+
+func _build_defend_extra() -> void:
+	_defend_next = _label(17, Color(0.95, 0.8, 1.0))
+	_defend_next.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_defend_next.custom_minimum_size = Vector2(340, 0)
+	_defend_next.visible = false
+	_defend_line.get_parent().add_child(_defend_next)
+	# The boss bar: a wide plum pill at the top centre, the name above a long segmented track.
+	_boss_panel = _pill(Color(0.86, 0.38, 1.0))
+	_boss_panel.anchor_left = 0.5
+	_boss_panel.anchor_right = 0.5
+	_boss_panel.offset_left = -330
+	_boss_panel.offset_right = 330
+	_boss_panel.offset_top = 22
+	_boss_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_boss_panel.visible = false
+	_boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE # (_pill already put it under the HUD's root)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	_boss_panel.add_child(col)
+	_boss_name = _display_label(24, Color(0.97, 0.85, 1.0))
+	_boss_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(_boss_name)
+	var bar := PanelContainer.new()
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.05, 0.02, 0.1, 0.9)
+	track.set_corner_radius_all(10)
+	track.border_color = Color(0.86, 0.38, 1.0, 0.7)
+	track.set_border_width_all(2)
+	bar.add_theme_stylebox_override("panel", track)
+	bar.custom_minimum_size = Vector2(620, 24)
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(bar)
+	var inner := Control.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.clip_contents = true
+	bar.add_child(inner)
+	_boss_trail = ColorRect.new()
+	_boss_trail.color = Color(1.0, 0.9, 0.75)
+	_boss_trail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_trail.anchor_bottom = 1.0
+	_boss_trail.offset_left = 3
+	_boss_trail.offset_top = 3
+	_boss_trail.offset_bottom = -3
+	inner.add_child(_boss_trail)
+	_boss_fill = ColorRect.new()
+	_boss_fill.color = Color(0.86, 0.38, 1.0)
+	_boss_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_fill.anchor_bottom = 1.0
+	_boss_fill.offset_left = 3
+	_boss_fill.offset_top = 3
+	_boss_fill.offset_bottom = -3
+	inner.add_child(_boss_fill)
+	# Notches every tenth, so the long bar reads in chunks.
+	for i in range(1, 10):
+		var notch := ColorRect.new()
+		notch.color = Color(0.05, 0.02, 0.1, 0.55)
+		notch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		notch.anchor_left = i / 10.0
+		notch.anchor_right = i / 10.0
+		notch.anchor_bottom = 1.0
+		notch.offset_right = 2
+		inner.add_child(notch)
+
+
+## From set_defend: {next: "Next: ..." during setup} and {boss: {name, hp, max}} while a boss is out.
+func _defend_extra(d: Dictionary) -> void:
+	if _defend_next == null:
+		_build_defend_extra()
+	var nxt := str(d.get("next", ""))
+	_defend_next.text = nxt
+	_defend_next.visible = nxt != ""
+	var b: Dictionary = d.get("boss", {})
+	if b.is_empty():
+		_boss_panel.visible = false
+		_boss_hp = -1.0
+		return
+	_boss_panel.visible = _candy_panel.visible
+	_boss_name.text = str(b.get("name", "Boss"))
+	var hp := float(b.get("hp", 0.0))
+	var f := clampf(hp / maxf(1.0, float(b.get("max", 1.0))), 0.0, 1.0)
+	_boss_fill.anchor_right = f
+	_boss_fill.offset_right = -3.0 if f > 0.01 else 0.0
+	if _boss_hp < 0.0 or f > _boss_trail_f:
+		_boss_trail_f = f
+	elif f < _boss_trail_f:
+		# The pale chunk just lost drains after the fill (a tween per update would stack: ease it here).
+		_boss_trail_f = maxf(f, _boss_trail_f - 0.02)
+	_boss_trail.anchor_right = _boss_trail_f
+	_boss_trail.offset_right = -3.0 if _boss_trail_f > 0.01 else 0.0
+	_boss_fill.color = Color(0.86, 0.38, 1.0).lerp(Color(1, 1, 1), 0.5) if _boss_hp >= 0.0 and hp < _boss_hp else Color(0.86, 0.38, 1.0)
+	_boss_hp = hp
 
 
 ## The Town Hall: a little columned hall with a pediment and steps (the mode card and the HUD).
@@ -545,6 +662,210 @@ func _hall_image() -> Image:
 				c = stone if (y - 50) % 3 != 2 else shade
 			img.set_pixel(x, y, c)
 	return img
+
+
+# ---------------------------------------------------------------- Defend Town Hall: helpers
+## The role icons (as over the helpers' heads): footprints (Follow), a spanner (Crew), a bucket (Collect).
+func _role_icon(role: int) -> Texture2D:
+	if _role_tex.is_empty():
+		for r in 3:
+			_role_tex.append(ImageTexture.create_from_image(_role_image(r)))
+	return _role_tex[clampi(role, 0, 2)]
+
+
+func _role_image(role: int) -> Image:
+	var s := 64
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var rims := [TEAL, DEFEND_GOLD, ORANGE]
+	var rim: Color = rims[role]
+	var navy := Color(0.07, 0.08, 0.2, 0.92)
+	var ink := Color(0.25, 0.12, 0.2)
+	for y in s:
+		for x in s:
+			var p := Vector2(x + 0.5, y + 0.5)
+			var r := p.distance_to(Vector2(32, 32))
+			var c := Color(0, 0, 0, 0)
+			if r < 30.5:
+				c = rim if r > 27.0 else navy
+			var fg := false
+			var col := CREAM
+			var dark := false
+			if role == 0:
+				for o: Vector2 in [Vector2(24, 38), Vector2(40, 24)]:
+					var q := (p - o).rotated(-0.25)
+					var h := (p - (o + Vector2(2.3, 11.5).rotated(0.25))).rotated(-0.25)
+					fg = fg or Vector2(q.x / 5.2, q.y / 8.0).length() < 1.0 or Vector2(h.x / 4.0, h.y / 3.6).length() < 1.0
+				col = Color(0.75, 1.0, 0.92)
+			elif role == 1:
+				var a := Vector2(20, 45)
+				var b := Vector2(38, 27)
+				var head := Vector2(41, 23)
+				var ab := b - a
+				var t := clampf((p - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+				var jaw := (p - head).rotated(PI * 0.25)
+				fg = ((a + ab * t).distance_to(p) < 4.2 or p.distance_to(head) < 9.5) and not (jaw.y < -1.0 and absf(jaw.x) < 3.6)
+				dark = p.distance_to(a) < 1.8
+				col = Color(1.0, 0.86, 0.5)
+			else:
+				var t := (p.y - 27.0) / 19.0
+				var half := 14.0 - 3.5 * t
+				var body := t >= 0.0 and t <= 1.0 and absf(p.x - 32.0) < half
+				var handle := absf(p.distance_to(Vector2(32, 28)) - 11.0) < 1.6 and p.y < 27.0
+				var lip := body and t < 0.14
+				fg = body or handle
+				col = CREAM if handle else (Color(1.0, 0.78, 0.45) if lip else Color(1.0, 0.55, 0.18))
+				var eye := body and not lip and (p.distance_to(Vector2(27, 34)) < 2.4 or p.distance_to(Vector2(37, 34)) < 2.4)
+				var mouth := body and absf(p.y - 40.5 - 0.04 * (p.x - 32.0) * (p.x - 32.0)) < 1.3 and absf(p.x - 32.0) < 6.5
+				dark = eye or mouth
+			if fg and r < 27.0:
+				c = ink if dark else col
+			img.set_pixel(x, y, c)
+	return img
+
+
+## The helper roster (section 11), bottom left: each helper's role icon, name and, for a collector, its bucket.
+func _build_roster() -> void:
+	_roster_panel = _pill(DEFEND_GOLD, 18)
+	_roster_panel.anchor_top = 1.0
+	_roster_panel.anchor_bottom = 1.0
+	_roster_panel.offset_left = 28
+	_roster_panel.offset_bottom = -92
+	_roster_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_roster_panel.visible = false
+	_roster_list = VBoxContainer.new()
+	_roster_list.add_theme_constant_override("separation", 2)
+	_roster_panel.add_child(_roster_list)
+
+
+## [{name, role (0 follow, 1 crew, 2 collect), carry, cap, spooked}], sent when it changes.
+func set_helpers(list: Array) -> void:
+	for c in _roster_list.get_children():
+		c.queue_free()
+	_roster_on = not list.is_empty()
+	_roster_panel.visible = _roster_on and _candy_panel.visible
+	var head := _label(15, Color(1.0, 0.85, 0.55, 0.9))
+	_prompt(head, "Helpers   Whistle {whistle}")
+	_roster_list.add_child(head)
+	for h: Dictionary in list:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(_icon(_role_icon(int(h.get("role", 0))).get_image(), 30))
+		var n := _label(19, CREAM)
+		n.text = str(h.get("name", ""))
+		row.add_child(n)
+		if int(h.get("role", 0)) == 2:
+			var c := _label(18, ORANGE if int(h.get("carry", 0)) < int(h.get("cap", 20)) else Color(1.0, 0.6, 0.4))
+			c.text = "%d/%d" % [int(h.get("carry", 0)), int(h.get("cap", 20))]
+			row.add_child(c)
+		if bool(h.get("spooked", false)):
+			var sp := _label(18, Color(0.75, 0.9, 1.0))
+			sp.text = "spooked!"
+			row.add_child(sp)
+		_roster_list.add_child(row)
+
+
+## Defend Town Hall's Helpers tab in the hall menu (open_shop with `helpers`): the six costume kids on a little
+## stage, each tile with its state and price. kids: [{id, name, state (hire / full / hired / unlock / locked),
+## status, desc, enabled}]; info: {hired, room, price, waves, cap}; previews: a model per kid (a silhouette when
+## locked).
+func _helpers_tab(list: VBoxContainer, kids: Array, info: Dictionary, previews: Array, focus_id: String) -> void:
+	var tiles := _build_helpers_panel(list, kids, info, previews)
+	var first: Button = null
+	var wanted: Button = null
+	for b in tiles:
+		if str(b.get_meta("id")) == focus_id:
+			wanted = b
+		if first == null and not b.disabled:
+			first = b
+	if first == null and not tiles.is_empty():
+		first = tiles[0]
+	var close := _finish_menu(list, wanted if wanted else first)
+	const COLS := 3
+	var n := tiles.size()
+	for i in n:
+		var b := tiles[i]
+		if i % COLS > 0:
+			b.focus_neighbor_left = b.get_path_to(tiles[i - 1])
+		if i % COLS < COLS - 1 and i + 1 < n:
+			b.focus_neighbor_right = b.get_path_to(tiles[i + 1])
+		if i >= COLS:
+			b.focus_neighbor_top = b.get_path_to(tiles[i - COLS])
+		b.focus_neighbor_bottom = b.get_path_to(tiles[i + COLS] if i + COLS < n else close)
+		b.focus_next = b.get_path_to(tiles[i + 1] if i + 1 < n else close)
+		if i > 0:
+			b.focus_previous = b.get_path_to(tiles[i - 1])
+	if n > 0:
+		close.focus_neighbor_top = close.get_path_to(tiles[n - 1])
+		close.focus_previous = close.get_path_to(tiles[n - 1])
+
+
+## Fills `parent` with the Helpers panel (the room line, the stage, the grid of kids) and returns the tiles.
+## A tile's press emits helper_pick(id): the game hires an unlocked kid, or unlocks a costume it can.
+func _build_helpers_panel(parent: Control, kids: Array, info: Dictionary, previews: Array) -> Array[Button]:
+	var line := _label(19, Color(1.0, 0.85, 0.55))
+	line.text = "Hired %d of %d   Next hire %d candy   Waves cleared in total: %d   Carry %d" % [
+		int(info.get("hired", 0)), int(info.get("room", 2)), int(info.get("price", 80)), int(info.get("waves", 0)), int(info.get("cap", 20))]
+	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	parent.add_child(line)
+	var screen_h := get_viewport().get_visible_rect().size.y
+	var pivot := _preview_stage(parent, 2.7, clampf(screen_h * 0.24, 140.0, 250.0))
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	var center := CenterContainer.new()
+	center.add_child(grid)
+	parent.add_child(center)
+	var tiles: Array[Button] = []
+	for i in kids.size():
+		var k: Dictionary = kids[i]
+		var b := _helper_tile(k, Vector2(316, 120))
+		var id := str(k["id"])
+		b.set_meta("id", id)
+		b.pressed.connect(func(): helper_pick.emit(id))
+		grid.add_child(b)
+		tiles.append(b)
+		var prev: Node3D = previews[i] if i < previews.size() else null
+		if prev:
+			prev.visible = false
+			pivot.add_child(prev)
+		b.focus_entered.connect(func():
+			for c in pivot.get_children():
+				c.visible = c == prev)
+	return tiles
+
+
+func _helper_tile(k: Dictionary, tile_size: Vector2) -> Button:
+	var b := _menu_button()
+	b.custom_minimum_size = tile_size
+	b.disabled = not bool(k.get("enabled", false))
+	b.focus_mode = Control.FOCUS_ALL # (locked and unaffordable kids stay browsable: their stage, their hint)
+	b.mouse_entered.connect(b.grab_focus)
+	var state := str(k.get("state", "locked"))
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.offset_left = 16
+	v.offset_right = -16
+	v.offset_top = 10
+	v.offset_bottom = -8
+	v.add_theme_constant_override("separation", 3)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	var title := _display_label(24, Color(0.6, 0.58, 0.75) if state == "locked" else (TEAL if state == "hired" else CREAM))
+	title.text = str(k.get("name", ""))
+	v.add_child(title)
+	var colors := {"hire": ORANGE, "unlock": DEFEND_GOLD, "hired": TEAL, "full": Color(0.7, 0.7, 0.82), "locked": Color(0.7, 0.66, 0.9)}
+	var st := _label(20, colors.get(state, CREAM) if not (b.disabled and state in ["hire", "unlock"]) else Color(0.6, 0.6, 0.72))
+	st.text = str(k.get("status", ""))
+	v.add_child(st)
+	var d := _label(15, Color(0.82, 0.82, 1.0, 0.85))
+	d.text = str(k.get("desc", ""))
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.custom_minimum_size = Vector2(tile_size.x - 32.0, 0)
+	d.max_lines_visible = 2
+	v.add_child(d)
+	return b
 
 
 func banner(title: String, sub: String) -> void:
@@ -595,13 +916,17 @@ func fade(on: bool) -> void:
 ## items: {id, name, status, desc, enabled}, shown as a grid of tiles on every tab. previews: a
 ## Node3D (or null) per item, turning on a little stage while its tile has focus; stage is the stage
 ## camera's distance (0: no stage).
-func open_shop(items: Array, wallet: int, tab := 0, tabs: Array = [], previews: Array = [], stage := 0.0, focus_id := "", title := "Candy Shop") -> void:
+func open_shop(items: Array, wallet: int, tab := 0, tabs: Array = [], previews: Array = [], stage := 0.0, focus_id := "", title := "Candy Shop", helpers := {}) -> void:
 	var list := _open_menu(title, "You have %d candy" % wallet, ORANGE)
 	_menu_kind = "shop"
 	_menu.offset_left = -530
 	_menu.offset_right = 530
 	if tabs.size() > 1:
 		list.add_child(_tab_row(tabs, tab))
+	if not helpers.is_empty():
+		# Defend Town Hall's Helpers tab: the kids on their stage instead of the item grid.
+		_helpers_tab(list, helpers.get("kids", []), helpers.get("info", {}), previews, focus_id)
+		return
 	# Fit the whole menu on screen: the stage and the tiles share what's left after the title, tabs
 	# and close button (about 290 px with margins).
 	var screen_h := get_viewport().get_visible_rect().size.y
@@ -1157,6 +1482,8 @@ func _set_play_hud(on: bool) -> void:
 	if _defend_panel:
 		_area_panel.visible = on and not _defend_on # (Defend Town Hall: its own panel instead of the area goals)
 		_defend_panel.visible = on and _defend_on
+	if _roster_panel:
+		_roster_panel.visible = on and _roster_on
 	# No controls line in trailer and screenshot runs (scripted): it clutters the gameplay clips.
 	_hint.visible = on and bool(Settings.get_value("gameplay", "hint")) and not Settings.scripted
 	if on:

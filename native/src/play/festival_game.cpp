@@ -139,6 +139,7 @@ void FestivalGame::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_on_pause_choice", "choice"), &FestivalGame::on_pause_choice);
 	ClassDB::bind_method(D_METHOD("_on_travel", "index"), &FestivalGame::on_travel);
 	ClassDB::bind_method(D_METHOD("_on_menu_closed"), &FestivalGame::on_menu_closed);
+	ClassDB::bind_method(D_METHOD("_on_helper_pick", "id"), &FestivalGame::on_helper_pick); // Defend Town Hall's Helpers panel
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "seed"), "set_seed", "get_seed");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lightning"), "set_lightning", "get_lightning");
 	ADD_SIGNAL(MethodInfo("world_started", PropertyInfo(Variant::INT, "seed")));
@@ -520,6 +521,9 @@ void FestivalGame::_ready() {
 		}
 		if (hud_->has_signal("menu_closed")) {
 			hud_->connect("menu_closed", Callable(this, "_on_menu_closed"));
+		}
+		if (hud_->has_signal("helper_pick")) {
+			hud_->connect("helper_pick", Callable(this, "_on_helper_pick"));
 		}
 	}
 	if (sky_) {
