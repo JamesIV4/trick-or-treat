@@ -67,6 +67,11 @@
 //             avenue (the shockwave, not its feet), a Mummy wraps a Blaster, a Spider leaps a Snap Trap on its way
 //             (the trap never springs), a Ghost walks straight through a Hay Barricade across its way (never hitting
 //             it), and the Ghosts' field runs through the hedges.
+//   catalogue, catalogue_look  phase 5's other nine (festival_defend_catalogue_test.cpp), on the crescent map.
+//   busy_look (windowed) wave 10 with all thirteen defenses by the boss's avenue and The Wrapped One in among them.
+//   sfx       the sounds (docs/design/defend-sfx.md) through the test's recording hook (defend_sfx_heard_): a scripted
+//             wave 1 (a Snap Trap and a Blaster on a lane, a helper hired) plays wave_start, trap_slam, blaster_shot,
+//             hall_hit, wave_clear, def_place and helper_hire. Every test prints the names it played (DEFEND_SFX).
 //
 // The Defend profile goes to user://defend_profile_test_<name>_<checkout hash>.cfg (deleted first and after), never
 // the player's own, and never a file another test or another worktree's run is using.
@@ -438,6 +443,16 @@ void FestivalGame::defend_test_step(float dt) {
 		UtilityFunctions::print("DEFEND_TEST check ", ok ? "OK   " : "FAIL ", what);
 	};
 	const auto finish = [&]() {
+		{
+			// The sounds this run played (defend_sfx's names, sorted, with their counts): which are exercised where.
+			Array names = defend_sfx_heard_.keys();
+			names.sort();
+			String heard;
+			for (int i = 0; i < names.size(); ++i) {
+				heard += vformat("%s%s %d", i ? ", " : "", String(names[i]), int(defend_sfx_heard_[names[i]]));
+			}
+			UtilityFunctions::print(vformat("DEFEND_SFX %s: %d names: %s", T.name, int(names.size()), heard));
+		}
 		UtilityFunctions::print(vformat("DEFEND_TEST %s done: %d checks, %d failures", T.name, T.checks, T.failures));
 		Engine::get_singleton()->set_time_scale(1.0);
 		const int code = T.failures == 0 ? 0 : 1;
@@ -1577,6 +1592,12 @@ void FestivalGame::defend_test_step(float dt) {
 				finish();
 				return;
 			}
+		}
+		return;
+	}
+	if (T.name == "catalogue" || T.name == "catalogue_look" || T.name == "busy_look") { // (phase 5: festival_defend_catalogue_test.cpp)
+		if (defend_catalogue_test(T.name, dt, check)) {
+			finish();
 		}
 		return;
 	}
@@ -3616,7 +3637,162 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name, " (plumbing, siege, map, build, look, tiers, roles, night, march, lineup, crew, hooks, helpers)");
+	if (T.name == "sfx") {
+		// The sounds (docs/design/defend-sfx.md) through the recording hook (defend_sfx_heard_ counts every name
+		// defend_sfx plays under a test): a scripted wave 1 on the real map. A Blaster and a Snap Trap placed on a
+		// lane, a helper hired, the wave started; a held target for the Blaster and a Gremlin on the trap; the wave's
+		// own monsters hit the hall (it cannot fall) and are popped once they have, so the wave clears.
+		Engine::get_singleton()->set_time_scale(T.phase == 2 ? 3.0 : 1.0);
+		player_->set_bot(true);
+		player_->bot_input(Vector3(), false, false, false);
+		const auto heard = [&](const char *n) { return int(defend_sfx_heard_.get(String(n), 0)); };
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				D.ignore_player = true;
+				D.invulnerable = true;
+				wallet_ = 5000;
+				defend_sfx_heard_.clear();
+				player_->teleport(D.kid + Vector3(0, 0.3f, 0), D.kid_yaw);
+				// A lane: the flow field's walk in from the first spawn point; the trap 14 m (of walking) out from the hall.
+				Vector3 p = D.spawns[0], prev = p;
+				for (int i = 0; i < 2000 && D.flow.distance(p) > 14.0f; ++i) {
+					const Vector3 q = D.flow.next(p, D.hall);
+					Vector3 st = q - p;
+					st.y = 0.0f;
+					if (st.length() < 0.05f) {
+						break;
+					}
+					prev = p;
+					p += st.normalized() * Math::min(0.5f, st.length());
+				}
+				Vector3 dir = p - prev;
+				dir.y = 0.0f;
+				dir = dir.length() > 0.01f ? dir.normalized() : D.fwd;
+				const Vector3 side(-dir.z, 0.0f, dir.x);
+				const float yaw = std::atan2(dir.x, dir.z);
+				DefendKitItem trap;
+				trap.kind = DefenseKind::SnapTrap;
+				trap.spent = defense_def(trap.kind).cost;
+				DefendItem *tr = defend_place(trap, Vector3(p.x, defend_surface(p.x, p.z, p.y), p.z), yaw);
+				T.trap_id = tr ? tr->id : -1;
+				T.trap_at = p;
+				// The Blaster beside the lane, on the first spot the placement rules take.
+				T.blaster_id = -1;
+				for (float off : { 5.0f, -5.0f, 7.0f, -7.0f, 9.0f, -9.0f }) {
+					Vector3 at;
+					String why;
+					bool slid = false;
+					if (T.blaster_id < 0 && defend_validate(int(DefenseKind::Blaster), p + side * off, yaw, true, at, why, slid)) {
+						DefendKitItem b;
+						b.kind = DefenseKind::Blaster;
+						b.spent = defense_def(b.kind).cost;
+						if (DefendItem *bl = defend_place(b, at, yaw)) {
+							T.blaster_id = bl->id;
+							T.blaster_at = at;
+						}
+					}
+				}
+				String why;
+				const bool hired = D.hire("dragon_kid", &why);
+				check(T.trap_id > 0 && T.blaster_id > 0 && hired, vformat("a Snap Trap on the lane %.1f m from the hall, a Blaster beside it, a helper hired %s", flat_distance_xz(p, D.hall), why));
+				defend_start_wave(false);
+				// A held target for the Blaster (sturdy), and a Gremlin right on the trap.
+				T.dummy = defend_spawn_monster(MonsterType::PumpkinHopper, MonsterTier::Huge, T.blaster_at + dir * 6.0f);
+				if (T.dummy) {
+					T.dummy->siege_set_hp(1e6f);
+					T.dummy->siege_hold(true);
+				}
+				if (Monster *g = defend_spawn_monster(MonsterType::Gremlin, MonsterTier::Normal, p)) {
+					g->siege_hold(true);
+				}
+				T.hits0 = D.hall_hits;
+				T.t0 = T.t;
+				T.phase = 1;
+				return;
+			}
+			case 1:
+			case 2: {
+				Defend &D = *defend_;
+				T.phase = 2; // (3x time from here)
+				if (T.dummy && heard("blaster_shot") > 0 && T.t - T.t0 > 3.0f) {
+					T.dummy->vanish(); // (it has done its job)
+					T.dummy = nullptr;
+				}
+				// The wave's monsters that reached the hall are popped once one has landed a hit (it cannot fall).
+				if (D.hall_hits > T.hits0) {
+					for (Monster *m : std::vector<Monster *>(D.alive)) {
+						if (m->target_alive() && m != T.dummy && m->siege_reached_at() >= 0.0f) {
+							m->vanish();
+						}
+					}
+				}
+				if (D.phase == Defend::WAVE && T.t - T.t0 < 240.0f) {
+					return;
+				}
+				check(D.phase == Defend::CLEAR || D.phase == Defend::SETUP, vformat("the scripted wave cleared (phase %d, %.0f s)", int(D.phase), T.t - T.t0));
+				static const char *WANT[] = { "wave_start", "trap_slam", "blaster_shot", "hall_hit", "wave_clear", "def_place", "helper_hire" };
+				String missing;
+				for (const char *n : WANT) {
+					missing += heard(n) > 0 ? String() : String(" ") + n;
+				}
+				check(missing.is_empty(), vformat("these sounds fired: wave_start %d, trap_slam %d, blaster_shot %d, hall_hit %d, wave_clear %d, def_place %d, helper_hire %d%s",
+												heard("wave_start"), heard("trap_slam"), heard("blaster_shot"), heard("hall_hit"), heard("wave_clear"), heard("def_place"), heard("helper_hire"),
+												missing.is_empty() ? String() : String(" (missing:") + missing + ")"));
+				check(heard("hall_door") > 0 && heard("trap_click") > 0 && heard("night_bell") >= 2,
+						vformat("with them: the hall door (%d), the trap's click (%d), the first hit's two bells (%d)", heard("hall_door"), heard("trap_click"), heard("night_bell")));
+				// The alarm loop: the hall under 25% (it starts), repaired (it stops; only the start is counted).
+				D.invulnerable = false;
+				D.hall_hp = 0.2f * D.hall_max;
+				T.phase = 3;
+				T.t0 = T.t;
+				return;
+			}
+			case 3: {
+				Defend &D = *defend_;
+				if (T.t - T.t0 < 0.5f) {
+					return;
+				}
+				const bool on = D.alarm_on && heard("hall_alarm") == 1;
+				D.hall_hp = D.hall_max;
+				T.hits0 = heard("hall_alarm");
+				check(on, vformat("the hall at 20%%: the alarm loop is on (%d)", heard("hall_alarm")));
+				// A refused placement: a Blaster in the kit, build mode, the ghost pushed into the hall's own body.
+				wallet_ = 5000;
+				on_purchase("def:0");
+				if (hud_ && menu_open_) {
+					hud_->call("_close_menu", true);
+				}
+				const Vector3 stand = D.layout.door_pos + D.fwd * 1.2f;
+				player_->teleport(Vector3(stand.x, D.layout.hall_center.y + D.layout.porch_height + 0.3f, stand.z), std::atan2(-D.fwd.x, -D.fwd.z));
+				defend_build_enter(true);
+				T.phase = 4;
+				T.t0 = T.t;
+				return;
+			}
+			case 4: {
+				Defend &D = *defend_;
+				if (T.t - T.t0 < 1.0f) {
+					return;
+				}
+				check(!D.alarm_on && heard("hall_alarm") == T.hits0, "repaired, the alarm stops");
+				check(D.build && !D.ghost_ok && heard("def_invalid") > 0, vformat("a red ghost (%s) plays def_invalid (%d)", D.ghost_why, heard("def_invalid")));
+				defend_build_enter(false);
+				finish();
+				return;
+			}
+		}
+		return;
+	}
+	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name,
+			" (plumbing, siege, map, build, look, tiers, roles, night, march, lineup, crew, hooks, helpers, catalogue, catalogue_look, busy_look, sfx)");
 	check(false, "a known test");
 	finish();
 }

@@ -40,6 +40,7 @@ class RideOnCar;
 struct Area;
 struct DefendGroup;
 struct DefendItem;
+struct DefendShot;
 struct DefendKitItem;
 
 class FestivalGame : public godot::Node3D {
@@ -341,6 +342,33 @@ private:
 	void defend_make_door();
 	void defend_roster(bool force);
 	void on_helper_pick(godot::String id); // hud.gd: a kid's button in the Helpers panel (hire or unlock)
+	// Phase 5 (festival_defend_catalogue.cpp): the other nine defenses in the field (Spark Coil, Gumball Mortar,
+	// Moonbeam Lantern, Taffy Patch, Boing Pad, Pumpkin Mine, Scarecrow Decoy, Boo Balloon, Porch Lantern).
+	void defend_catalogue_init(DefendItem &it); // after placing or upgrading (the Boing Pad's bounce, the lantern's ring)
+	void defend_catalogue_fx(float dt); // before the items: Porch Lantern buffs, arcs, flung monsters landing
+	void defend_catalogue_step(DefendItem &it, float dt); // one of the nine, each frame
+	bool defend_turret_track(DefendItem &it, float dt, bool sticky); // pick, aim; true: fire now
+	float defend_turret_range(const DefendItem &it) const; // with the porch's and a Porch Lantern's bonus
+	float defend_turret_rate(const DefendItem &it) const; // shots a second: manned (kid or crew), Porch Lantern, goo
+	bool defend_turret_can_hit(const DefendItem &it, const Monster *m) const;
+	void defend_spark_discharge(DefendItem &it);
+	void defend_mortar_fire(DefendItem &it);
+	bool defend_mortar_step(DefendShot &s, float dt); // a shell in flight: true when it burst
+	void defend_decoy_hit(DefendItem &it, float damage, const godot::Vector3 &from);
+	bool defend_taunt(const godot::Vector3 &pos, int &id, godot::Vector3 &point);
+	godot::Vector3 defend_up_path(const godot::Vector3 &from, float metres) const; // back up the path (the flow field uphill)
+	void defend_arc(const godot::Vector3 &a, const godot::Vector3 &b);
+	// Sound (docs/design/defend-sfx.md; festival_defend.cpp): every Defend sound goes through these. audio.gd's play_sfx
+	// (its default gap and jitter), play_limited (an explicit gap), set_loop (called on a change of state), stop_loops.
+	// Under a --defend-test each name is also counted in defend_sfx_heard_ (the whole run, every night of it).
+	godot::Dictionary defend_sfx_heard_;
+	void defend_sfx(const char *name, float pitch = 1.0f, float volume_db = 0.0f);
+	void defend_sfx_limited(const char *name, float min_gap, float pitch = 1.0f, float volume_db = 0.0f);
+	void defend_loop(const char *name, bool on);
+	void defend_stop_loops();
+	void defend_sound_step(float dt); // the hall alarm and moonbeam loops; Big, Huge and boss footfalls
+	// --defend-test=catalogue and catalogue_look (festival_defend_catalogue_test.cpp): true when finished.
+	bool defend_catalogue_test(const godot::String &name, float dt, const std::function<void(bool, const godot::String &)> &check);
 	struct DefendTest;
 	DefendTest *defend_test_ = nullptr;
 	void defend_test_start(const godot::String &name);

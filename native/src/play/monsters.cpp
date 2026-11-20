@@ -395,6 +395,15 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 			foe_block_ = id;
 			block_pt_ = bp;
 		}
+		// Phase 5: else a Scarecrow Decoy taunting it (ground monsters, never a boss, never while scared).
+		// (role flags: Bats and Ghosts float past it the way they pass barricades)
+		taunted_ = false;
+		if (foe_block_ < 0 && foe_hall_ && !siege_->party && siege_->taunt && !t.flying && !role().ignores_barricades && !is_boss() && fear_t_ <= 0.0f &&
+				siege_->taunt(pos, id, bp)) {
+			foe_block_ = id;
+			block_pt_ = bp;
+			taunted_ = true;
+		}
 	}
 	if (foe_turret_) {
 		return turret_;
@@ -694,6 +703,12 @@ void Monster::physics_step(double delta) {
 		if (is_boss() && !dead_ && !siege_->party && state_ != State::Rise) {
 			siege_abilities(dt, pos);
 		}
+		if (fear_t_ > 0.0f) {
+			fear_t_ -= dt;
+			if (state_ == State::Windup) {
+				set_state(State::Roam); // (scared out of its wind-up)
+			}
+		}
 	}
 
 	switch (state_) {
@@ -750,6 +765,12 @@ void Monster::physics_step(double delta) {
 					if (is_on_floor() && !t.flying && rng_.chance(Math::min(1.0f, dt * 1.2f))) {
 						v.y = 4.2f; // the monsters celebrate
 					}
+				} else if (hold_) {
+					go = Vector3(); // (tests and stills)
+				} else if (fear_t_ > 0.0f) {
+					go = fear_to_ - pos; // a Boo Balloon: run back up the path
+				} else if (taunted_ && foe_block_ >= 0 && dist > standoff) {
+					go = player - pos; // a decoy: straight at it
 				} else if (dist > standoff) {
 					// A boss walks its avenue (a polyline to the hall), every other monster the flow field.
 					while (avenue_i_ < avenue_.size()) {
@@ -892,6 +913,9 @@ void Monster::physics_step(double delta) {
 			if (siege_ && sticky_ && (t.attack == MonsterTuning::HOP || t.attack == MonsterTuning::POUNCE)) {
 				in_range = false; // sticky goop: no leaping
 			}
+			if (siege_ && (hold_ || fear_t_ > 0.0f || fling_)) {
+				in_range = false; // (held, scared or flung: no attacks)
+			}
 			if (state_ == State::Roam && cooldown_ <= 0.0f && in_range && std::abs(to.y) < 3.0f) {
 				set_state(State::Windup);
 				if (world_->event) {
@@ -914,7 +938,7 @@ void Monster::physics_step(double delta) {
 			v.y = (ty - pos.y) * 3.0f;
 		}
 	} else {
-		if (state_ != State::Attack || t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::CHARGE) {
+		if (!fling_ && (state_ != State::Attack || t.attack == MonsterTuning::LUNGE || t.attack == MonsterTuning::GRAB || t.attack == MonsterTuning::CHARGE)) {
 			if (state_ != State::Attack) {
 				Vector3 h(v.x, 0, v.z);
 				if (t.hops && state_ == State::Roam) {
@@ -941,6 +965,15 @@ void Monster::physics_step(double delta) {
 	knock_ = Vector3();
 	set_velocity(v);
 	move_and_slide();
+	if (fling_) {
+		// A Boing Pad's fling: down again (or stuck on something on the way) ends it.
+		fling_age_ += dt;
+		if ((fling_age_ > 0.15f && is_on_floor()) || fling_age_ > 3.0f) {
+			fling_ = false;
+			Vector3 lv = get_velocity();
+			set_velocity(Vector3(lv.x * 0.2f, lv.y, lv.z * 0.2f));
+		}
+	}
 	// For the animator only: how hard it is speeding up, stopping or being knocked (smoothed).
 	if (dt > 0.0f) {
 		accel_ = anim::damp(accel_, (get_velocity() - v_before) / dt, 0.05f, dt);
@@ -1143,6 +1176,26 @@ void Monster::siege_stun(float seconds) {
 			return;
 		}
 		stun_t_ = Math::max(stun_t_, seconds);
+	}
+}
+
+void Monster::siege_fling(const Vector3 &vel) {
+	if (siege_ && !dead_ && !tuning(type_).flying) {
+		fling_ = true;
+		fling_age_ = 0.0f;
+		stun_t_ = 0.0f;
+		knock_ = Vector3();
+		set_velocity(vel);
+		if (state_ != State::Dying && state_ != State::Rise) {
+			set_state(State::Hurt);
+		}
+	}
+}
+
+void Monster::siege_fear(const Vector3 &to, float seconds) {
+	if (siege_ && !dead_) {
+		fear_to_ = to;
+		fear_t_ = Math::max(fear_t_, seconds);
 	}
 }
 

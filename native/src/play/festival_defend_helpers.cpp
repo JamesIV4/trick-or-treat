@@ -177,10 +177,9 @@ std::vector<CrewJob> FestivalGame::Defend::crew_jobs(Vector3 near, float radius,
 		} else if (it.turret() && !it.manned && it.model.seat) {
 			j.kind = 2;
 			j.pos = it.model.seat->get_global_position();
-			const float range = defend_range(it.kind, it.tier, it.porch);
+			// (the monsters it could hit now: its range with the porch and a Porch Lantern, the mortar's minimum, flyers)
 			for (const Monster *m : alive) {
-				const bool reach = defense_def(it.kind).hits_flyers || !m->role().ignores_traps; // (goop: ground monsters only)
-				j.priority += m->target_alive() && reach && flat_distance(m->get_global_position(), it.pos) <= range ? 1 : 0;
+				j.priority += game->defend_turret_can_hit(it, m) ? 1 : 0;
 			}
 		} else {
 			continue;
@@ -366,7 +365,8 @@ bool FestivalGame::Defend::hire(const String &costume, String *why) {
 	d.post = layout.door_pos + fwd * DOOR_OUT;
 	helpers.push_back(d);
 	door_hold = 2.4f;
-	game->call_audio("play_purchase");
+	game->defend_sfx("helper_hire");
+	game->defend_sfx("hall_door"); // (the doors swing open for it)
 	game->popup(layout.door_pos + Vector3(0, 3.2f, 0), vformat("%s joins you!", c->name), Color(1.0f, 0.9f, 0.6f), 1.3f, 1.8f);
 	Array t;
 	t.push_back(vformat("The %s joins you! Press {interact} by a helper to give them a job, {whistle} calls everyone.", c->name));
@@ -702,7 +702,7 @@ void FestivalGame::defend_helper_think(int i, float dt) {
 							H.carry = 0;
 							H.banking = false;
 							h->cheer(8);
-							call_audio("play_treats");
+							defend_sfx("helper_bank");
 						}
 						break;
 					}
@@ -781,7 +781,7 @@ void FestivalGame::defend_helper_hit(int i, const Vector3 &from) {
 	H.spooks++;
 	h->look(Vector3(), 0.0f);
 	h->flinch(from);
-	call_audio("play_hurt");
+	defend_sfx("helper_yelp", H.costume == "kid_skeleton" ? 0.9f : H.costume == "kid_ghost" ? 1.1f : 1.0f); // (a per-costume voice)
 	popup(pos + Vector3(0, 2.3f, 0), YELPS[H.spooks % 4], Color(0.8f, 0.92f, 1.0f), 1.3f, 1.2f);
 	if (Vfx *v = Vfx::get()) {
 		v->sparkles(pos + Vector3(0, 1.0f, 0), Color(0.8f, 0.9f, 1.0f), 12, 2.5f, 0.8f, 1.0f);
@@ -811,7 +811,7 @@ void FestivalGame::defend_whistle() {
 			H.whistle_role = -1;
 		}
 	}
-	call_audio("play_teleport");
+	defend_sfx("whistle");
 	camera_->shake(0.05f);
 	popup(player_->get_global_position() + Vector3(0, 2.0f, 0), D.whistled ? String("Everyone, to me!") : String("Back to work!"), Color(0.75f, 1.0f, 0.9f), 1.3f, 1.4f);
 	if (Vfx *v = Vfx::get()) {

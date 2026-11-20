@@ -161,6 +161,10 @@ void FestivalGame::defend_begin(int64_t seed) {
 			if (d < 30.0f) {
 				camera_->shake(0.35f * (1.0f - d / 30.0f));
 			}
+			if (defend_) {
+				defend_->footfalls++;
+				defend_sfx("boss_step", 0.85f, 2.0f); // (King Pumpkin's landings: deeper, louder)
+			}
 		}
 		monster_event(e, p);
 	};
@@ -176,6 +180,8 @@ void FestivalGame::defend_begin(int64_t seed) {
 			defend_blocker_hit(id, damage, type, from);
 		}
 	};
+	// Phase 5: Scarecrow Decoys taunt ground monsters near them (their hits come through hit_blocker).
+	D.siege.taunt = [this](const Vector3 &pos, int &id, Vector3 &point) { return defend_ && defend_taunt(pos, id, point); };
 	D.setup_id = 1;
 	defend_monsters_begin(); // phase 5: the role and boss hooks, the health bars' material
 	defend_helpers_begin(); // phase 4: the helpers (monsters swing at them too)
@@ -209,8 +215,114 @@ void FestivalGame::defend_stop() {
 			player_->set_input_enabled(true);
 		}
 	}
+	// Leaving the mode (or a fresh night): the alarm and the hum fade out. (At _exit_tree the audio node has left
+	// the tree already and stops every player itself: it can make no fade tween then.)
+	if (audio_ && audio_->is_inside_tree()) {
+		defend_stop_loops();
+	}
 	delete defend_;
 	defend_ = nullptr;
+}
+
+// ---------------------------------------------------------------- sound (docs/design/defend-sfx.md)
+// Non-positional, as every sound in the game; audio.gd's per-name gap does the throttling, so these fire on every
+// event. Under a --defend-test each name is counted first (FestivalGame::defend_sfx_heard_, kept across a fresh night: the sfx check, and the list of sounds
+// a test run played), whether or not an audio node is there to play it.
+void FestivalGame::defend_sfx(const char *name, float pitch, float volume_db) {
+	if (defend_test_) {
+		const String n(name);
+		defend_sfx_heard_[n] = int(defend_sfx_heard_.get(n, 0)) + 1;
+	}
+	Array a;
+	a.push_back(String(name));
+	a.push_back(pitch);
+	a.push_back(volume_db);
+	call_audio("play_sfx", a);
+}
+
+void FestivalGame::defend_sfx_limited(const char *name, float min_gap, float pitch, float volume_db) {
+	if (defend_test_) {
+		const String n(name);
+		defend_sfx_heard_[n] = int(defend_sfx_heard_.get(n, 0)) + 1;
+	}
+	Array a;
+	a.push_back(String(name));
+	a.push_back(min_gap);
+	a.push_back(pitch);
+	a.push_back(volume_db);
+	call_audio("play_limited", a);
+}
+
+void FestivalGame::defend_loop(const char *name, bool on) {
+	if (defend_test_ && on) {
+		const String n(name);
+		defend_sfx_heard_[n] = int(defend_sfx_heard_.get(n, 0)) + 1;
+	}
+	Array a;
+	a.push_back(String(name));
+	a.push_back(on);
+	call_audio("set_loop", a);
+}
+
+void FestivalGame::defend_stop_loops() {
+	if (defend_) {
+		defend_->alarm_on = defend_->hum_on = false;
+	}
+	call_audio("stop_loops");
+}
+
+void FestivalGame::defend_sound_step(float dt) {
+	Defend &D = *defend_;
+	// The loops, set when their state changes (audio.gd's set_loop is idempotent; a repair stops the alarm). None
+	// once the hall has fallen: the night is over (defend_lost stopped them).
+	const bool over = D.phase == Defend::LOST;
+	const bool alarm = !over && D.hall_hp < 0.25f * D.hall_max;
+	if (alarm != D.alarm_on) {
+		D.alarm_on = alarm;
+		defend_loop("hall_alarm", alarm);
+	}
+	const bool hum = !over && D.beams_on > 0;
+	if (hum != D.hum_on) {
+		D.hum_on = hum;
+		defend_loop("moonbeam_hum", hum);
+	}
+	// Footfalls (the animators keep theirs to themselves): Big and Huge monsters and bosses on the ground, by the
+	// distance walked, a step every 0.35 m x the tier's scale; hoppers on each landing. Normals keep no footsteps;
+	// Bats and Ghosts have no feet on the ground; King Pumpkin's landings are the boss_land event's.
+	for (const Monster *m : D.alive) {
+		if (!m->target_alive() || m->tier() == MonsterTier::Normal || m->role().role == MonsterRole::Flyer || m->role().ignores_hedges ||
+				m->boss() == DefendBoss::KingPumpkin) {
+			continue;
+		}
+		Defend::Stride *s = nullptr;
+		for (Defend::Stride &x : D.strides) {
+			s = x.m == m ? &x : s;
+		}
+		if (!s) {
+			D.strides.push_back({ m, 0.0f, true });
+			s = &D.strides.back();
+		}
+		const bool floor = m->is_on_floor();
+		bool step = false;
+		if (tuning(m->type()).hops) {
+			step = floor && !s->floor; // (a hop lands)
+		} else if (floor) {
+			const Vector3 v = m->get_real_velocity();
+			s->walked += Vector2(v.x, v.z).length() * dt;
+			const float stride = 0.35f * m->scale();
+			if (s->walked >= stride) {
+				s->walked = std::fmod(s->walked, stride);
+				step = true;
+			}
+		}
+		s->floor = floor;
+		if (step) {
+			D.footfalls++;
+			defend_sfx(m->is_boss() ? "boss_step" : m->tier() == MonsterTier::Huge ? "stomp_huge" : "stomp_big");
+		}
+	}
+	D.strides.erase(std::remove_if(D.strides.begin(), D.strides.end(), [&D](const Defend::Stride &s) { return std::find(D.alive.begin(), D.alive.end(), s.m) == D.alive.end(); }),
+			D.strides.end());
 }
 
 Vector3 FestivalGame::defend_spawn_point() const {
@@ -461,7 +573,7 @@ void FestivalGame::defend_start_wave(bool early) {
 	b.push_back(vformat("Wave %d", D.wave));
 	b.push_back(String("Here they come! Hold the Town Hall."));
 	call_ui("banner", b);
-	call_audio("play_telegraph");
+	defend_sfx("wave_start"); // (a boss's own stinger, boss_arrive, follows when it spawns)
 	UtilityFunctions::print(vformat("DEFEND wave %d start%s: %d monsters (budget %d) in %d groups from %d of %d spawn points", D.wave, early ? " (flag)" : "", D.plan.monsters,
 			D.plan.budget, int(D.plan.groups.size()), int(D.plan.active.size()), int(D.spawns.size())));
 	UtilityFunctions::print(vformat("DEFEND wave %d plan: Normal %d, Big %d, Huge %d, boss %s (avenue %d, %.0f HP)%s%s; peak alive %d (%d upgrades); next line \"%s\"", D.wave, D.plan.by_tier[0],
@@ -509,15 +621,10 @@ void FestivalGame::defend_hall_hit(const Vector3 &from, float damage, MonsterTyp
 		Array t;
 		t.push_back(String("The Town Hall is under attack!"));
 		call_ui("toast", t);
-		call_audio("play_bell");
+		defend_sfx("night_bell"); // (not play_bell: that one also stops the music)
 		D.bell2 = 0.5f;
 	}
-	if (D.clang_t <= 0.0f) {
-		D.clang_t = 1.0f; // a clang per hit, at most one a second
-		Array a;
-		a.push_back(0);
-		call_audio("play_hit", a);
-	}
+	defend_sfx("hall_hit"); // a knock and a clang per hit (its 1 s gap: at most one a second)
 	if (flat_distance(player_->get_global_position(), D.hall) < 25.0f) {
 		camera_->shake(0.12f);
 	}
@@ -549,7 +656,13 @@ void FestivalGame::defend_wave_cleared() {
 	c.push_back(2);
 	call_ui("callout", c);
 	popup(D.hall + Vector3(0, 5.5f, 0), vformat("+%d", bonus), Color(1.0f, 0.85f, 0.35f), 1.5f, 1.8f);
-	call_audio("play_freed");
+	if (D.wave == DEFEND_NIGHT_WAVES) {
+		// Section 12: clearing wave 15 wins the night (the sunrise fanfare; Endless carries on after it).
+		defend_stop_loops();
+		defend_sfx("night_won");
+	} else {
+		defend_sfx("wave_clear");
+	}
 	for (int k = 0; k < 3; ++k) {
 		burst_fx(D.hall + Vector3(k * 1.5f - 1.5f, 7.0f + k, -1.0f + k), true);
 	}
@@ -568,7 +681,8 @@ void FestivalGame::defend_lost() {
 	b.push_back(String("The monsters are throwing a party in Town Hall!"));
 	b.push_back(D.waves_cleared > 0 ? vformat("You held it for %d waves tonight. A new night begins...", D.waves_cleared) : String("A new night begins..."));
 	call_ui("banner", b);
-	call_audio("play_denied");
+	defend_stop_loops(); // (the night is over: no alarm into the results)
+	defend_sfx("night_lost");
 	camera_->shake(0.5f);
 	UtilityFunctions::print(vformat("DEFEND lost on wave %d: %d hits on the hall, %d monsters alive", D.wave, D.hall_hits, D.live()));
 	defend_hud(true);
@@ -648,7 +762,7 @@ void FestivalGame::defend_interact(float dt) {
 				Vector3 f(l.x, 0, l.z);
 				near = f.length() > DEFENSE_BASE_R ? f.normalized() * DEFENSE_BASE_R : f;
 				top = 2.0f;
-			} else if (it.kind == DefenseKind::SnapTrap) {
+			} else if (it.kind != DefenseKind::Barricade) { // (the traps' 3 m squares)
 				near = Vector3(Math::clamp(l.x, -TRAP_HALF, TRAP_HALF), 0, Math::clamp(l.z, -TRAP_HALF, TRAP_HALF));
 				top = 0.9f;
 			} else {
@@ -759,7 +873,7 @@ void FestivalGame::defend_interact(float dt) {
 	D.press_armed = false; // a tap acts on release
 	switch (hl) {
 		case Defend::HL_FLAG:
-			call_audio("play_purchase");
+			defend_sfx("flag_start"); // (then wave_start)
 			defend_start_wave(true);
 			break;
 		case Defend::HL_DOOR: defend_open_menu(); break;
@@ -795,11 +909,10 @@ void FestivalGame::defend_step(float dt) {
 		return;
 	}
 	D.hit_flash = Math::max(0.0f, D.hit_flash - dt);
-	D.clang_t -= dt;
 	if (D.bell2 >= 0.0f) {
 		D.bell2 -= dt;
 		if (D.bell2 < 0.0f) {
-			call_audio("play_bell");
+			defend_sfx("night_bell"); // (the second ring)
 		}
 	}
 	const Vector3 pp = player_->get_global_position();
@@ -877,6 +990,7 @@ void FestivalGame::defend_step(float dt) {
 		defend_monsters_step(dt);
 		defend_helpers_step(dt);
 		defend_interact(dt);
+		defend_sound_step(dt);
 		// The flag: the pennant sways, it glows while it can be pressed.
 		D.flag_t += dt;
 		if (D.pennant) {

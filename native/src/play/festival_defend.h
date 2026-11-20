@@ -65,6 +65,18 @@ struct DefendItem {
 	int crew = -1, claimed = -1, claimed_kind = -1;
 	float work_t = 0.0f;
 	int crew_shots = 0; // (tests: shots fired with a helper on it)
+	// Phase 5 (festival_defend_catalogue.cpp). The Moonbeam's beam: seconds on this target, damage owed, the next
+	// tick, the strongest it got and all it dealt; its look (under the model: rebuilt after an upgrade).
+	float beam_t = 0.0f, beam_acc = 0.0f, beam_tick = 0.0f, beam_peak = 0.0f, beam_dealt = 0.0f;
+	godot::Node3D *beam = nullptr;
+	godot::MeshInstance3D *beam_shaft = nullptr, *beam_spot = nullptr;
+	Monster *beam_of = nullptr; // the target the beam has been growing on
+	godot::MeshInstance3D *aura = nullptr; // the Porch Lantern's ring
+	int uses = 0; // Taffy Patch: monsters held so far
+	int last_chain = 0; // Spark Coil: monsters in the last discharge
+	int last_hits = 0; // Boo Balloon: monsters scared by the last shout
+	std::vector<Monster *> seen; // Taffy: monsters counted; Boing Pad: monsters its kid-only bounce body ignores
+	float buff_rate = 1.0f, buff_range = 1.0f; // a Porch Lantern within reach (turrets)
 	bool solid() const { return defense_def(kind).solid; }
 	bool turret() const { return defense_def(kind).family == DefenseFamily::Turret; }
 };
@@ -83,6 +95,26 @@ struct DefendShot {
 	float life = 0.0f, damage = 1.0f, t = 0.0f, flight = 1.0f;
 	bool burst = false, goop = false, by_player = false;
 	int owner = 0, tier = 1;
+	// Phase 5: a Gumball Mortar shell (lobbed from `from` to `land`; a split's side shells start along the middle
+	// one's arc toward `split` and peel off).
+	bool mortar = false, shown = true;
+	float radius = 0.0f, peak = 6.0f;
+	godot::Vector3 split;
+};
+
+// A Spark Coil's arc (one link of a chain): a pooled jagged ribbon shown for a moment.
+struct DefendArc {
+	godot::MeshInstance3D *node = nullptr;
+	float life = 0.0f;
+};
+
+// A monster flung by a Boing Pad: hurt where it lands.
+struct DefendFlung {
+	Monster *m = nullptr;
+	float damage = 1.0f, t = 0.0f;
+	godot::Vector3 from;
+	float from_walk = 0.0f; // its walk to the hall when launched
+	int owner = 0;
 };
 
 // A goop puddle on the ground.
@@ -197,7 +229,18 @@ struct FestivalGame::Defend {
 	int hits_by_type[int(MonsterType::Count)] = {}; // landed hall hits per monster type
 	float hall_hp = DEFEND_HALL_HP, hall_max = DEFEND_HALL_HP;
 	bool hit_this_wave = false;
-	float hit_flash = 0.0f, bell2 = -1.0f, clang_t = 0.0f;
+	float hit_flash = 0.0f, bell2 = -1.0f; // (the hall's knock per hit: hall_hit's own 1 s gap in audio.gd)
+	// Sound (docs/design/defend-sfx.md): the two loops as last set, the Moonbeams lit this frame, each heavy
+	// monster's footfall clock.
+	bool alarm_on = false, hum_on = false;
+	int beams_on = 0;
+	struct Stride {
+		const Monster *m = nullptr;
+		float walked = 0.0f;
+		bool floor = true;
+	};
+	std::vector<Stride> strides;
+	int footfalls = 0;
 	// Interact (section 10).
 	enum Highlight { HL_NONE, HL_FLAG, HL_DOOR, HL_TRAP_RESET, HL_TURRET, HL_ITEM, HL_UNJAM, HL_HELPER };
 	int highlight = 0; // a Highlight (1: the start flag)
@@ -250,6 +293,16 @@ struct FestivalGame::Defend {
 	std::vector<std::pair<Monster *, float>> thorns; // barricade thorn damage, applied at the next step
 	// Ledgers (the build check's arithmetic).
 	int spent_total = 0, refunded = 0, picked = 0, def_pops = 0, shots_fired = 0, trap_springs = 0, trap_resets = 0, barricade_hits = 0, puddles_made = 0;
+	// Phase 5: the other nine's looks and ledgers.
+	std::vector<DefendArc> arcs;
+	std::vector<DefendFlung> flung;
+	godot::Ref<godot::Mesh> arc_mesh[3], beam_mesh, spot_mesh, gumball_mesh[3];
+	godot::Ref<godot::StandardMaterial3D> glow_mat, aura_mat;
+	int discharges = 0, chain_max = 0, mortar_volleys = 0, mortar_bursts = 0, mortar_last_hits = 0, taffy_roots = 0, taffy_worn = 0;
+	int flings = 0, mine_bursts = 0, mine_last_hits = 0, decoy_hits = 0, decoys_down = 0, straw_stuns = 0, boos = 0, scared = 0;
+	godot::Vector3 mortar_last, mortar_aim; // the last burst, and the spot its volley aimed at
+	float fling_last = 0.0f, fling_gain = 0.0f; // the last fling: metres flown (flat), metres added to its walk
+	float items_us = 0.0f; // the last defend_items_step, microseconds
 	// The Defend profile (kept between nights, apart from any saved game).
 	godot::String profile_path;
 	int waves_total = 0, best_wave = 0, stars = 0;
@@ -362,6 +415,8 @@ std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layo
 // Section 2: a turret or device on the porch deck stands about 2 m higher than one on the lawn, which gives it
 // this much more range.
 constexpr float DEFEND_PORCH_RANGE = 1.15f;
+// Section 12: a Night is 15 waves; clearing the last wins it (Endless carries on after).
+constexpr int DEFEND_NIGHT_WAVES = 15;
 // A defense's reach (turrets' range, from the tier's stats), with the porch bonus when it stands up there.
 float defend_range(DefenseKind kind, int tier, bool porch);
 

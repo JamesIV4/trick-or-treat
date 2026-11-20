@@ -130,6 +130,9 @@ struct MonsterSiege {
 	std::function<bool(const godot::Vector3 &pos, float radius, int &id, godot::Vector3 &at)> friend_near;
 	std::function<bool(int id, godot::Vector3 &at)> friend_at;
 	std::function<void(int id, const godot::Vector3 &from)> hit_friend;
+	// Phase 5: a Scarecrow Decoy taunting from pos (within its reach): its id and the point on its base to attack.
+	// Ground monsters only (not bosses); a taunted monster walks straight at it and its hits go to hit_blocker.
+	std::function<bool(const godot::Vector3 &pos, int &id, godot::Vector3 &point)> taunt;
 };
 // How far from the hall's footprint a monster stops to attack it (its attack's reach), at scale x1.
 float siege_standoff(const MonsterTuning &t);
@@ -194,6 +197,19 @@ public:
 	int siege_flinches_taken() const { return flinches_; }
 	int siege_blocker() const { return foe_block_; } // the barricade it is chewing (-1: none)
 	bool siege_on_turret() const { return foe_turret_; } // going after a turret (a role)
+	// Phase 5 (marching monsters only). A Boing Pad's fling: launched with `vel`, no steering until it lands.
+	void siege_fling(const godot::Vector3 &vel);
+	bool siege_flung() const { return fling_; }
+	// A Boo Balloon's scare: runs for `to` (back up the path) for `seconds`, no attacks meanwhile.
+	void siege_fear(const godot::Vector3 &to, float seconds);
+	bool siege_afraid() const { return fear_t_ > 0.0f; }
+	bool siege_taunted() const { return taunted_ && foe_block_ >= 0; } // attacking a Scarecrow Decoy
+	float siege_slow_factor() const { return slow_t_ > 0.0f ? slow_ : 1.0f; }
+	float siege_hp() const { return hp_; }
+	// Tests and stills: hit points (a sturdier target), and held where it stands (it neither walks nor attacks;
+	// stuns, slows, flings and scares still apply).
+	void siege_set_hp(float hp) { hp_ = hp; }
+	void siege_hold(bool on) { hold_ = on; }
 	bool airborne() const { return !is_on_floor(); }
 	bool leaping() const { return leaping_; }
 	// ---- Defend Town Hall phase 5: size tiers, bosses, roles (monster_tiers.h). set_spec goes before init.
@@ -311,6 +327,10 @@ private:
 	void siege_abilities(float dt, const godot::Vector3 &pos);
 	// The animator's frame: the world divided by scale_ (a similarity, so planted feet stay planted).
 	std::function<float(float, float)> anim_ground_;
+	// Phase 5 (siege only).
+	bool fling_ = false, taunted_ = false, hold_ = false;
+	float fling_age_ = 0.0f, fear_t_ = 0.0f;
+	godot::Vector3 fear_to_;
 
 	MonsterType type_ = MonsterType::PumpkinHopper;
 	MonsterWorld *world_ = nullptr;

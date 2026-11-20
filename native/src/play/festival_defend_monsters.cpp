@@ -56,19 +56,36 @@ float footprint_distance(const DefendItem &it, const Vector3 &p) {
 		return Math::max(0.0f, flat_distance(it.pos, p) - DEFENSE_BASE_R);
 	}
 	const Vector3 l = Basis(Vector3(0, 1, 0), it.yaw).inverse().xform(p - it.pos);
-	const float hx = it.kind == DefenseKind::SnapTrap ? TRAP_HALF : BARRICADE_HALF_X, hz = it.kind == DefenseKind::SnapTrap ? TRAP_HALF : BARRICADE_HALF_Z;
+	const bool bar = it.kind == DefenseKind::Barricade; // (every other flat one is a trap's 3 m square)
+	const float hx = bar ? BARRICADE_HALF_X : TRAP_HALF, hz = bar ? BARRICADE_HALF_Z : TRAP_HALF;
 	return Vector2(Math::max(0.0f, std::abs(l.x) - hx), Math::max(0.0f, std::abs(l.z) - hz)).length();
 }
 } // namespace
 
 void FestivalGame::Defend::on_boss_shockwave(const Vector3 &pos, float radius) {
-	// King Pumpkin's landing ring springs every armed Snap Trap it reaches: the click is cut short, it slams on its
-	// next step (on whatever stands on it then, the boss included).
+	// King Pumpkin's landing ring springs every trap it reaches that can be sprung:
+	//   - an armed Snap Trap: the click is cut short, it slams on its next step (on whatever stands on it then, the
+	//     boss included);
+	//   - an armed Pumpkin Mine: its fuse is lit (it goes off 0.4 s later, wherever the boss is by then);
+	//   - a charged Boing Pad: it bounces empty and has to recharge (a boss is never flung by one).
+	// A Taffy Patch has nothing to spring: it stays.
 	for (DefendItem &it : items) {
-		if (!it.dead && it.kind == DefenseKind::SnapTrap && it.trap == DefendItem::ARMED && footprint_distance(it, pos) <= radius) {
+		if (it.dead || footprint_distance(it, pos) > radius) {
+			continue;
+		}
+		if (it.kind == DefenseKind::SnapTrap && it.trap == DefendItem::ARMED) {
 			it.trap = DefendItem::CLICK;
 			it.trap_t = 0.22f;
 			shock_springs++;
+		} else if (it.kind == DefenseKind::Mine && it.trap == DefendItem::ARMED) {
+			it.trap = DefendItem::CLICK;
+			it.trap_t = 0.0f;
+			shock_springs++;
+		} else if (it.kind == DefenseKind::Boing && it.cd <= 0.0f) {
+			it.cd = boing_stats(it.tier).recharge;
+			it.fire_anim = 1.0f;
+			shock_springs++;
+			game->defend_sfx("boing", 0.9f);
 		}
 	}
 }
@@ -84,15 +101,16 @@ void FestivalGame::Defend::on_wrap_turrets(const Vector3 &pos, float radius, flo
 }
 
 void FestivalGame::Defend::on_boss_trample(const Vector3 &pos, float radius) {
-	// A boss's footprint flattens every barricade it walks into (no refund); traps and turrets are never destroyed.
+	// A boss's footprint flattens every barricade and Scarecrow Decoy it walks into (no refund, and a tier-3 decoy's
+	// straw burst does not go off under it); traps, turrets and the other devices are never destroyed.
 	for (DefendItem &it : items) {
-		if (!it.dead && it.kind == DefenseKind::Barricade && footprint_distance(it, pos) <= radius) {
+		if (!it.dead && (it.kind == DefenseKind::Barricade || it.kind == DefenseKind::Decoy) && footprint_distance(it, pos) <= radius) {
 			it.hp = 0.0f;
 			it.dead = true; // (removed at the next step, the flow field rebuilt)
 			flattened++;
 			game->combat_->puff(it.pos + Vector3(0, 0.5f, 0), Color(0.95f, 0.8f, 0.4f), 46, 4.5f);
 			game->popup(it.pos + Vector3(0, 1.8f, 0), "Flattened!", Color(1.0f, 0.6f, 0.4f), 1.0f, 1.3f);
-			game->call_audio("play_nest_break");
+			game->defend_sfx("barricade_break");
 		}
 	}
 }
@@ -125,6 +143,7 @@ void FestivalGame::defend_wrap(DefendItem &it, float secs) {
 	if (fresh) {
 		combat_->puff(it.pos + Vector3(0, 1.2f, 0), Color(1.0f, 0.94f, 0.78f), 24, 2.4f);
 		popup(it.pos + Vector3(0, 2.4f, 0), "Wrapped!", Color(1.0f, 0.94f, 0.78f), 1.0f, 1.2f);
+		defend_sfx("turret_jam");
 	}
 	defend_jam_looks(it);
 }
@@ -148,7 +167,8 @@ void FestivalGame::defend_unjam(int id, bool by_player) {
 	if (Vfx *v = Vfx::get()) {
 		v->sparkles(it->pos + Vector3(0, 1.2f, 0), Color(0.5f, 1.0f, 0.85f), 16, 2.2f, 0.8f, 1.0f);
 	}
-	call_audio(by_player ? "play_purchase" : "play_throw");
+	(void)by_player;
+	defend_sfx("turret_unjam");
 	popup(it->pos + Vector3(0, 2.4f, 0), "Fixed!", Color(0.6f, 1.0f, 0.85f), 1.0f, 1.2f);
 	defend_jam_looks(*it);
 	D.highlight = -1; // (the prompt changes from "Fix turret")
@@ -451,6 +471,9 @@ void FestivalGame::defend_monsters_begin() {
 				defend_wrap(*it, -1.0f);
 				break;
 			case MonsterRole::Gummer: // half the fire rate for 8 s
+				if (it->gum_t <= 0.0f) {
+					defend_sfx("turret_jam");
+				}
 				it->gum_t = 8.0f;
 				it->gums++;
 				combat_->puff(it->pos + Vector3(0, 1.2f, 0), Color(0.55f, 1.0f, 0.4f), 18, 2.0f);
@@ -469,7 +492,10 @@ void FestivalGame::defend_monsters_begin() {
 		const bool spider = m.role().can_leap;
 		const float pad = m.capsule_radius() + 0.4f;
 		for (const DefendItem &it : DD.items) {
-			const bool trap = it.kind == DefenseKind::SnapTrap, barricade = it.kind == DefenseKind::Barricade;
+			// (the traps a Spider pounces over: the Snap Trap, the Boing Pad, the Pumpkin Mine; never a Taffy Patch, which
+			// is its counter: it walks in, is slowed, and cannot leap the trap beyond)
+			const bool trap = it.kind == DefenseKind::SnapTrap || it.kind == DefenseKind::Boing || it.kind == DefenseKind::Mine;
+			const bool barricade = it.kind == DefenseKind::Barricade;
 			if (it.dead || !(barricade || (trap && spider)) || std::abs(it.pos.y - pos.y) > 1.2f) {
 				continue;
 			}
@@ -560,7 +586,7 @@ Monster *FestivalGame::defend_spawn_monster(MonsterType type, MonsterTier tier, 
 		c.push_back(vformat("%s!", D.boss_name));
 		c.push_back(2);
 		call_ui("callout", c);
-		call_audio("play_bell");
+		defend_sfx("boss_arrive"); // (after the wave's horn; play_bell would stop the music)
 		camera_->shake(0.3f);
 		UtilityFunctions::print(vformat("DEFEND boss %s on avenue %d: %.0f HP, %.2f m/s, scale %.1f, capsule r %.2f h %.2f", D.boss_name, avenue, m->max_hp(), m->speed(), m->scale(),
 				m->capsule_radius(), m->capsule_height()));

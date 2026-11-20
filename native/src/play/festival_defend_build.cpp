@@ -116,7 +116,7 @@ bool ground_monster(const Monster *m) {
 // A barricade's health bar (shown while hurt): a dark track and a fill, both facing the camera.
 void make_bar(DefendItem &it) {
 	it.bar = memnew(Node3D);
-	it.bar->set_position(Vector3(0, BARRICADE_H + 0.55f, 0));
+	it.bar->set_position(Vector3(0, it.model.bar_y > 0.0f ? it.model.bar_y : BARRICADE_H + 0.55f, 0));
 	it.bar->set_visible(false);
 	it.model.root->add_child(it.bar);
 	for (int layer = 0; layer < 2; ++layer) {
@@ -161,6 +161,13 @@ void FestivalGame::defend_forget(Monster *m) {
 		}
 	}
 	D.thorns.erase(std::remove_if(D.thorns.begin(), D.thorns.end(), [m](const std::pair<Monster *, float> &t) { return t.first == m; }), D.thorns.end());
+	for (DefendItem &it : D.items) { // (phase 5)
+		if (it.beam_of == m) {
+			it.beam_of = nullptr;
+		}
+		it.seen.erase(std::remove(it.seen.begin(), it.seen.end(), m), it.seen.end());
+	}
+	D.flung.erase(std::remove_if(D.flung.begin(), D.flung.end(), [m](const DefendFlung &f) { return f.m == m; }), D.flung.end());
 }
 
 void FestivalGame::defend_set_glow(DefendItem &it, bool on) {
@@ -237,7 +244,14 @@ void FestivalGame::defend_open_menu() {
 	switch (D.menu_tab) {
 		case 0:
 			stage = 4.6f;
-			for (int k = 0; k < DEFENSE_KINDS; ++k) {
+			for (int k : [] {
+					 std::vector<int> order; // (by the wave each unlocks at)
+					 for (int i = 0; i < DEFENSE_KINDS; ++i) {
+						 order.push_back(i);
+					 }
+					 std::stable_sort(order.begin(), order.end(), [](int a, int b) { return defense_def(DefenseKind(a)).unlock < defense_def(DefenseKind(b)).unlock; });
+					 return order;
+				 }()) {
 				const DefenseDef &def = defense_def(DefenseKind(k));
 				const bool locked = D.wave < def.unlock;
 				String desc = def.blurb;
@@ -555,8 +569,7 @@ bool FestivalGame::Defend::on_deck(const Vector3 &at) const {
 }
 
 float defend_range(DefenseKind kind, int tier, bool porch) {
-	const float r = kind == DefenseKind::Goop ? goop_stats(tier).range : kind == DefenseKind::Blaster ? blaster_stats(tier).range : 0.0f;
-	return r * (porch ? DEFEND_PORCH_RANGE : 1.0f);
+	return turret_base_range(kind, tier) * (porch ? DEFEND_PORCH_RANGE : 1.0f); // (every turret's; 0 for the rest)
 }
 
 // The solid bases as walls, the barricades as an extra cost, and the flow field again (on every place and
@@ -637,8 +650,8 @@ DefendItem *FestivalGame::defend_place(const DefendKitItem &k, const Vector3 &at
 		it.body->add_child(cs);
 		it.model.root->add_child(it.body);
 	}
-	if (k.kind == DefenseKind::Barricade) {
-		it.hp = it.hp_max = barricade_hp(k.tier);
+	if (defense_hp(k.kind, k.tier) > 0.0f) { // (barricades and the decoy)
+		it.hp = it.hp_max = defense_hp(k.kind, k.tier);
 		make_bar(it);
 	}
 	for (MeshInstance3D *mi : it.model.meshes) {
@@ -650,12 +663,13 @@ DefendItem *FestivalGame::defend_place(const DefendKitItem &k, const Vector3 &at
 			defend_ghost_pass(m); // (Ghosts drift through it)
 		}
 	}
+	defend_catalogue_init(D.items.back()); // (phase 5's nine)
 	// It lands at once with a poof (no build timers).
 	combat_->puff(at + Vector3(0, 0.5f, 0), Color(0.95f, 0.85f, 0.65f), 26, 3.0f);
 	if (Vfx *v = Vfx::get()) {
 		v->sparkles(at + Vector3(0, 0.6f, 0), Color(0.5f, 1.0f, 0.85f), 20, 2.5f, 0.9f, 1.0f);
 	}
-	call_audio("play_puff");
+	defend_sfx("def_place"); // (a poof and a thunk; a Porch Lantern's chime too: defend_catalogue_init)
 	if (D.items.back().solid() || k.kind == DefenseKind::Barricade) {
 		defend_rebuild_nav();
 	}
@@ -754,18 +768,21 @@ bool FestivalGame::defend_upgrade(int id) {
 	it->bar_fill = nullptr;
 	it->wrap_node = nullptr; // (the jam looks went with the old model: defend_jam_looks fits new ones on the next step)
 	it->gum_node = nullptr;
-	if (it->kind == DefenseKind::Barricade) {
+	it->beam = nullptr; // (the old model's looks went with it)
+	it->beam_shaft = it->beam_spot = it->aura = nullptr;
+	if (defense_hp(it->kind, it->tier) > 0.0f) {
 		make_bar(*it);
-		const float add = barricade_hp(it->tier) - it->hp_max;
-		it->hp_max = barricade_hp(it->tier);
+		const float add = defense_hp(it->kind, it->tier) - it->hp_max;
+		it->hp_max = defense_hp(it->kind, it->tier);
 		it->hp = Math::min(it->hp_max, it->hp + add);
 	}
+	defend_catalogue_init(*it);
 	defend_set_glow(*it, D.hl_item == id);
 	combat_->puff(it->pos + Vector3(0, 0.8f, 0), Color(1.0f, 0.85f, 0.35f), 30, 3.5f);
 	if (Vfx *v = Vfx::get()) {
 		v->candy_sparkles(it->pos + Vector3(0, 1.0f, 0), Color(1.0f, 0.8f, 0.3f), 36, 3.0f, 1.0f, 1.2f);
 	}
-	call_audio("play_purchase");
+	defend_sfx("def_upgrade");
 	popup(it->pos + Vector3(0, 2.2f, 0), it->tier == 3 ? String("Tier III!") : String("Tier II!"), Color(1.0f, 0.85f, 0.35f), 1.2f, 1.2f);
 	Array w;
 	w.push_back(wallet_);
@@ -806,7 +823,7 @@ int FestivalGame::defend_sell(int id) {
 	D.refunded += refund;
 	popup(it->pos + Vector3(0, 1.8f, 0), vformat("+%d", refund), Color(1.0f, 0.85f, 0.35f), 1.2f, 1.2f);
 	combat_->puff(it->pos + Vector3(0, 0.5f, 0), Color(1.0f, 0.8f, 0.4f), 26, 3.0f);
-	call_audio("play_purchase");
+	defend_sfx("def_sell");
 	defend_remove(id);
 	Array w;
 	w.push_back(wallet_);
@@ -883,13 +900,21 @@ void FestivalGame::defend_ghost_refresh() {
 	D.ghost_tint_ok = true;
 	// The range ring: a turret's reach, the trap's square, the barricade's footprint.
 	D.ghost_ring = memnew(MeshInstance3D);
-	D.ghost_porch = false; // (on the deck the turret's ring is scaled up by the porch bonus: defend_build_step)
-	if (k.kind == DefenseKind::Blaster || k.kind == DefenseKind::Goop) {
-		D.ghost_ring->set_mesh(range_ring_mesh(defend_range(k.kind, k.tier, false), 0.14f));
-	} else if (k.kind == DefenseKind::SnapTrap) {
-		D.ghost_ring->set_mesh(range_square_mesh(TRAP_HALF, TRAP_HALF, 0.12f));
-	} else {
+	D.ghost_porch = false; // (on the deck a turret's ring is scaled up by the porch bonus: defend_build_step)
+	float ring_r = defend_range(k.kind, k.tier, false); // (turrets; the devices' reach below)
+	if (k.kind == DefenseKind::Decoy) {
+		ring_r = decoy_stats(k.tier).radius;
+	} else if (k.kind == DefenseKind::Boo) {
+		ring_r = boo_stats(k.tier).radius;
+	} else if (k.kind == DefenseKind::Lantern) {
+		ring_r = lantern_stats(k.tier).radius;
+	}
+	if (ring_r > 0.0f) {
+		D.ghost_ring->set_mesh(range_ring_mesh(ring_r, 0.14f));
+	} else if (k.kind == DefenseKind::Barricade) {
 		D.ghost_ring->set_mesh(range_square_mesh(BARRICADE_HALF_X, BARRICADE_HALF_Z, 0.1f));
+	} else {
+		D.ghost_ring->set_mesh(range_square_mesh(TRAP_HALF, TRAP_HALF, 0.12f)); // (the traps' 3 m square)
 	}
 	D.ghost_ring->set_material_override(D.ring_teal);
 	D.ghost_ring->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
@@ -1001,7 +1026,7 @@ void FestivalGame::defend_build_step(float dt) {
 	if (porch != D.ghost_porch && D.ghost_ring) {
 		D.ghost_porch = porch;
 		const float s = porch ? DEFEND_PORCH_RANGE : 1.0f;
-		if (k.kind == DefenseKind::Blaster || k.kind == DefenseKind::Goop) {
+		if (defense_def(k.kind).family == DefenseFamily::Turret) {
 			D.ghost_ring->set_scale(Vector3(s, 1.0f, s));
 		}
 	}
@@ -1009,6 +1034,9 @@ void FestivalGame::defend_build_step(float dt) {
 		D.ghost_root->set_global_transform(Transform3D(Basis(Vector3(0, 1, 0), yaw), D.ghost_pos + Vector3(0, 0.02f, 0)));
 		if (ok != D.ghost_tint_ok) {
 			D.ghost_tint_ok = ok;
+			if (!ok) {
+				defend_sfx("def_invalid"); // (teal to red: a soft bonk)
+			}
 			for (MeshInstance3D *mi : D.ghost.meshes) {
 				mi->set_material_override(ok ? D.ghost_teal : D.ghost_red);
 			}
@@ -1037,7 +1065,7 @@ void FestivalGame::defend_build_step(float dt) {
 				defend_ghost_refresh();
 			}
 		} else {
-			call_audio("play_denied");
+			defend_sfx("def_invalid"); // (placing refused)
 			popup(D.ghost_pos + Vector3(0, 2.0f, 0), refused.is_empty() ? why : refused, Color(1.0f, 0.5f, 0.45f), 0.9f, 1.0f);
 		}
 	}
@@ -1078,9 +1106,14 @@ void FestivalGame::defend_blocker_hit(int id, float damage, MonsterType type, co
 	if (!it) {
 		return;
 	}
+	if (it->kind == DefenseKind::Decoy) {
+		defend_decoy_hit(*it, damage, from); // (phase 5: a taunted monster's hit)
+		return;
+	}
 	it->hp -= damage * role_info(type).barricade_mult; // (a Scarecrow: x3)
 	it->hit_flash = 0.25f;
 	D.barricade_hits++;
+	defend_sfx("barricade_chew");
 	combat_->puff(Vector3(from.x, it->pos.y + 0.6f, from.z).lerp(it->pos + Vector3(0, 0.6f, 0), 0.6f), Color(0.95f, 0.8f, 0.4f), 10, 2.0f);
 	const float thorns = barricade_thorns(it->tier);
 	if (thorns > 0.0f) {
@@ -1100,7 +1133,7 @@ void FestivalGame::defend_blocker_hit(int id, float damage, MonsterType type, co
 	if (it->hp <= 0.0f) {
 		it->dead = true;
 		combat_->puff(it->pos + Vector3(0, 0.6f, 0), Color(0.95f, 0.8f, 0.4f), 40, 4.0f);
-		call_audio("play_nest_break");
+		defend_sfx("barricade_break");
 		popup(it->pos + Vector3(0, 1.8f, 0), "Barricade down!", Color(1.0f, 0.6f, 0.4f), 1.0f, 1.3f);
 	}
 }
@@ -1161,13 +1194,13 @@ void FestivalGame::defend_fire(DefendItem &it) {
 	s.node = node;
 	D.shots.push_back(s);
 	combat_->puff(from, goop ? Color(0.6f, 1.0f, 0.4f) : Color(1.0f, 0.6f, 0.2f), 4, 1.2f);
-	if (flat_dist(from, player_->get_global_position()) < 16.0f) {
-		call_audio(goop ? "play_throw" : "play_fire");
-	}
+	it.crew_shots += it.crew >= 0 ? 1 : 0;
+	defend_sfx(goop ? "goop_lob" : "blaster_shot"); // (every shot: audio.gd's gap thins ten Blasters)
 }
 
 void FestivalGame::defend_items_step(float dt) {
 	Defend &D = *defend_;
+	const uint64_t step_t0 = Time::get_singleton()->get_ticks_usec(); // (phase 5: its cost, for the catalogue check)
 	if (D.ember_mesh.is_null()) {
 		// The shots' looks (no lights): a hot ember, a glob of goop; and the puddles.
 		MeshBuilder e;
@@ -1200,7 +1233,7 @@ void FestivalGame::defend_items_step(float dt) {
 		}
 	}
 	D.thorns.clear();
-	// Barricades chewed through go.
+	// Barricades chewed through go (and decoys torn down, mines gone off, taffy worn out).
 	bool rebuild = false;
 	for (size_t i = 0; i < D.items.size();) {
 		if (D.items[i].dead) {
@@ -1208,11 +1241,14 @@ void FestivalGame::defend_items_step(float dt) {
 				D.hl_item = -1;
 				D.highlight = -1; // (the bubble and the glow are redone next frame)
 			}
+			if (D.manning == D.items[i].id) {
+				defend_man(D.items[i].id, false);
+			}
 			if (D.items[i].model.root) {
 				D.items[i].model.root->queue_free();
 			}
+			rebuild = rebuild || D.items[i].solid() || D.items[i].kind == DefenseKind::Barricade;
 			D.items.erase(D.items.begin() + long(i));
-			rebuild = true;
 		} else {
 			++i;
 		}
@@ -1221,32 +1257,39 @@ void FestivalGame::defend_items_step(float dt) {
 		defend_rebuild_nav();
 	}
 	Input *in = Input::get_singleton();
+	D.beams_on = 0; // (counted again by the Moonbeams below: the hum loop)
+	defend_catalogue_fx(dt); // (phase 5: Porch Lantern buffs, arcs, flung monsters)
 	for (DefendItem &it : D.items) {
+		if (it.turret()) {
+			// Jams (section 3), on every turret: goo wears off; a boss's wrap runs out; a wrapped turret neither turns
+			// nor fires (a Moonbeam's beam goes out).
+			if (it.gum_t > 0.0f) {
+				it.gum_t = Math::max(0.0f, it.gum_t - dt);
+			}
+			if (it.wrapped && it.wrap_t > 0.0f) {
+				it.wrap_t -= dt;
+				if (it.wrap_t <= 0.0f) {
+					defend_unjam(it.id, false);
+				}
+			}
+			defend_jam_looks(it);
+			if (it.wrapped) {
+				it.target = nullptr;
+				it.cd = Math::max(it.cd, 0.2f);
+				it.beam_of = nullptr;
+				it.beam_t = it.beam_acc = 0.0f;
+				if (it.beam) {
+					it.beam->set_visible(false);
+				}
+				continue;
+			}
+		}
 		switch (it.kind) {
 			case DefenseKind::Blaster:
 			case DefenseKind::Goop: {
 				const bool goop = it.kind == DefenseKind::Goop;
-				const float range = defend_range(it.kind, it.tier, it.porch);
-				const bool flyers = defense_def(it.kind).hits_flyers;
-				auto fits = [&](const Monster *m) {
-					return m && D.is_alive(m) && flat_dist(m->get_global_position(), it.pos) <= range && (flyers || ground_monster(m));
-				};
-				// Jams (section 3): goo wears off; a boss's wrap runs out; a wrapped turret neither turns nor fires.
-				if (it.gum_t > 0.0f) {
-					it.gum_t = Math::max(0.0f, it.gum_t - dt);
-				}
-				if (it.wrapped && it.wrap_t > 0.0f) {
-					it.wrap_t -= dt;
-					if (it.wrap_t <= 0.0f) {
-						defend_unjam(it.id, false);
-					}
-				}
-				defend_jam_looks(it);
-				if (it.wrapped) {
-					it.target = nullptr;
-					it.cd = Math::max(it.cd, 0.2f);
-					break;
-				}
+				// (the porch's range, a Porch Lantern's buff, ground monsters only for goop: defend_turret_can_hit)
+				auto fits = [&](const Monster *m) { return m && D.is_alive(m) && defend_turret_can_hit(it, m); };
 				if (!it.manned) {
 					// The monster nearest the hall within range (the flow field's distance).
 					it.retarget -= dt;
@@ -1275,9 +1318,8 @@ void FestivalGame::defend_items_step(float dt) {
 					it.model.head->set_rotation(Vector3(0, it.aim - it.yaw, 0));
 				}
 				// Fire: unmanned at the listed rate when lined up; manned at the boosted rate while fire is held.
-				// (manned by the kid or a crew helper: x1.75; gummed by a Slime: half)
-				const float rate = (goop ? 1.0f / goop_stats(it.tier).every : blaster_stats(it.tier).rate) * (it.manned || it.crew >= 0 ? MANNED_BOOST : 1.0f) *
-						(it.gum_t > 0.0f ? 0.5f : 1.0f);
+				// (manned by the kid or a crew helper: x1.75; a Porch Lantern; gummed by a Slime: half)
+				const float rate = defend_turret_rate(it);
 				it.cd -= dt;
 				bool fire = false;
 				if (it.manned) {
@@ -1288,8 +1330,7 @@ void FestivalGame::defend_items_step(float dt) {
 				}
 				if (fire && it.cd <= 0.0f) {
 					it.cd = 1.0f / rate;
-					defend_fire(it);
-					it.crew_shots += it.crew >= 0 ? 1 : 0;
+					defend_fire(it); // (it counts a crew helper's shots)
 				}
 				it.cd = Math::max(it.cd, -0.1f);
 				// Recoil and the goo heaving.
@@ -1326,7 +1367,7 @@ void FestivalGame::defend_items_step(float dt) {
 							if (on_it(m)) {
 								it.trap = DefendItem::CLICK; // click...
 								it.trap_t = 0.0f;
-								call_audio("play_fizzle");
+								defend_sfx("trap_click");
 								break;
 							}
 						}
@@ -1354,7 +1395,7 @@ void FestivalGame::defend_items_step(float dt) {
 							it.springs++;
 							D.trap_springs++;
 							combat_->puff(it.pos + Vector3(0, 0.3f, 0), Color(0.9f, 0.85f, 0.75f), 34, 4.0f);
-							call_audio("play_pound");
+							defend_sfx("trap_slam"); // (King Pumpkin's ring springing it too)
 							if (flat_dist(it.pos, player_->get_global_position()) < 14.0f) {
 								camera_->shake(0.3f);
 							}
@@ -1363,8 +1404,9 @@ void FestivalGame::defend_items_step(float dt) {
 					case DefendItem::SPRUNG:
 						angle = it.trap_t < 0.08f ? Math_PI * (1.0f - it.trap_t / 0.08f) : 0.0f;
 						if (st.self_reset > 0.0f && it.trap_t >= st.self_reset) {
-							it.trap = DefendItem::RESETTING;
+							it.trap = DefendItem::RESETTING; // (tier 3 re-arms itself)
 							it.trap_t = 0.0f;
+							defend_sfx("trap_reset");
 						}
 						break;
 					case DefendItem::RESETTING: {
@@ -1406,7 +1448,9 @@ void FestivalGame::defend_items_step(float dt) {
 					}
 				}
 				break;
-			default: break;
+			default:
+				defend_catalogue_step(it, dt); // (phase 5's nine)
+				break;
 		}
 	}
 	// Shots.
@@ -1414,7 +1458,9 @@ void FestivalGame::defend_items_step(float dt) {
 		DefendShot &s = D.shots[i];
 		bool done = false;
 		s.t += dt;
-		if (s.goop) {
+		if (s.mortar) {
+			done = defend_mortar_step(s, dt);
+		} else if (s.goop) {
 			const float f = Math::clamp(s.t / s.flight, 0.0f, 1.0f);
 			s.pos = s.from.lerp(s.land, f) + Vector3(0, std::sin(f * Math_PI) * 2.6f, 0);
 			s.node->set_global_position(s.pos);
@@ -1439,6 +1485,7 @@ void FestivalGame::defend_items_step(float dt) {
 				p.node = mi;
 				D.puddles.push_back(p);
 				D.puddles_made++;
+				defend_sfx("goop_splat");
 				combat_->puff(s.land + Vector3(0, 0.2f, 0), g.sticky ? Color(0.75f, 0.45f, 1.0f) : Color(0.55f, 1.0f, 0.4f), 14, 2.5f);
 				done = true;
 			}
@@ -1518,6 +1565,7 @@ void FestivalGame::defend_items_step(float dt) {
 			++i;
 		}
 	}
+	D.items_us = float(Time::get_singleton()->get_ticks_usec() - step_t0);
 }
 
 bool FestivalGame::defend_reset_trap(int id) {
@@ -1530,7 +1578,7 @@ bool FestivalGame::defend_reset_trap(int id) {
 	it->trap_t = 0.0f;
 	it->resets++;
 	D.trap_resets++;
-	call_audio("play_throw");
+	defend_sfx("trap_reset");
 	if (Vfx *v = Vfx::get()) {
 		v->sparkles(it->pos + Vector3(0, 0.4f, 0), Color(0.5f, 1.0f, 0.85f), 14, 2.0f, 0.8f, 1.0f);
 	}
@@ -1674,11 +1722,10 @@ void FestivalGame::defend_field_step(float dt) {
 					it->aim += Math::clamp(anim::wrap_angle(want - it->aim), -dt * 4.5f, dt * 4.5f);
 				}
 				// Aim assist: the nearest monster within 20 degrees of the aim, in range.
-				const float range = defend_range(it->kind, it->tier, it->porch);
 				it->target = nullptr;
 				float best = 0.35f;
 				for (Monster *m : D.alive) {
-					if (!m->target_alive() || flat_dist(m->get_global_position(), it->pos) > range || (!defense_def(it->kind).hits_flyers && !ground_monster(m))) {
+					if (!defend_turret_can_hit(*it, m)) { // (range, the mortar's minimum, flyers)
 						continue;
 					}
 					const Vector3 to = m->get_global_position() - it->pos;
