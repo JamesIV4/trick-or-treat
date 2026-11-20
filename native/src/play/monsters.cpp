@@ -332,7 +332,11 @@ Vector3 Monster::siege_foe(const Vector3 &pos, const Vector3 &player) {
 		// A boss never turns aside for the kid; a Gremlin only when they are right on it (role engage).
 		const float engage = is_boss() ? -1.0f : Math::min(siege_->engage, role().engage);
 		const float dp = Vector2(player.x - pos.x, player.z - pos.z).length();
-		const bool near = !siege_->party && engage > 0.0f && dp < engage + (foe_hall_ || foe_turret_ ? 0.0f : 2.0f) && std::abs(player.y - pos.y) < 3.0f;
+		// Section 3: it takes a swing at the kid, then carries on. After a swing (or kid_engage_max s of chasing) it
+		// leaves the kid be for kid_rest s, unless the kid is right on top of it.
+		const float reach_now = kid_rest_t_ > 0.0f ? Math::min(engage, 1.2f * k_) : engage;
+		const bool near = !siege_->party && engage > 0.0f && dp < reach_now + (foe_hall_ || foe_turret_ ? 0.0f : 2.0f * (kid_rest_t_ > 0.0f ? 0.0f : 1.0f)) &&
+				std::abs(player.y - pos.y) < 3.0f;
 		// Rattlebones, Mummy and Slime go after a turret when the defenses say one is in range (MonsterSiege::find_turret).
 		const bool may_turret = !near && !siege_->party && !is_boss() && role().targets_turrets && siege_->find_turret && turret_rest_t_ <= 0.0f;
 		if (!may_turret) {
@@ -510,6 +514,10 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 	}
 	if (done) {
 		cooldown_ = t.cooldown + rng_.range(0.0f, 0.8f) + (t.attack == MonsterTuning::CHARGE ? 1.2f : 0.0f);
+		if (siege_ && !foe_hall_ && !foe_turret_ && !march_charge_) {
+			kid_rest_t_ = 5.0f; // its swing at the kid is made: it carries on to the hall
+			kid_engage_t_ = 0.0f;
+		}
 		march_charge_ = false;
 		set_state(State::Recover);
 	}
@@ -533,6 +541,13 @@ void Monster::physics_step(double delta) {
 		turret_look_t_ -= dt;
 		turret_rest_t_ -= dt;
 		leap_look_t_ -= dt;
+		kid_rest_t_ -= dt;
+		// (chasing the kid for long enough counts as its swing: then on to the hall)
+		kid_engage_t_ = !foe_hall_ && !foe_turret_ ? kid_engage_t_ + dt : 0.0f;
+		if (kid_engage_t_ > 6.0f) {
+			kid_engage_t_ = 0.0f;
+			kid_rest_t_ = 5.0f;
+		}
 	}
 	// (a siege's foe is the player close by, a turret its role goes after, else the hall; without one, the player)
 	const Vector3 player = siege_ ? siege_foe(pos, world_->player_pos()) : world_->player_pos();

@@ -27,10 +27,13 @@
 //             bot and a hall that cannot fall, a stand-in for the defenses popping whatever reaches the hall: one
 //             DEFEND_WAVE line per wave (time, spawns by type and tier, leaks, hall, candy). Bosses on 5, 10 and 15
 //             only, the right ones; never more than 40 alive; every wave clears. The plans of waves 1 to 30 too.
+//   march     (phase 5) every spawn point's route walked unseen: five Hoppers and five Slimes from each, then one of
+//             every kind from each (Normal and Big by turns); all reach the hall, or each one that did not is printed.
 //   lineup    (phase 5, windowed, for review captures with --defend-shots=<dir>) a Big, a Huge and each boss walk
 //             past a cinematic camera with the kid beside them for scale; the next-wave line and the boss beacon.
 //
-// The Defend profile goes to user://defend_profile_test.cfg (deleted first), never the player's own.
+// The Defend profile goes to user://defend_profile_test_<name>_<checkout hash>.cfg (deleted first and after), never
+// the player's own, and never a file another test or another worktree's run is using.
 
 #include "play/festival_defend.h"
 
@@ -66,7 +69,11 @@ using namespace godot;
 namespace tot {
 
 namespace {
-const char *TEST_PROFILE = "user://defend_profile_test.cfg";
+// The test profile: one file per test and per checkout (worktrees share user://), so parallel runs never collide.
+String test_profile(const String &name) {
+	const String tree = ProjectSettings::get_singleton()->globalize_path("res://");
+	return vformat("user://defend_profile_test_%s_%x.cfg", name, int64_t(tree.hash()));
+}
 const char *SAVES_DIR = "user://saves/";
 const char *PROBE_SLOT = "defend_test_probe";
 
@@ -136,6 +143,8 @@ struct FestivalGame::DefendTest {
 	godot::String shots;
 	int shot = 0;
 	godot::Vector3 focus, side;
+	int dirty_clears = 0; // night: waves that cleared with a monster alive or a split still to come
+	godot::String profile; // this test's own Defend profile (test_profile)
 };
 
 void FestivalGame::defend_test_start(const String &name) {
@@ -144,11 +153,12 @@ void FestivalGame::defend_test_start(const String &name) {
 	}
 	defend_test_ = new DefendTest();
 	defend_test_->name = name;
+	defend_test_->profile = test_profile(name);
 	if (defend_profile_path_.is_empty()) {
-		defend_profile_path_ = TEST_PROFILE; // (a later --defend-profile= still wins)
+		defend_profile_path_ = defend_test_->profile; // (a later --defend-profile= still wins)
 	}
-	if (FileAccess::file_exists(TEST_PROFILE)) {
-		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(TEST_PROFILE));
+	if (FileAccess::file_exists(defend_test_->profile)) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_test_->profile));
 	}
 }
 
@@ -157,11 +167,24 @@ void FestivalGame::defend_test_start(const String &name) {
 void FestivalGame::defend_test_bot(float dt) {
 	(void)dt;
 	std::vector<Damageable *> targets;
-	defend_gather(targets);
+	if (defend_) {
+		for (Monster *m : defend_->alive) {
+			// Normal monsters only: until the defenses merge brings the per-tier flinch rule, every fireball stuns and
+			// knocks back a Big, a Huge or a boss, so a bot firing at one pins it in the street for good.
+			if (m->target_alive() && m->tier() == MonsterTier::Normal) {
+				targets.push_back(m);
+			}
+		}
+	}
 	const Vector3 pp = player_->get_global_position();
 	Damageable *near = nullptr;
 	float best = 1e9f;
 	for (Damageable *d : targets) {
+		// (it defends the hall: monsters out in the streets are left to come in, so it never runs off and jams on a
+		// wall while they carry on past it)
+		if (defend_ && Vector2(d->target_point().x - defend_->hall.x, d->target_point().z - defend_->hall.z).length() > 20.0f) {
+			continue;
+		}
 		const float dd = d->target_point().distance_to(pp);
 		if (dd < best) {
 			best = dd;
@@ -203,8 +226,8 @@ void FestivalGame::defend_test_step(float dt) {
 		UtilityFunctions::print(vformat("DEFEND_TEST %s done: %d checks, %d failures", T.name, T.checks, T.failures));
 		Engine::get_singleton()->set_time_scale(1.0);
 		const int code = T.failures == 0 ? 0 : 1;
-		if (FileAccess::file_exists(TEST_PROFILE)) {
-			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(TEST_PROFILE)); // (leave nothing behind)
+		if (FileAccess::file_exists(T.profile)) {
+			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(T.profile)); // (leave nothing behind)
 		}
 		delete defend_test_; // (T is gone after this)
 		defend_test_ = nullptr;
@@ -953,6 +976,7 @@ void FestivalGame::defend_test_step(float dt) {
 						player_->set_bot(false);
 						Engine::get_singleton()->set_time_scale(1.0);
 						check(T.waves_done == 15, vformat("waves 1 to 15 all cleared (%d)", T.waves_done));
+						check(T.dirty_clears == 0, vformat("each wave cleared with nothing alive and no split still to come (%d did not)", T.dirty_clears));
 						bool right = true;
 						String seen;
 						for (int w = 1; w <= 15; ++w) {
@@ -994,8 +1018,9 @@ void FestivalGame::defend_test_step(float dt) {
 						for (Monster *m : std::vector<Monster *>(D.alive)) {
 							if (m->target_alive()) {
 								const Vector3 p = m->get_global_position();
-								UtilityFunctions::print(vformat("DEFEND_TEST stuck: %s %s at (%.1f, %.1f), %.0f m from the hall by the field", tier_name(m->tier()), String(monster_name(m->type())), p.x, p.z,
-										D.flow.distance(p)));
+								UtilityFunctions::print(vformat("DEFEND_TEST stuck: %s %s at (%.1f, %.2f, %.1f) (ground %.2f), %.0f m from the hall by the field; state %d, floor %d, wall %d, vel (%.2f, %.2f, %.2f)",
+										tier_name(m->tier()), String(monster_name(m->type())), p.x, p.y, p.z, streamer_->ground(p.x, p.z), D.flow.distance(p), int(m->review_state()),
+										m->is_on_floor() ? 1 : 0, m->is_on_wall() ? 1 : 0, m->get_velocity().x, m->get_velocity().y, m->get_velocity().z));
 								T.stuck++;
 								m->take_hit(1e6f, D.hall);
 							}
@@ -1006,11 +1031,97 @@ void FestivalGame::defend_test_step(float dt) {
 				}
 				if (D.phase == Defend::CLEAR && T.last_wave == D.wave && T.waves_done < D.wave) {
 					T.waves_done = D.wave;
+					T.dirty_clears += D.live() == 0 && D.pending.empty() ? 0 : 1; // (cleared means nothing left, nothing still to come)
 				}
 				if (D.phase == Defend::LOST) {
 					check(false, "the hall cannot fall in this check");
 					finish();
 				}
+				return;
+			}
+		}
+		return;
+	}
+
+	if (T.name == "march") {
+		// Every spawn point's route walked by packs: round 1, five Hoppers and five Slimes from each (the hopping
+		// kinds); round 2, one of every kind from each, Normal and Big by turns. All must reach the hall (unseen,
+		// the hall unbreakable, arrivals popped), or the ones that did not are printed with what they were doing.
+		if (T.phase >= 1) {
+			T.wave_t += dt;
+		}
+		switch (T.phase) {
+			case 0:
+			case 2: {
+				if (T.phase == 0 && !arena_ready()) {
+					if (T.t > 30.0f) {
+						check(false, "the arena loaded");
+						finish();
+					}
+					return;
+				}
+				Defend &D = *defend_;
+				if (!D.alive.empty()) {
+					return;
+				}
+				if (T.phase == 0) {
+					park_kid();
+					D.invulnerable = true;
+				}
+				T.subjects.clear();
+				const int ns = int(D.spawns.size());
+				for (int s = 0; s < ns; ++s) {
+					for (int k = 0; k < 10; ++k) {
+						const MonsterType type = T.phase == 0 ? (k < 5 ? MonsterType::PumpkinHopper : MonsterType::Slime) : MonsterType(k);
+						const MonsterTier tier = T.phase == 2 && (k + s) % 2 == 1 ? MonsterTier::Big : MonsterTier::Normal;
+						const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : 1.4f * tier_stats(tier).scale;
+						if (Monster *m = defend_spawn_monster(type, tier, D.spawns[size_t(s)] + Vector3(std::cos(a) * r, 0, std::sin(a) * r))) {
+							T.subjects.push_back(m);
+						}
+					}
+				}
+				T.travel.clear();
+				Engine::get_singleton()->set_time_scale(4.0);
+				T.phase++;
+				T.wave_t = 0.0f;
+				return;
+			}
+			case 1:
+			case 3: {
+				Defend &D = *defend_;
+				for (Monster *m : std::vector<Monster *>(D.alive)) {
+					if (m->target_alive() && m->siege_reached_at() >= 0.0f) {
+						T.travel[m] = m->siege_reached_at();
+						m->take_hit(1e6f, D.hall);
+					}
+				}
+				if (D.live() > 0 && T.wave_t < 160.0f) {
+					return;
+				}
+				int left = 0;
+				for (Monster *m : std::vector<Monster *>(D.alive)) {
+					if (!m->target_alive()) {
+						continue;
+					}
+					left++;
+					const Vector3 p = m->get_global_position();
+					UtilityFunctions::print(vformat("DEFEND_TEST not there: %s %s at (%.1f, %.2f, %.1f) (ground %.2f), %.0f m by the field; state %d, floor %d, wall %d, vel (%.2f, %.2f, %.2f)",
+							tier_name(m->tier()), String(monster_name(m->type())), p.x, p.y, p.z, streamer_->ground(p.x, p.z), D.flow.distance(p), int(m->review_state()), m->is_on_floor() ? 1 : 0,
+							m->is_on_wall() ? 1 : 0, m->get_velocity().x, m->get_velocity().y, m->get_velocity().z));
+					m->vanish();
+				}
+				float slow = 0.0f;
+				for (const auto &kv : T.travel) {
+					slow = Math::max(slow, kv.second);
+				}
+				check(left == 0, vformat("round %d: %d of %d reached the hall from %d spawn points (slowest %.0f s)", T.phase == 1 ? 1 : 2, int(T.travel.size()), int(T.subjects.size()),
+										 int(D.spawns.size()), slow));
+				if (T.phase == 3) {
+					Engine::get_singleton()->set_time_scale(1.0);
+					finish();
+					return;
+				}
+				T.phase = 2;
 				return;
 			}
 		}

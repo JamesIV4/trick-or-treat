@@ -385,7 +385,7 @@ void FestivalGame::defend_start_wave(bool early) {
 			n = 0;
 		}
 	}
-	D.leaks = D.wave_candy = D.splits = D.broods = D.heals = D.stomps = D.wraps = D.tramples = 0;
+	D.leaks = D.wave_candy = D.splits = D.broods = D.heals = D.stomps = D.wraps = D.tramples = D.max_live = 0;
 	D.hall_damage_taken = 0.0f;
 	D.boss_spawned = DefendBoss::None;
 	D.next_group = 0;
@@ -629,7 +629,7 @@ void FestivalGame::defend_step(float dt) {
 				live += int(D.plan.groups[D.next_group].members.size());
 				D.next_group++;
 			}
-			if (D.next_group >= D.plan.groups.size() && live == 0) {
+			if (D.next_group >= D.plan.groups.size() && live == 0 && D.pending.empty()) { // (a popped Big Slime's two halves are still to come)
 				defend_wave_cleared();
 			}
 			break;

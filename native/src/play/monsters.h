@@ -245,6 +245,7 @@ private:
 	bool foe_turret_ = false, pending_turret_ = false, march_charge_ = false, heal_puff_ = false, leaping_ = false, slowed_ = false;
 	godot::Vector3 turret_;
 	float turret_look_t_ = 0.0f, turret_rest_t_ = 0.0f, leap_look_t_ = 0.0f;
+	float kid_engage_t_ = 0.0f, kid_rest_t_ = 0.0f; // a swing at the kid, then it carries on (section 3)
 	int turret_hits_ = 0, leaps_ = 0;
 	// Bosses: the avenue, ability clocks, landing.
 	std::vector<godot::Vector3> avenue_;
