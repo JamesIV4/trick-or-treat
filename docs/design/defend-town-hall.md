@@ -41,7 +41,7 @@ reviewed first and built from second. Every number is a first-pass value to tune
 | 20 | NEW | Town Hall bell: a hall upgrade that stuns every monster for 3 seconds, on a long cooldown. | 9 |
 | 21 | NEW | "Try this wave again" after a loss, from a snapshot taken when the setup phase began. | 12 |
 | 22 | NEW | The kid can bounce on Boing Pads. | 5 |
-| 23 | NEW | Each costume can be hired once. Helper room starts at 2 and grows to 6 with the Bunk Beds upgrade. Two costumes are open from the start. The rest unlock for a price once enough waves have been cleared in total across every night, so progress counts even when you lose. | 7, 12 |
+| 23 | NEW | Each costume can be hired once. Helper room starts at 2 and grows to 6 with the Bunk Beds upgrade. **[USER]** All helper costumes are hireable from the start. The kid's own costumes are gated instead: two are open, and the rest unlock for a price once enough waves have been cleared in total across every night, so progress counts even when you lose. | 7, 12 |
 | 24 | NEW | Loose candy lasts 40 seconds in this mode, so collecting it is a real job. | 8 |
 | 25 | NEW | Three difficulty settings: Cozy, Spooky, Nightmare. | 12 |
 | 26 | NEW | Limits for frame rate: 40 placed objects, 40 monsters alive. | 4, 6 |
@@ -480,10 +480,15 @@ Limit: 40 placed objects in total, for frame rate.
   Ghost, Black Cat, Little Witch, Skeleton, Pumpkin.
 - Pick one and pay. The hall door swings open and the kid runs out and joins you as a follower.
 - Each costume can be hired once, so a full gang is all six.
-- **[USER]** Nothing carries over from Save the Town. Costumes are unlocked inside this mode. Dragon
-  and Black Cat are open from the start. The others appear in the tab once enough waves have been
-  cleared **in total across every night**, wins and losses alike. Then you pay a one-time candy price
-  during a night to unlock that costume for good. After that it is hired at the normal price below.
+- **[USER]** All six helper costumes can be hired from the start, at the hire price below.
+
+### Player costumes **[USER]**
+
+Nothing carries over from Save the Town. The costume the kid wears in this mode (T / RB) is unlocked
+inside this mode. Dragon and Black Cat are open from the start. The others appear in the hall menu's
+**Costumes** tab once enough waves have been cleared **in total across every night**, wins and
+losses alike. You then pay a one-time candy price during a night, and the costume is yours to wear
+for good. T / RB cycles only through unlocked costumes.
 
 | Costume | Waves cleared in total | Unlock price (once, kept forever) |
 | --- | --- | --- |
@@ -494,8 +499,8 @@ Limit: 40 placed objects in total, for frame rate.
 | Little Witch | 22 | 400 |
 | Pumpkin | 35 | 600 |
 
-Locked costumes show in the tab as a silhouette with "Clear N more waves". The wave total and the
-unlocked costumes are the only things saved between nights (section 12).
+Locked costumes show in the Costumes tab as a silhouette with "Clear N more waves". The wave total
+and the unlocked player costumes are saved between nights in the Defend profile (section 12).
 
 | Hire | Cost |
 | --- | --- |
@@ -1040,3 +1045,6 @@ defenses with upgrades, helpers with three roles, size tiers and bosses.
 9. No car in this mode.
 10. Defeating monsters is the main candy source. The shops are boarded up.
 11. Free placement instead of slots.
+12. The overlap check is very forgiving.
+13. All helper costumes are hireable from the start. Only the kid's own costumes in this mode are
+    gated by total waves cleared plus a price (section 7, "Player costumes").
