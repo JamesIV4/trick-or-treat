@@ -369,6 +369,16 @@ private:
 	void defend_sound_step(float dt); // the hall alarm and moonbeam loops; Big, Huge and boss footfalls
 	// --defend-test=catalogue and catalogue_look (festival_defend_catalogue_test.cpp): true when finished.
 	bool defend_catalogue_test(const godot::String &name, float dt, const std::function<void(bool, const godot::String &)> &check);
+	// Phase 6 (festival_defend_perks.cpp): the costume perks on the turrets, and the Town Hall bell.
+	float defend_crew_power(const DefendItem &it) const; // x1.25: a Dragon on a Blaster, a Witch on Goop / Spark / Moonbeam
+	bool defend_crew_pumpkin(const DefendItem &it) const; // a Pumpkin on its seat (defend_range's perk)
+	void defend_buy_bell(); // the Hall tab's upgrade: the rope and the bell go up, charged
+	void defend_make_bell();
+	void defend_bell_step(float dt); // the recharge, the glow, the swing
+	bool defend_ring_bell(); // the rope pulled: every monster stunned (bosses slowed); false when not charged
+	void defend_bell_hud(godot::Dictionary &d); // the HUD's bell pip
+	// --defend-test=perks and perks_look (festival_defend_perks_test.cpp): true when finished.
+	bool defend_perks_test(const godot::String &name, float dt, const std::function<void(bool, const godot::String &)> &check);
 	struct DefendTest;
 	DefendTest *defend_test_ = nullptr;
 	void defend_test_start(const godot::String &name);

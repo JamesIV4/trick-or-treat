@@ -287,6 +287,11 @@ void FestivalGame::defend_open_menu() {
 			item("hall:carry", "Bigger Buckets", carry ? vformat("Lv %d/3   (done)", D.carry_level) : vformat("Lv %d/3   %d candy", D.carry_level, CARRY[D.carry_level]),
 					carry ? vformat("Collectors carry %d candy.", D.carry_cap()) : vformat("Collectors carry %d candy (now %d).", helper_carry_cap(D.carry_level + 1), D.carry_cap()),
 					!carry && wallet_ >= CARRY[Math::min(D.carry_level, 2)], nullptr);
+			// Section 9: the Town Hall bell (phase 6, festival_defend_perks.cpp).
+			item("hall:bell", "Town Hall Bell", D.bell ? String("(done)") : vformat("%d candy", DEFEND_BELL_PRICE),
+					D.bell ? String("Pull the rope by the door to stun every monster for 3 s. Bosses are slowed.")
+						   : String("A bell rope by the door: every monster stunned for 3 s, bosses slowed. Recharges in 90 s."),
+					!D.bell && wallet_ >= DEFEND_BELL_PRICE, nullptr);
 			break;
 		}
 		default:
@@ -411,6 +416,13 @@ void FestivalGame::defend_purchase(const String &id) {
 		paid(CARRY[D.carry_level]);
 		D.carry_level++;
 		defend_roster(true);
+	} else if (id == "hall:bell") {
+		if (D.bell || wallet_ < DEFEND_BELL_PRICE) {
+			call_audio("play_denied");
+			return;
+		}
+		paid(DEFEND_BELL_PRICE);
+		defend_buy_bell();
 	} else if (id.begins_with("hero:")) {
 		const String h_id = id.substr(5);
 		for (const HeroDef &h : HERO) {
@@ -568,8 +580,9 @@ bool FestivalGame::Defend::on_deck(const Vector3 &at) const {
 	return layout.porch_rect.grow(-DEFENSE_BASE_R + 0.01f).has_point(Vector2(at.x, at.z));
 }
 
-float defend_range(DefenseKind kind, int tier, bool porch) {
-	return turret_base_range(kind, tier) * (porch ? DEFEND_PORCH_RANGE : 1.0f); // (every turret's; 0 for the rest)
+float defend_range(DefenseKind kind, int tier, bool porch, bool pumpkin) {
+	// (every turret's; 0 for the rest. Section 7: a Pumpkin helper on its seat reaches 20% further.)
+	return turret_base_range(kind, tier) * (porch ? DEFEND_PORCH_RANGE : 1.0f) * (pumpkin ? PERK_PUMPKIN_RANGE : 1.0f);
 }
 
 // The solid bases as walls, the barricades as an extra cost, and the flow field again (on every place and
@@ -1164,11 +1177,12 @@ void FestivalGame::defend_fire(DefendItem &it) {
 			land = it.target->get_global_position() + Vector3(v.x, 0, v.z) * s.flight; // (led by where it is going)
 		} else {
 			s.flight = 0.8f;
-			land = it.pos + Vector3(std::sin(it.aim), 0, std::cos(it.aim)) * Math::min(8.0f, defend_range(it.kind, it.tier, it.porch));
+			land = it.pos + Vector3(std::sin(it.aim), 0, std::cos(it.aim)) * Math::min(8.0f, defend_range(it.kind, it.tier, it.porch, defend_crew_pumpkin(it)));
 		}
 		land.y = defend_surface(land.x, land.z, land.y);
 		s.land = land;
 		s.goop = true;
+		s.power = defend_crew_power(it); // (section 7: a Little Witch on the seat: its puddle 25% stronger)
 		node->set_mesh(it.tier >= 3 ? D.glob_sticky_mesh : D.glob_mesh);
 		it.fire_anim = 1.0f;
 	} else {
@@ -1178,8 +1192,8 @@ void FestivalGame::defend_fire(DefendItem &it) {
 			dir = (it.target->target_point() - from).normalized();
 		}
 		s.vel = dir * SHOT_SPEED;
-		s.life = defend_range(it.kind, it.tier, it.porch) / SHOT_SPEED + 0.4f;
-		s.damage = b.damage;
+		s.life = defend_range(it.kind, it.tier, it.porch, defend_crew_pumpkin(it)) / SHOT_SPEED + 0.4f;
+		s.damage = b.damage * defend_crew_power(it); // (section 7: a Dragon on the seat, x1.25)
 		s.burst = b.burst && (it.shots % 5) == 4;
 		node->set_mesh(D.ember_mesh);
 		if (s.burst) {
@@ -1471,9 +1485,9 @@ void FestivalGame::defend_items_step(float dt) {
 				p.pos = s.land;
 				p.r = g.radius;
 				p.life = g.life;
-				p.slow = g.slow;
+				p.slow = Math::min(0.9f, g.slow * s.power);
 				p.sticky = g.sticky;
-				p.dps = g.dps;
+				p.dps = g.dps * s.power;
 				p.owner = s.owner;
 				MeshInstance3D *mi = memnew(MeshInstance3D);
 				mi->set_mesh(g.sticky ? D.puddle_sticky_mesh : D.puddle_mesh);

@@ -44,13 +44,23 @@ using namespace godot;
 namespace tot {
 
 const HelperCostume HELPER_COSTUME[HELPER_COSTUMES] = {
-	{ "dragon_kid", "Dragon", 0, 0 },
-	{ "kid_ghost", "Bedsheet Ghost", 5, 150 },
-	{ "kid_cat", "Black Cat", 0, 0 },
-	{ "kid_witch", "Little Witch", 22, 400 },
-	{ "kid_skeleton", "Skeleton", 12, 250 },
-	{ "kid_pumpkin", "Pumpkin", 35, 600 },
+	{ "dragon_kid", "Dragon", 0, 0, "Perk: a Blaster it mans hits 25% harder" },
+	{ "kid_ghost", "Bedsheet Ghost", 5, 150, "Perk: monsters ignore it, never spooked" },
+	{ "kid_cat", "Black Cat", 0, 0, "Perk: 20% faster, resets traps at once" },
+	{ "kid_witch", "Little Witch", 22, 400, "Perk: Goop, Spark, Moonbeam: +25%" },
+	{ "kid_skeleton", "Skeleton", 12, 250, "Perk: carries 50% more candy" },
+	{ "kid_pumpkin", "Pumpkin", 35, 600, "Perk: turrets it mans reach 20% further" },
 };
+
+int FestivalGame::Defend::carry_cap_of(int i) const {
+	const int cap = carry_cap();
+	const bool skeleton = i >= 0 && i < int(helpers.size()) && helpers[size_t(i)].costume == "kid_skeleton";
+	return skeleton ? int(std::lround(float(cap) * PERK_SKELETON_CARRY)) : cap; // (section 7: 30, 53, 75, 120)
+}
+
+String FestivalGame::Defend::crew_costume(const DefendItem &it) const {
+	return it.crew >= 0 && it.crew < int(helpers.size()) ? helpers[size_t(it.crew)].costume : String();
+}
 
 const HelperCostume *helper_costume(const String &id) {
 	for (const HelperCostume &c : HELPER_COSTUME) {
@@ -253,7 +263,7 @@ void FestivalGame::Defend::crew_work(int id, float dt) {
 			break;
 		case 1: // the bail heaved back (section 5: 2 s for a helper)
 			H.node->face(it->pos + Vector3(std::sin(it->yaw), 0, std::cos(it->yaw)));
-			if (it->work_t >= HELPER_RESET_TIME) {
+			if (it->work_t >= (H.costume == "kid_cat" ? 0.0f : HELPER_RESET_TIME)) { // (section 7: the Black Cat resets one at once)
 				game->defend_reset_trap(it->id);
 			}
 			break;
@@ -362,6 +372,7 @@ bool FestivalGame::Defend::hire(const String &costume, String *why) {
 	h->place(doorway, layout.hall_yaw);
 	h->set_role(HELPER_FOLLOW);
 	h->set_carry(0, carry_cap(), false);
+	h->set_speed_scale(costume == "kid_cat" ? PERK_CAT_RUN : 1.0f); // (section 7: the Black Cat runs 20% faster)
 	d.post = layout.door_pos + fwd * DOOR_OUT;
 	helpers.push_back(d);
 	door_hold = 2.4f;
@@ -415,8 +426,8 @@ void FestivalGame::defend_helpers_begin() {
 		id = -1;
 		for (size_t i = 0; i < defend_->helpers.size(); ++i) {
 			const DefendHelper &H = defend_->helpers[i];
-			if (H.mode == DefendHelper::OUT || !H.node) {
-				continue;
+			if (H.mode == DefendHelper::OUT || !H.node || H.costume == "kid_ghost") {
+				continue; // (section 7: monsters ignore the Bedsheet Ghost)
 			}
 			const Vector3 p = H.node->get_global_position();
 			const float d = flat_distance(p, pos);
@@ -429,7 +440,8 @@ void FestivalGame::defend_helpers_begin() {
 		return id >= 0;
 	};
 	D.siege.friend_at = [this](int id, Vector3 &at) {
-		if (!defend_ || id < 0 || id >= int(defend_->helpers.size()) || !defend_->helpers[size_t(id)].node || defend_->helpers[size_t(id)].mode == DefendHelper::OUT) {
+		if (!defend_ || id < 0 || id >= int(defend_->helpers.size()) || !defend_->helpers[size_t(id)].node || defend_->helpers[size_t(id)].mode == DefendHelper::OUT ||
+				defend_->helpers[size_t(id)].costume == "kid_ghost") {
 			return false;
 		}
 		at = defend_->helpers[size_t(id)].node->get_global_position();
@@ -494,7 +506,7 @@ void FestivalGame::defend_helper_think(int i, float dt) {
 	const Vector3 pos = h->get_global_position();
 	const Vector3 pp = player_->get_global_position();
 	const Vector3 forecourt = D.layout.door_pos + D.fwd * DOOR_OUT;
-	const int cap = D.carry_cap();
+	const int cap = D.carry_cap_of(i); // (the Skeleton's is half as big again)
 	H.t += dt;
 	switch (H.mode) {
 		case DefendHelper::OUT:
@@ -757,6 +769,9 @@ void FestivalGame::defend_helper_hit(int i, const Vector3 &from) {
 		return;
 	}
 	DefendHelper &H = D.helpers[size_t(i)];
+	if (H.costume == "kid_ghost") {
+		return; // (section 7: the Bedsheet Ghost is never spooked; monsters ignore it anyway)
+	}
 	Helper *h = H.node;
 	const Vector3 pos = h->get_global_position();
 	// Half the bucket spills (as loose candy, 40 s on the ground: anyone may pick it up again).
@@ -941,15 +956,17 @@ void FestivalGame::defend_roster(bool force) {
 	}
 	Array list;
 	String sig;
-	for (const DefendHelper &H : D.helpers) {
+	for (size_t i = 0; i < D.helpers.size(); ++i) {
+		const DefendHelper &H = D.helpers[i];
+		const int cap = D.carry_cap_of(int(i)); // (the Skeleton's own)
 		Dictionary d;
 		d["name"] = H.name;
 		d["role"] = H.role;
 		d["carry"] = H.carry;
-		d["cap"] = D.carry_cap();
+		d["cap"] = cap;
 		d["spooked"] = H.mode == DefendHelper::SPOOKED || H.mode == DefendHelper::LOOKING;
 		list.push_back(d);
-		sig += vformat("%s:%d:%d:%d:%d;", H.costume, H.role, H.carry, D.carry_cap(), bool(d["spooked"]) ? 1 : 0);
+		sig += vformat("%s:%d:%d:%d:%d;", H.costume, H.role, H.carry, cap, bool(d["spooked"]) ? 1 : 0);
 	}
 	if (!force && sig == D.roster_sent) {
 		return;
@@ -1001,6 +1018,7 @@ void FestivalGame::defend_helpers_data(Array &kids, Array &previews, Dictionary 
 		}
 		k["state"] = state;
 		k["status"] = status;
+		k["perk"] = String(c.perk); // (phase 6: section 7's costume perk, one line on the tile)
 		k["desc"] = desc;
 		k["enabled"] = enabled;
 		kids.push_back(k);

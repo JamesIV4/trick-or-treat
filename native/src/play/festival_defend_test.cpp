@@ -68,6 +68,7 @@
 //             (the trap never springs), a Ghost walks straight through a Hay Barricade across its way (never hitting
 //             it), and the Ghosts' field runs through the hedges.
 //   catalogue, catalogue_look  phase 5's other nine (festival_defend_catalogue_test.cpp), on the crescent map.
+//   perks, perks_look  phase 6's costume perks and the Town Hall bell (festival_defend_perks_test.cpp).
 //   busy_look (windowed) wave 10 with all thirteen defenses by the boss's avenue and The Wrapped One in among them.
 //   sfx       the sounds (docs/design/defend-sfx.md) through the test's recording hook (defend_sfx_heard_): a scripted
 //             wave 1 (a Snap Trap and a Blaster on a lane, a helper hired) plays wave_start, trap_slam, blaster_shot,
@@ -1597,6 +1598,12 @@ void FestivalGame::defend_test_step(float dt) {
 	}
 	if (T.name == "catalogue" || T.name == "catalogue_look" || T.name == "busy_look") { // (phase 5: festival_defend_catalogue_test.cpp)
 		if (defend_catalogue_test(T.name, dt, check)) {
+			finish();
+		}
+		return;
+	}
+	if (T.name == "perks" || T.name == "perks_look") { // (phase 6: festival_defend_perks_test.cpp)
+		if (defend_perks_test(T.name, dt, check)) {
 			finish();
 		}
 		return;
@@ -3351,11 +3358,12 @@ void FestivalGame::defend_test_step(float dt) {
 				check(back && T.phase_t <= 20.0f, vformat("and was back at its post %.1f s after the hit (within 20)", T.phase_t));
 				const float standing = elbows();
 				check(T.dev_hi < 1e8f && T.dev_hi > standing + 0.15f, vformat("it ran with its arms up (elbows %.2f m over its feet; %.2f standing)", T.dev_hi, standing));
-				// A new hit while spooked starts the run again (by hand, on the Ghost).
-				DefendHelper &G = D.helpers[2];
-				defend_helper_hit(2, G.node->get_global_position() + Vector3(1, 0, 0));
+				// A new hit while spooked starts the run again (by hand, on the Dragon: the Bedsheet Ghost's perk is that it
+				// is never spooked).
+				DefendHelper &G = D.helpers[0];
+				defend_helper_hit(0, G.node->get_global_position() + Vector3(1, 0, 0));
 				G.spook_t = 3.0f; // (as if five seconds in)
-				defend_helper_hit(2, G.node->get_global_position() + Vector3(0, 0, 1));
+				defend_helper_hit(0, G.node->get_global_position() + Vector3(0, 0, 1));
 				check(G.mode == DefendHelper::SPOOKED && G.spook_t > 7.99f && G.spooks == 2, "a second hit while spooked restarts the 8 s");
 				next(6);
 				return;

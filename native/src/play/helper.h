@@ -43,6 +43,9 @@ public:
 	// Orders. go: head for `to` at `speed` (a walk-grid route, re-planned as `to` moves; straight when `direct`
 	// or when the grid has no route). halt: stand. place: move there at once.
 	void go(const godot::Vector3 &to, float speed, bool direct = false);
+	// Every speed it is told to go at is scaled by this (the Black Cat's perk: 1.2). The rig is fed the real velocity.
+	void set_speed_scale(float s) { speed_scale_ = s; }
+	float speed_scale() const { return speed_scale_; }
 	void halt();
 	void place(const godot::Vector3 &pos, float yaw);
 	bool moving() const { return moving_; }
@@ -92,7 +95,7 @@ private:
 	// Movement.
 	bool moving_ = false, direct_ = false, grounded_ = true;
 	godot::Vector3 target_, path_goal_, vel_, last_pos_;
-	float want_speed_ = RUN, repath_t_ = 0.0f, stuck_t_ = 0.0f, fall_v_ = 0.0f;
+	float want_speed_ = RUN, speed_scale_ = 1.0f, repath_t_ = 0.0f, stuck_t_ = 0.0f, fall_v_ = 0.0f;
 	std::vector<godot::Vector3> path_;
 	size_t path_i_ = 0;
 	float yaw_ = 0.0f, visual_yaw_ = 0.0f, face_yaw_ = 0.0f;

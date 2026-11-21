@@ -263,7 +263,7 @@ void Helper::go(const Vector3 &to, float speed, bool direct) {
 	}
 	moving_ = true;
 	direct_ = direct;
-	want_speed_ = speed;
+	want_speed_ = speed * speed_scale_;
 	face_set_ = false;
 }
 
@@ -476,7 +476,7 @@ void Helper::animate(float dt) {
 	in.time = time_;
 	in.phase = phase_;
 	in.velocity = vel_;
-	in.run_speed = RUN;
+	in.run_speed = RUN * speed_scale_; // (the Black Cat's longer, quicker stride at its own run)
 	in.yaw = visual_yaw_;
 	in.step_offset = step_smooth_;
 	in.smooth_offset = smooth;

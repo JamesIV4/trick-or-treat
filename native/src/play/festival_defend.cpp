@@ -717,10 +717,10 @@ void FestivalGame::defend_shop() {
 // ---------------------------------------------------------------- interact (section 10)
 // X / E share the button with the tail spin. Section 10's order: a menu open does nothing in the world; build
 // mode places (festival_defend_build.cpp); on a turret X gets off; in the air it spins; something urgent
-// highlighted (a sprung trap, a jammed turret) interacts even with monsters close; a live monster within 2.5 m
-// spins; anything else highlighted interacts; else it spins. "Highlighted" is the nearest interactable within
-// 2.2 m, roughly in front, ties broken by section 10's list: a sprung trap (reset), a jammed turret (fix), the
-// bell rope (none yet), the start flag (setup only), a helper (cycle its role), a turret (man it, or send the
+// highlighted (a sprung trap, a jammed turret, the charged bell rope) interacts even with monsters close; a live
+// monster within 2.5 m spins; anything else highlighted interacts; else it spins. "Highlighted" is the nearest
+// interactable within 2.2 m, roughly in front, ties broken by section 10's list: a sprung trap (reset), a jammed
+// turret (fix), the bell rope (phase 6: when bought, charged and there are monsters out), the start flag (setup only), a helper (cycle its role), a turret (man it, or send the
 // follower beside you to it), the hall door (the hall menu); then the other defenses (their radial).
 // While X would interact the spin is held back (DragonController::set_spin_hold, every frame, never consuming
 // the press). A tap acts on release; a 0.35 s hold on a defense or a helper opens its radial menu. J is always spin.
@@ -784,6 +784,10 @@ void FestivalGame::defend_interact(float dt) {
 		if (D.phase == Defend::SETUP && D.flag_node) {
 			consider(Defend::HL_FLAG, 3, D.flag, -1, D.flag + Vector3(0, 4.05f, 0));
 		}
+		if (D.bell_ready() && D.live() > 0) {
+			// Phase 6: the bell rope (charged, and something to stun), on the deck by the door.
+			consider(Defend::HL_BELL, 2, D.rope, -1, D.rope + Vector3(0, 2.5f, 0));
+		}
 		for (size_t i = 0; i < D.helpers.size(); ++i) {
 			const DefendHelper &H = D.helpers[i];
 			if (H.node && H.mode != DefendHelper::OUT && H.crew_on < 0) { // (one on a turret: X there is the turret's)
@@ -828,6 +832,7 @@ void FestivalGame::defend_interact(float dt) {
 					text = sender >= 0 ? vformat("{interact}  Send %s to man it    hold: more", D.helpers[size_t(sender)].name) : String("{interact}  Man it    hold: more");
 					break;
 				case Defend::HL_ITEM: text = "{interact}  Upgrade, move, sell"; break;
+				case Defend::HL_BELL: text = "{interact}  Ring the bell: stun every monster"; break;
 				default: break;
 			}
 			Node *s = get_node_or_null(NodePath("/root/Settings"));
@@ -845,7 +850,7 @@ void FestivalGame::defend_interact(float dt) {
 	for (const Monster *m : D.alive) {
 		danger = danger || (m->target_alive() && m->get_global_position().distance_to(pp) < DANGER);
 	}
-	const bool urgent = hl == Defend::HL_TRAP_RESET || hl == Defend::HL_UNJAM;
+	const bool urgent = hl == Defend::HL_TRAP_RESET || hl == Defend::HL_UNJAM || hl == Defend::HL_BELL; // (section 10's urgent three)
 	const bool wins = hl != Defend::HL_NONE && player_->is_on_floor() && (urgent || !danger);
 	player_->set_spin_hold(wins || D.build || D.manning >= 0 || D.radial);
 	if (wins && !D.hush && in->is_action_just_pressed("interact")) {
@@ -879,6 +884,7 @@ void FestivalGame::defend_interact(float dt) {
 		case Defend::HL_DOOR: defend_open_menu(); break;
 		case Defend::HL_TRAP_RESET: defend_reset_trap(hl_item); break;
 		case Defend::HL_UNJAM: defend_unjam(hl_item, true); break;
+		case Defend::HL_BELL: defend_ring_bell(); break;
 		case Defend::HL_TURRET:
 			if (sender >= 0) {
 				defend_send_to_turret(sender, hl_item);
@@ -989,6 +995,7 @@ void FestivalGame::defend_step(float dt) {
 		defend_field_step(dt);
 		defend_monsters_step(dt);
 		defend_helpers_step(dt);
+		defend_bell_step(dt); // phase 6: the Town Hall bell
 		defend_interact(dt);
 		defend_sound_step(dt);
 		// The flag: the pennant sways, it glows while it can be pressed.
@@ -1041,6 +1048,7 @@ void FestivalGame::defend_hud(bool force) {
 	d["manning"] = D.manning >= 0;
 	d["placed"] = int(D.items.size());
 	defend_hud_extra(d); // phase 5: the "Next:" line and the boss bar
+	defend_bell_hud(d); // phase 6: the bell's pip
 	Array a;
 	a.push_back(d);
 	call_ui("set_defend", a);

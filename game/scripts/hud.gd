@@ -532,6 +532,7 @@ func set_defend(d: Dictionary) -> void:
 	_defend_line.text = Settings.prompts(line)
 	_defend_line.visible = line != ""
 	_defend_extra(d)
+	_defend_bell(d)
 
 
 # ---- Defend Town Hall phase 5: the "Next:" line in the panel and the boss's wide bar across the top.
@@ -635,6 +636,106 @@ func _defend_extra(d: Dictionary) -> void:
 	_boss_trail.offset_right = -3.0 if _boss_trail_f > 0.01 else 0.0
 	_boss_fill.color = Color(0.86, 0.38, 1.0).lerp(Color(1, 1, 1), 0.5) if _boss_hp >= 0.0 and hp < _boss_hp else Color(0.86, 0.38, 1.0)
 	_boss_hp = hp
+
+
+# ---- Defend Town Hall phase 6: the Town Hall bell's pip, under the hall's bar (section 9).
+var _bell_row: HBoxContainer
+var _bell_fill: ColorRect
+var _bell_text: Label
+
+
+func _build_defend_bell() -> void:
+	_bell_row = HBoxContainer.new()
+	_bell_row.add_theme_constant_override("separation", 8)
+	_bell_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var col := _defend_hall.get_parent()
+	col.add_child(_bell_row)
+	col.move_child(_bell_row, _defend_hall.get_index() + 1)
+	_bell_row.add_child(_icon(_bell_image(), 26))
+	var track := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.03, 0.03, 0.1, 0.85)
+	sb.set_corner_radius_all(6)
+	sb.border_color = Color(DEFEND_GOLD, 0.55)
+	sb.set_border_width_all(2)
+	track.add_theme_stylebox_override("panel", sb)
+	track.custom_minimum_size = Vector2(70, 14)
+	track.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bell_row.add_child(track)
+	var inner := Control.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.clip_contents = true
+	track.add_child(inner)
+	_bell_fill = ColorRect.new()
+	_bell_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bell_fill.anchor_bottom = 1.0
+	_bell_fill.offset_left = 2
+	_bell_fill.offset_top = 2
+	_bell_fill.offset_bottom = -2
+	inner.add_child(_bell_fill)
+	_bell_text = _label(16, Color(1.0, 0.88, 0.6))
+	_bell_row.add_child(_bell_text)
+
+
+## From set_defend: {bell: -1 not bought, else its charge 0..1; bell_left: seconds to go}.
+func _defend_bell(d: Dictionary) -> void:
+	var f := float(d.get("bell", -1.0))
+	if _bell_row == null:
+		if f < 0.0:
+			return
+		_build_defend_bell()
+	_bell_row.visible = f >= 0.0
+	if f < 0.0:
+		return
+	f = clampf(f, 0.0, 1.0)
+	_bell_fill.anchor_right = f
+	_bell_fill.offset_right = -2.0 if f > 0.03 else 0.0
+	if f >= 1.0:
+		# Charged: the pip glows and pulses gold.
+		var k := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006)
+		_bell_fill.color = DEFEND_GOLD.lerp(Color(1.0, 0.97, 0.8), k * 0.6)
+		_bell_text.text = Settings.prompts("Bell ready: {interact} at the rope")
+		_bell_text.add_theme_color_override("font_color", DEFEND_GOLD.lerp(Color(1, 1, 1), k * 0.35))
+	else:
+		var s := maxi(0, int(ceil(float(d.get("bell_left", 0.0)))))
+		_bell_fill.color = Color(0.62, 0.5, 0.3)
+		_bell_text.text = "Bell recharging %d:%02d" % [s / 60, s % 60]
+		_bell_text.add_theme_color_override("font_color", Color(0.85, 0.8, 0.7))
+
+
+## The Town Hall bell: a gilt bell with a dark mouth and its clapper (the HUD's pip).
+func _bell_image() -> Image:
+	var s := 64
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var ink := Color(0.25, 0.12, 0.2)
+	var shine := Color(1.0, 0.95, 0.75)
+	for y in s:
+		for x in s:
+			var c := Color(0, 0, 0, 0)
+			var dx := absf(x + 0.5 - 32.0)
+			var fy := float(y) + 0.5
+			# The crown (a little loop), the body flaring to the lip, the clapper's ball under it.
+			var half := -1.0
+			if fy >= 14.0 and fy < 48.0:
+				var t := (fy - 14.0) / 34.0
+				half = 9.0 + 6.0 * t + 9.0 * pow(t, 4.0)
+			elif fy >= 48.0 and fy < 52.0:
+				half = 25.0
+			var crown := Vector2(x + 0.5 - 32.0, fy - 10.0).length()
+			var ball := Vector2(x + 0.5 - 32.0, fy - 56.0).length()
+			if half > 0.0 and dx < half + 2.0:
+				c = ink
+				if dx < half:
+					c = DEFEND_GOLD if dx > half * 0.35 or x > 32 else shine
+					if fy >= 48.0:
+						c = Color(0.95, 0.62, 0.25)
+			elif absf(crown - 5.0) < 2.4 and fy < 14.0:
+				c = DEFEND_GOLD if absf(crown - 5.0) < 1.2 else ink
+			elif ball < 5.0:
+				c = ink if ball > 3.4 else Color(0.5, 0.42, 0.5)
+			img.set_pixel(x, y, c)
+	return img
 
 
 ## The Town Hall: a little columned hall with a pediment and steps (the mode card and the HUD).
@@ -820,7 +921,7 @@ func _build_helpers_panel(parent: Control, kids: Array, info: Dictionary, previe
 	var tiles: Array[Button] = []
 	for i in kids.size():
 		var k: Dictionary = kids[i]
-		var b := _helper_tile(k, Vector2(316, 120))
+		var b := _helper_tile(k, Vector2(316, 150)) # (room for the perk line)
 		var id := str(k["id"])
 		b.set_meta("id", id)
 		b.pressed.connect(func(): helper_pick.emit(id))
@@ -859,6 +960,15 @@ func _helper_tile(k: Dictionary, tile_size: Vector2) -> Button:
 	var st := _label(20, colors.get(state, CREAM) if not (b.disabled and state in ["hire", "unlock"]) else Color(0.6, 0.6, 0.72))
 	st.text = str(k.get("status", ""))
 	v.add_child(st)
+	# Section 7's costume perk: one line, gold (dimmed with the rest of a locked kid).
+	var perk := str(k.get("perk", ""))
+	if perk != "":
+		var p := _label(15, Color(1.0, 0.84, 0.45) if state != "locked" else Color(0.85, 0.78, 0.6, 0.8))
+		p.text = perk
+		p.clip_text = true
+		p.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		p.custom_minimum_size = Vector2(tile_size.x - 32.0, 0)
+		v.add_child(p)
 	var d := _label(15, Color(0.82, 0.82, 1.0, 0.85))
 	d.text = str(k.get("desc", ""))
 	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
