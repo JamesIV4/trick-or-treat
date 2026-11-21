@@ -9,7 +9,8 @@
 //           fields they walk wider (the spread across the way they go) and stack less. Then the dev menu: count x3
 //           makes a group of 4 into 12 and a whole wave 3 times the bodies, which still clears (a stand-in pops
 //           whatever reaches the hall); health x2.5 and boss health x0.5 on new spawns; the alive cap grows with
-//           the count.
+//           the count. The panel itself: the real Ctrl+Alt+D opens it (the game told, so the mouse stays free), its
+//           + on Enemy count steps x1 to x1.5, and the chord again closes it.
 //   aim     The turret view. The kid on a Blaster: the camera goes over the shoulder (the blend reaches 1), the
 //           crosshair shows; the view turned onto a held Hopper off to the side: it is under the crosshair, the
 //           turret's target, the crosshair red, and holding fire pops hit points off it; turned onto open ground:
@@ -20,6 +21,7 @@
 #include "play/festival_defend.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/image.hpp>
@@ -55,6 +57,20 @@ void key_s(Key k, bool pressed) {
 	ev->set_keycode(k);
 	ev->set_pressed(pressed);
 	Input::get_singleton()->parse_input_event(ev);
+}
+
+// Ctrl+Alt+D, pressed and let go, as the keyboard sends it (the modifiers set on the D).
+void dev_chord() {
+	for (bool down : { true, false }) {
+		Ref<InputEventKey> ev;
+		ev.instantiate();
+		ev->set_physical_keycode(KEY_D);
+		ev->set_keycode(KEY_D);
+		ev->set_ctrl_pressed(true);
+		ev->set_alt_pressed(true);
+		ev->set_pressed(down);
+		Input::get_singleton()->parse_input_event(ev);
+	}
 }
 
 // One run's marching numbers: how wide the marchers walk out in the fields, how often one is stacked on another.
@@ -388,6 +404,32 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 						vformat("a whole wave 3 at count x3 spawns %d bodies (%d wanted, 3 x its plan) and clears (%.0f s)", got, S.want, S.t));
 				check(D.max_live <= D.alive_cap, vformat("never more alive than the raised cap (most %d, cap %d)", D.max_live, D.alive_cap));
 				defend_dev_set("count", 1.0f);
+				dev_chord();
+				S.phase = 5;
+				S.wait = 0.2f;
+				return false;
+			}
+			case 5: {
+				// The panel itself (hud.gd), opened by the real chord: one step up on the count, then the chord again.
+				Control *panel = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_dev_panel"))) : nullptr;
+				check(panel && panel->is_visible() && defend_dev_panel_, "Ctrl+Alt+D opens the dev panel (and the game knows: the mouse stays free)");
+				if (hud_) {
+					Array steps;
+					for (float v : { 0.25f, 0.5f, 1.0f, 1.5f, 2.0f }) {
+						steps.push_back(v);
+					}
+					hud_->call("_dev_step", "count", steps, 1);
+				}
+				check(std::abs(defend_dev_count_ - 1.5f) < 1e-4f, vformat("its + on Enemy count steps x1 to x%.2f", defend_dev_count_));
+				dev_chord();
+				S.phase = 6;
+				S.wait = 0.2f;
+				return false;
+			}
+			case 6: {
+				Control *panel = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_dev_panel"))) : nullptr;
+				check(panel && !panel->is_visible() && !defend_dev_panel_, "Ctrl+Alt+D again closes it");
+				defend_dev_set("count", 1.0f);
 				return true;
 			}
 		}
@@ -657,6 +699,13 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 			return false;
 		case 14:
 			shoot("spread_wave_x3_play.png");
+			dev_chord(); // (the dev panel, still showing x3)
+			S.phase = 15;
+			S.wait = 0.3f;
+			return false;
+		case 15:
+			shoot("dev_panel.png");
+			dev_chord();
 			defend_dev_set("count", 1.0f);
 			return true;
 	}

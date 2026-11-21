@@ -2743,6 +2743,10 @@ func _close_menu(notify: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	# (Defend Town Hall's turret view captures the mouse; any menu or the dev panel always gets the cursor back,
+	# whether or not the game's own step runs under it.)
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (_menu != null or (_dev_panel != null and _dev_panel.visible)):
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var typing := get_viewport().gui_get_focus_owner() is LineEdit
 	if not _photo_mode and Input.is_action_just_pressed("toggle_hud") and not typing and not _defend_build:
 		_root.visible = not _root.visible

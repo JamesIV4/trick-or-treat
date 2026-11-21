@@ -413,8 +413,17 @@ void FestivalGame::defend_test_start(const String &name) {
 	// The march's spread (section 14, item 14) stays on, but for the checks staged on the main flow field's exact
 	// walk from a spawn point (a trap or a turret on that lane, a leap, a Ghost's hedge, speeds measured along it):
 	// there every monster walks `flow`, from its spawn point, as before. (spread checks the spread itself.)
-	if (name == "build" || name == "look" || name == "hooks" || name == "catalogue" || name == "catalogue_look" || name == "busy_look" || name == "sfx" || name == "tiers") {
+	// (hooks, catalogue, sfx and tiers pass with it on as well.) --defend-spread=on / off overrides it.
+	if (name == "build" || name == "look") {
 		defend_spread_ = false;
+	}
+	{
+		const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+		for (int64_t i = 0; i < args.size(); ++i) {
+			if (args[i] == "--defend-spread=on" || args[i] == "--defend-spread=off") {
+				defend_spread_ = args[i] == "--defend-spread=on";
+			}
+		}
 	}
 	if (name == "flow" || name == "flowshots") {
 		defend_first_wave_ = 4; // (as --defend-wave=4: a scripted night from wave 4, not a 15-wave playthrough; a later --defend-wave= still wins)
@@ -1314,6 +1323,13 @@ void FestivalGame::defend_test_step(float dt) {
 					}
 					UtilityFunctions::print(vformat("DEFEND_TEST build t=%.0f s: live %d, popped %d (defenses %d), shots %d, nearest monster to the Blaster %.1f m, its target %s", T.wave_t, D.live(), D.popped,
 							D.def_pops, D.shots_fired, nearest, bl && bl->target ? "yes" : "no"));
+					if (T.wave_t > 60.0f) {
+						for (const Monster *m : D.alive) {
+							// (where the stragglers are: on the ring, or held up somewhere)
+							UtilityFunctions::print(vformat("DEFEND_TEST build   straggler %s at %s, %.1f m to the ring, at the hall since %.1f s, lane %d", monster_short_name(m->type(), false),
+									m->get_global_position(), D.flow.distance(m->get_global_position()), m->siege_reached_at(), m->lane()));
+						}
+					}
 				}
 				if (T.wave_t > 70.0f && !T.bot_on) {
 					T.bot_on = true; // (the rest, on the other lanes, are mopped up by the bot)

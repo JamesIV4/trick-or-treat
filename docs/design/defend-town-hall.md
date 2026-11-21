@@ -371,7 +371,7 @@ The existing `shot_through` flag on collision boxes, used today for yard fences,
 Counters: the Blaster is weak against Huge. Goop does nothing to Bats and Ghosts. The Spark Coil has
 short range. The Mortar cannot hit anything close or airborne. The Moonbeam is wasted on swarms.
 
-### Traps (best on the footpaths)
+### Traps (best by the gates, where the hedges funnel everyone: section 14, item 14)
 
 | Trap | Cost | Unlocks | What it does | Reset | Tier 2 | Tier 3 |
 | --- | --- | --- | --- | --- | --- | --- |
