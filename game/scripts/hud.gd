@@ -867,9 +867,10 @@ func set_helpers(list: Array) -> void:
 
 
 ## Defend Town Hall's Helpers tab in the hall menu (open_shop with `helpers`): the six costume kids on a little
-## stage, each tile with its state and price. kids: [{id, name, state (hire / full / hired / unlock / locked),
-## status, desc, enabled}]; info: {hired, room, price, waves, cap}; previews: a model per kid (a silhouette when
-## locked).
+## stage, each tile with its state and price. kids: [{id, name, state (hire / full / hired), status, perk, desc,
+## enabled}]; info: {hired, room, price, waves, cap}; previews: a model per kid. The Costumes tab (the kid's own
+## costumes in this mode) uses the same panel: states wear / worn / unlock / locked (a silhouette), info
+## {costumes: true, unlocked, count, waves}.
 func _helpers_tab(list: VBoxContainer, kids: Array, info: Dictionary, previews: Array, focus_id: String) -> void:
 	var tiles := _build_helpers_panel(list, kids, info, previews)
 	var first: Button = null
@@ -905,8 +906,14 @@ func _helpers_tab(list: VBoxContainer, kids: Array, info: Dictionary, previews: 
 ## A tile's press emits helper_pick(id): the game hires an unlocked kid, or unlocks a costume it can.
 func _build_helpers_panel(parent: Control, kids: Array, info: Dictionary, previews: Array) -> Array[Button]:
 	var line := _label(19, Color(1.0, 0.85, 0.55))
-	line.text = "Hired %d of %d   Next hire %d candy   Waves cleared in total: %d   Carry %d" % [
-		int(info.get("hired", 0)), int(info.get("room", 2)), int(info.get("price", 80)), int(info.get("waves", 0)), int(info.get("cap", 20))]
+	if bool(info.get("costumes", false)):
+		# The Costumes tab (the kid's own costumes in this mode): the same stage and tiles.
+		line.text = "Unlocked %d of %d   Waves cleared in total, every night: %d   Switch with {next_costume}" % [
+			int(info.get("unlocked", 2)), int(info.get("count", 6)), int(info.get("waves", 0))]
+		line.text = Settings.prompts(line.text)
+	else:
+		line.text = "Hired %d of %d   Next hire %d candy   Carry %d" % [
+			int(info.get("hired", 0)), int(info.get("room", 2)), int(info.get("price", 80)), int(info.get("cap", 20))]
 	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	parent.add_child(line)
 	var screen_h := get_viewport().get_visible_rect().size.y
@@ -953,10 +960,11 @@ func _helper_tile(k: Dictionary, tile_size: Vector2) -> Button:
 	v.add_theme_constant_override("separation", 3)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(v)
-	var title := _display_label(24, Color(0.6, 0.58, 0.75) if state == "locked" else (TEAL if state == "hired" else CREAM))
+	# (states: the Helpers tab's hire / full / hired; the Costumes tab's wear / worn / unlock / locked)
+	var title := _display_label(24, Color(0.6, 0.58, 0.75) if state == "locked" else (TEAL if state in ["hired", "worn"] else CREAM))
 	title.text = str(k.get("name", ""))
 	v.add_child(title)
-	var colors := {"hire": ORANGE, "unlock": DEFEND_GOLD, "hired": TEAL, "full": Color(0.7, 0.7, 0.82), "locked": Color(0.7, 0.66, 0.9)}
+	var colors := {"hire": ORANGE, "wear": ORANGE, "unlock": DEFEND_GOLD, "hired": TEAL, "worn": TEAL, "full": Color(0.7, 0.7, 0.82), "locked": Color(0.7, 0.66, 0.9)}
 	var st := _label(20, colors.get(state, CREAM) if not (b.disabled and state in ["hire", "unlock"]) else Color(0.6, 0.6, 0.72))
 	st.text = str(k.get("status", ""))
 	v.add_child(st)

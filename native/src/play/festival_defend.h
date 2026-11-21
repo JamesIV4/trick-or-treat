@@ -279,7 +279,7 @@ struct FestivalGame::Defend {
 	int setup_id = 0; // counts setup phases (a sale in the one an item was bought in is an undo)
 	int reinforce = 0; // Reinforce levels bought (+100 max HP each)
 	bool menu = false; // the hall menu is open
-	int menu_tab = 0; // 0 Defenses, 1 Helpers, 2 Hall, 3 Hero
+	int menu_tab = 0; // 0 Defenses, 1 Helpers, 2 Hall, 3 Hero, 4 Costumes (the kid's own)
 	// Build mode (section 6).
 	bool build = false, build_hold = false;
 	float build_t = 0.0f, ghost_dist = 3.0f, ghost_yaw = 0.0f, rot_repeat = 0.0f;

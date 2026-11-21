@@ -50,9 +50,11 @@
 //             every kind from each (Normal and Big by turns); all reach the hall, or each one that did not is printed.
 //   lineup    (phase 5, windowed, for review captures with --defend-shots=<dir>) a Big, a Huge and each boss walk
 //             past a cinematic camera with the kid beside them for scale; the next-wave line and the boss beacon.
-//   helpers   phase 4: hiring (the prices, once per costume, the room of 2 and Bunk Beds' 4), the costume unlocks
-//             (at a profile total of 5 Bedsheet Ghost unlocks and Pumpkin is refused; the unlock is written to the
-//             profile, survives reloading it and a new night), the kids out through the hall door and following, a
+//   helpers   phase 4: hiring (every costume at a profile total of 0, the prices, once per costume, the room of 2 and
+//             Bunk Beds' 4); the kid's own costumes (the user's rule: a locked one can't be worn or cycled to with T;
+//             at a profile total of 5 the Bedsheet Ghost unlocks and the Pumpkin is refused; the unlock is written to
+//             the profile, survives reloading it and a new night; the Costumes tab's tiles unlock and wear), the kids
+//             out through the hall door and following, a
 //             collector banking a known amount of spilled candy within its carry cap, a crew helper idle at its post
 //             with no jobs, a siege monster hitting a helper (half its candy dropped), the spook (off at least 8 m,
 //             back at its post within 20 s; a second hit restarts it), the whistle (V) and back, X by a helper (a tap
@@ -3150,14 +3152,24 @@ void FestivalGame::defend_test_step(float dt) {
 				wallet_ = 5000;
 				String why;
 				check(D.room() == 2 && D.helpers.empty(), "room for 2 helpers to start, none hired");
-				check(D.unlocked("dragon_kid") && D.unlocked("kid_cat") && !D.unlocked("kid_ghost") && !D.unlocked("kid_skeleton") && !D.unlocked("kid_witch") && !D.unlocked("kid_pumpkin"),
-						"Dragon and Black Cat are open from the start, the other four locked");
-				// (each call made before its check: the message's `why` must be the call's own)
-				bool ok = D.hire("kid_ghost", &why);
-				check(!ok && D.helpers.empty(), "a locked costume can't be hired: " + why);
+				// The user's rule: every helper costume can be hired from the start, at the hire price only; the wave and
+				// price gate is on the kid's own costumes (the Costumes tab).
+				{
+					Array kids, previews;
+					Dictionary info;
+					defend_helpers_data(kids, previews, info);
+					bool all = kids.size() == HELPER_COSTUMES;
+					for (int i = 0; i < kids.size(); ++i) {
+						all = all && String(Dictionary(kids[i])["state"]) == "hire" && bool(Dictionary(kids[i])["enabled"]);
+						if (Node *n = Object::cast_to<Node>(static_cast<Object *>(previews[i]))) {
+							memdelete(n);
+						}
+					}
+					check(all, "at a profile total of 0 the Helpers tab offers all six to hire (no locks, no silhouettes)");
+				}
 				int w0 = wallet_;
-				why = String();
-				ok = D.hire("dragon_kid", &why);
+				// (each call made before its check: the message's `why` must be the call's own)
+				bool ok = D.hire("dragon_kid", &why);
 				check(ok && wallet_ == w0 - 80 && D.helpers.size() == 1, vformat("the first hire (Dragon) costs 80 (paid %d) %s", w0 - wallet_, why));
 				w0 = wallet_;
 				ok = D.hire("kid_cat", &why);
@@ -3165,15 +3177,39 @@ void FestivalGame::defend_test_step(float dt) {
 				w0 = wallet_;
 				ok = D.hire("dragon_kid", &why);
 				check(!ok && wallet_ == w0 && D.helpers.size() == 2, "each costume is hired once: " + why);
+				// The room.
+				ok = D.hire("kid_ghost", &why);
+				check(!ok && D.helpers.size() == 2 && wallet_ == w0, "a third hire is refused with room for 2: " + why);
+				D.bunk = 1;
+				why = String();
+				ok = D.hire("kid_ghost", &why);
+				check(ok && D.room() == 4 && D.helpers.size() == 3 && wallet_ == w0 - 220,
+						vformat("with Bunk Beds (room 4) the third hire, the Bedsheet Ghost at a total of 0, goes through for 220 (paid %d) %s", w0 - wallet_, why));
+				// The kid's own costumes: Dragon and Black Cat open, the other four locked; a locked one can't be worn
+				// or cycled to.
+				check(D.unlocked("dragon_kid") && D.unlocked("kid_cat") && !D.unlocked("kid_ghost") && !D.unlocked("kid_skeleton") && !D.unlocked("kid_witch") && !D.unlocked("kid_pumpkin"),
+						"the kid's costumes: Dragon and Black Cat are open from the start, the other four locked");
+				w0 = wallet_;
+				defend_costume_pick("kid_ghost");
+				check(worn_costume() == "dragon_kid" && wallet_ == w0 && !D.unlocked("kid_ghost"), "at a total of 0 the Bedsheet Ghost can't be worn (nor unlocked)");
+				String seen = worn_costume();
+				for (int i = 0; i < 4; ++i) {
+					cycle_costume(); // (T / RB)
+					seen += " " + worn_costume();
+				}
+				check(seen == "dragon_kid kid_cat dragon_kid kid_cat dragon_kid", "T cycles only through the unlocked two: " + seen);
 				// The unlocks: gated by the profile's total waves cleared across every night.
 				D.waves_total = 5;
 				defend_save_profile();
 				ok = D.unlock("kid_pumpkin", &why);
-				check(!ok && wallet_ == w0 && !D.unlocked("kid_pumpkin"), "at 5 waves in total, Pumpkin (35) is refused: " + why);
-				ok = D.hire("kid_pumpkin", &why);
-				check(!ok && D.helpers.size() == 2, "and can't be hired: " + why);
-				ok = D.unlock("kid_ghost", &why);
-				check(ok && wallet_ == w0 - 150 && D.unlocked("kid_ghost"), vformat("at 5 waves in total, Bedsheet Ghost unlocks for 150 (paid %d)", w0 - wallet_));
+				check(!ok && wallet_ == w0 && !D.unlocked("kid_pumpkin"), "at 5 waves in total, the Pumpkin costume (35) is refused: " + why);
+				defend_costume_pick("kid_ghost");
+				check(D.unlocked("kid_ghost") && wallet_ == w0 - 150 && worn_costume() == "kid_ghost",
+						vformat("at 5 waves in total, the Bedsheet Ghost costume unlocks for 150 (paid %d) and the kid wears it", w0 - wallet_));
+				w0 = wallet_;
+				defend_costume_pick("dragon_kid");
+				defend_costume_pick("kid_ghost");
+				check(wallet_ == w0 && worn_costume() == "kid_ghost", "it is paid for once: changing back and forth is free");
 				Ref<ConfigFile> cfg;
 				cfg.instantiate();
 				const bool loaded = cfg->load(D.profile_path) == OK;
@@ -3183,13 +3219,13 @@ void FestivalGame::defend_test_step(float dt) {
 				D.waves_total = 0;
 				defend_load_profile();
 				check(D.unlocked("kid_ghost") && D.waves_total == 5, "and is still there after reloading the profile");
-				// The room.
-				w0 = wallet_;
-				ok = D.hire("kid_ghost", &why);
-				check(!ok && D.helpers.size() == 2 && wallet_ == w0, "a third hire is refused with room for 2: " + why);
-				D.bunk = 1;
-				ok = D.hire("kid_ghost", &why);
-				check(ok && D.room() == 4 && D.helpers.size() == 3 && wallet_ == w0 - 220, vformat("with Bunk Beds (room 4) the third hire goes through for 220 (paid %d)", w0 - wallet_));
+				seen = worn_costume();
+				for (int i = 0; i < 3; ++i) {
+					cycle_costume();
+					seen += " " + worn_costume();
+				}
+				check(seen == "kid_ghost kid_cat dragon_kid kid_ghost", "T now cycles through the three: " + seen);
+				wear_costume("dragon_kid");
 				next(1);
 				return;
 			}
@@ -3482,14 +3518,20 @@ void FestivalGame::defend_test_step(float dt) {
 				hud_->emit_signal("purchase", String("hall:carry"));
 				check(D.bunk == 2 && D.room() == 6 && D.carry_level == 1 && D.carry_cap() == 35 && wallet_ == T.wallet_before - 350 - 100 && D.menu_tab == 1,
 						vformat("Bunk Beds (room 6) for 350 and bigger buckets (35) for 100 (paid %d), the Helpers tab kept", T.wallet_before - wallet_));
-				D.waves_total = 12; // (Skeleton can be unlocked now)
 				T.wallet_before = wallet_;
 				hud_->emit_signal("helper_pick", String("kid_skeleton"));
-				check(D.unlocked("kid_skeleton") && wallet_ == T.wallet_before - 250, vformat("the panel's button unlocks the Skeleton at 12 waves (paid %d)", T.wallet_before - wallet_));
+				check(D.hired("kid_skeleton") && D.helpers.size() == 4 && wallet_ == T.wallet_before - 320 && menu_open_ && !D.unlocked("kid_skeleton"),
+						vformat("the panel's button hires the Skeleton: the fourth hire costs 320 (paid %d), the panel stays open", T.wallet_before - wallet_));
+				// The Costumes tab (the last): the kid's own Skeleton costume unlocks at 12 waves, from its tile.
+				D.waves_total = 12;
+				hud_->emit_signal("shop_tab", -2); // (Helpers, back past Defenses, round to Costumes)
+				check(menu_open_ && D.menu && D.menu_tab == 4 && !D.helpers_panel, vformat("two tabs back from Helpers is the Costumes tab (tab %d)", D.menu_tab));
 				T.wallet_before = wallet_;
+				hud_->emit_signal("helper_pick", String("kid_pumpkin"));
+				check(!D.unlocked("kid_pumpkin") && worn_costume() != "kid_pumpkin" && wallet_ == T.wallet_before, "the Pumpkin's tile (35 waves) does nothing at 12");
 				hud_->emit_signal("helper_pick", String("kid_skeleton"));
-				check(D.hired("kid_skeleton") && D.helpers.size() == 4 && wallet_ == T.wallet_before - 320 && menu_open_,
-						vformat("and again hires it: the fourth hire costs 320 (paid %d), the panel stays open", T.wallet_before - wallet_));
+				check(D.unlocked("kid_skeleton") && worn_costume() == "kid_skeleton" && wallet_ == T.wallet_before - 250 && D.menu_tab == 4,
+						vformat("the Skeleton's tile unlocks it at 12 waves (paid %d) and the kid wears it", T.wallet_before - wallet_));
 				press_key(KEY_ESCAPE, true);
 				next(33, 0.2f);
 				return;
@@ -3511,8 +3553,8 @@ void FestivalGame::defend_test_step(float dt) {
 					return;
 				}
 				Defend &D = *defend_;
-				check(D.unlocked("kid_ghost") && D.unlocked("kid_skeleton") && D.waves_total == 12 && D.helpers.empty() && !D.unlocked("kid_pumpkin"),
-						"a new night: the Ghost's and the Skeleton's unlocks and the wave total are still in the profile, no helpers hired yet");
+				check(D.unlocked("kid_ghost") && D.unlocked("kid_skeleton") && D.waves_total == 12 && D.helpers.empty() && !D.unlocked("kid_pumpkin") && worn_costume() == "kid_skeleton",
+						"a new night: the Ghost and Skeleton costumes and the wave total are still in the profile (the Skeleton still worn), no helpers hired yet");
 				finish();
 				return;
 			}

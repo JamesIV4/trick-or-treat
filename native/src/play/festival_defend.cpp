@@ -131,6 +131,9 @@ void FestivalGame::defend_begin(int64_t seed) {
 	D.timer = D.wave > 1 ? DEFEND_SETUP_TIME : -1.0f; // wave 1 has no timer: it starts at the flag
 	D.profile_path = defend_profile_path_.is_empty() ? String(PROFILE_DEFAULT) : defend_profile_path_;
 	defend_load_profile();
+	if (player_ && !D.unlocked(worn_costume())) {
+		wear_costume("dragon_kid"); // (the kid's costumes here are the Defend profile's: nothing from Save the Town)
+	}
 	// A night is its own game (section 8): its own wallet and Hero upgrades, nothing carried in.
 	wallet_ = defend_candy_ >= 0 ? defend_candy_ : DEFEND_START_CANDY;
 	up_ = Upgrades();

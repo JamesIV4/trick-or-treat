@@ -1016,7 +1016,7 @@ lives in `festival_defend_build.cpp`), and the health bar has a `.cpp`.
 | `native/src/play/festival_defend_build.cpp` | The hall menu and wallet, the kit, build mode and free placement, the first four defenses, trap resets, the radial menu, manning |
 | `native/src/play/festival_defend_catalogue.cpp` | The other nine defenses in the field, and every turret's range and rate |
 | `native/src/play/festival_defend_monsters.cpp` | The one spawn path (tiers, bosses, health bars), role and boss hooks, avenues, the next-wave preview, the boss bar, the per-wave tally |
-| `native/src/play/festival_defend_helpers.cpp` | Hiring and costume unlocks, the three roles, crew work, the spook, the whistle, the hall door, the roster, the Helpers tab |
+| `native/src/play/festival_defend_helpers.cpp` | Hiring, the three roles, crew work, the spook, the whistle, the hall door, the roster, the Helpers tab; the kid's own costumes (the Costumes tab, unlocks, T cycling) |
 | `native/src/play/festival_defend_perks.cpp` | The costume perks on the turrets, and the Town Hall bell (rope, bell-cote, ring, recharge, HUD pip) |
 | `native/src/play/defenses.cpp`, `defenses.h` | The 13 defenses' catalogue and per-tier numbers, the overlap rules, the `MeshBuilder` models |
 | `native/src/play/helper.cpp`, `helper.h` | The `Helper` node: a `CharacterBody3D` with its own `KidRig`, routes, seat, role icon, bucket |
@@ -1075,3 +1075,7 @@ and the tympanum's pumpkin medallion are unchanged.
 9. No car in this mode.
 10. Defeating monsters is the main candy source. The shops are boarded up.
 11. Free placement instead of slots.
+12. (Later, overriding section 7's unlock table.) All six helper costumes can be hired from the start, at
+    the normal hire price. The waves-and-price gate moves to the costume the kid wears in this mode (T / RB):
+    Dragon and Black Cat open, Bedsheet Ghost 5 waves and 150, Skeleton 12 and 250, Little Witch 22 and 400,
+    Pumpkin 35 and 600, paid once and kept in the Defend profile. A Costumes tab on the hall menu shows them.

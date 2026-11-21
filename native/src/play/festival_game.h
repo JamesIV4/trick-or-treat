@@ -377,6 +377,13 @@ private:
 	void defend_bell_step(float dt); // the recharge, the glow, the swing
 	bool defend_ring_bell(); // the rope pulled: every monster stunned (bosses slowed); false when not charged
 	void defend_bell_hud(godot::Dictionary &d); // the HUD's bell pip
+	// The kid's costumes in this mode (festival_defend_helpers.cpp; the user's rule, overriding section 7's table):
+	// worn from the hall menu's Costumes tab or T / RB, gated by the Defend profile (wave total, a one-time price).
+	godot::String worn_costume() const; // the costume id the kid wears (festival_game.cpp)
+	bool wear_costume(const godot::String &id); // (festival_game.cpp: the visual and the tail)
+	void defend_costumes_data(godot::Array &kids, godot::Array &previews, godot::Dictionary &info); // the Costumes tab
+	void defend_costume_pick(const godot::String &id); // a tile: wear it, or unlock it (and wear it)
+	void defend_cycle_costume(); // T / RB: the next unlocked one
 	// --defend-test=perks and perks_look (festival_defend_perks_test.cpp): true when finished.
 	bool defend_perks_test(const godot::String &name, float dt, const std::function<void(bool, const godot::String &)> &check);
 	struct DefendTest;

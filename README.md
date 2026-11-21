@@ -178,7 +178,8 @@ never hurt.
 | Rotate the ghost | G / H | D-pad up / down |
 | Push the ghost out (to 8 m) | Mouse | Right stick |
 | Whistle: every helper follows you, again sends them back to their jobs | V | LB |
-| Hall menu (Defenses, Helpers, Hall, Hero), within 6 m of the door | Tab | Start |
+| Hall menu (Defenses, Helpers, Hall, Hero, Costumes), within 6 m of the door | Tab | Start |
+| Next unlocked costume | T | RB |
 
 X picks the tail spin when you are in the air or a monster is within 2.5 m, unless the thing it would
 act on is urgent: a sprung trap, a jammed turret or the charged bell rope.
@@ -208,22 +209,27 @@ bell rope by the door and a bell on the portico. Pull the rope to stun every mon
 (bosses are slowed instead). It recharges over 90 seconds, shown by the bell pip under the hall bar.
 The Hero tab sells the main game's fire upgrades at this mode's prices.
 
-**Helpers and costume unlocks.** The Helpers tab hires the six costume kids, each once. You have room
-for 2, and Bunk Beds raise that to 4 and then 6. A hired kid runs out of the hall door and follows
-you. Press X by one to cycle its job: Follow (stays by you and picks up candy, and X on a turret sends
-it to man it), Crew (unjams turrets, resets traps, mans the busiest turret), or Collect (carries loose
-candy back to the door). Dragon and Black Cat are open from the start. The others unlock for a
-one-time price once enough waves have been cleared in total across every night, kept in a small
-Defend profile (`user://defend_profile.cfg`).
+**Helpers.** The Helpers tab hires the six costume kids, each once, all of them available from the
+start at the hire price. You have room for 2, and Bunk Beds raise that to 4 and then 6. A hired kid
+runs out of the hall door and follows you. Press X by one to cycle its job: Follow (stays by you and
+picks up candy, and X on a turret sends it to man it), Crew (unjams turrets, resets traps, mans the
+busiest turret), or Collect (carries loose candy back to the door). Each costume gives its helper a
+perk.
 
-| Costume | Unlock | Perk |
+**Your costumes.** The costume the kid wears in this mode (T / RB, or the hall's Costumes tab) is
+unlocked inside the mode; nothing carries over from Save the Town. Dragon and Black Cat are open from
+the start. The others appear once enough waves have been cleared in total across every night (losses
+count too), and cost a one-time price during a night. They are kept for good in a small Defend profile
+(`user://defend_profile.cfg`). T cycles only through the costumes you have unlocked.
+
+| Costume | Helper perk | Your costume: unlock |
 | --- | --- | --- |
-| Dragon | open | A Blaster it mans does 25% more damage |
-| Black Cat | open | Runs 20% faster and resets traps instantly |
-| Bedsheet Ghost | 5 waves, 150 | Monsters ignore it, and it is never spooked |
-| Skeleton | 12 waves, 250 | Carries 50% more candy |
-| Little Witch | 22 waves, 400 | A Goop Cauldron, Spark Coil or Moonbeam it mans is 25% stronger |
-| Pumpkin | 35 waves, 600 | A turret it mans has 20% more range |
+| Dragon | A Blaster it mans does 25% more damage | open |
+| Black Cat | Runs 20% faster and resets traps instantly | open |
+| Bedsheet Ghost | Monsters ignore it, and it is never spooked | 5 waves, 150 |
+| Skeleton | Carries 50% more candy | 12 waves, 250 |
+| Little Witch | A Goop Cauldron, Spark Coil or Moonbeam it mans is 25% stronger | 22 waves, 400 |
+| Pumpkin | A turret it mans has 20% more range | 35 waves, 600 |
 
 **Headless checks.** Each check drives the real game loop and prints `DEFEND_TEST` lines; full logs
 go to `native\defend_<test>.log`:

@@ -221,13 +221,8 @@ bool FestivalGame::defend_perks_test(const String &name, float dt, const std::fu
 			D.ignore_player = true;
 			D.hall_max = D.hall_hp = 1e6f;
 			wallet_ = 1000000;
-			D.waves_total = look ? 12 : 40; // (the look: Little Witch and Pumpkin still silhouettes on the Helpers tab)
+			D.waves_total = look ? 12 : 40; // (helpers need none of it: every costume can be hired from the start)
 			D.bunk = 2;
-			for (const HelperCostume &c : HELPER_COSTUME) {
-				if (!D.unlocked(c.id) && !look) {
-					D.costumes.push_back(c.id);
-				}
-			}
 			const Vector3 far = D.hall - D.fwd * 40.0f;
 			player_->teleport(Vector3(far.x, streamer_->ground(far.x, far.z) + 0.5f, far.z), 0.0f);
 			String why, all;

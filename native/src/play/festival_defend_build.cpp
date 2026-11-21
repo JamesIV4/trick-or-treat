@@ -53,7 +53,8 @@ constexpr float PAD = 0.45f; // a monster's radius on the walk grid
 constexpr float BARRICADE_COST = 6.0f; // flow-field cost per barricade cell (cells): chewing through beats a long way round
 constexpr float SHOT_SPEED = 18.0f;
 constexpr float RADIAL_HOLD = 0.35f;
-const char *TABS[4] = { "Defenses", "Helpers", "Hall", "Hero" };
+const char *TABS[5] = { "Defenses", "Helpers", "Hall", "Hero", "Costumes" }; // (Costumes appended: the other tabs keep their numbers)
+constexpr int TAB_COUNT = 5;
 
 struct HeroDef {
 	const char *id, *name, *desc;
@@ -225,7 +226,7 @@ void FestivalGame::defend_open_menu() {
 	}
 	Array items, previews, helper_kids;
 	Dictionary helper_info;
-	bool helpers_tab = false;
+	bool helpers_tab = false, costumes_tab = false;
 	float stage = 0.0f;
 	auto item = [&](const String &id, const String &name, const String &status, const String &desc, bool enabled, Node3D *preview) {
 		Dictionary d;
@@ -263,9 +264,14 @@ void FestivalGame::defend_open_menu() {
 			}
 			break;
 		case 1:
-			// The Helpers panel (festival_defend_helpers.cpp): the six kids on the stage, hire or unlock.
+			// The Helpers panel (festival_defend_helpers.cpp): the six kids on the stage, to hire.
 			helpers_tab = true;
 			defend_helpers_data(helper_kids, previews, helper_info);
+			break;
+		case 4:
+			// The Costumes panel (festival_defend_helpers.cpp): the kid's own costumes, the same stage and tiles.
+			costumes_tab = true;
+			defend_costumes_data(helper_kids, previews, helper_info);
 			break;
 		case 2: {
 			const int missing = int(std::ceil(D.hall_max - D.hall_hp));
@@ -317,7 +323,7 @@ void FestivalGame::defend_open_menu() {
 	a.push_back(shop_focus_);
 	a.push_back(String("Town Hall"));
 	Dictionary helpers;
-	if (helpers_tab) {
+	if (helpers_tab || costumes_tab) {
 		helpers["kids"] = helper_kids;
 		helpers["info"] = helper_info;
 	}
@@ -334,7 +340,7 @@ void FestivalGame::defend_open_menu() {
 
 void FestivalGame::defend_menu_tab(int dir) {
 	Defend &D = *defend_;
-	D.menu_tab = (D.menu_tab + dir + 4) % 4;
+	D.menu_tab = (D.menu_tab + dir + TAB_COUNT) % TAB_COUNT;
 	shop_focus_ = String();
 	defend_open_menu();
 }
