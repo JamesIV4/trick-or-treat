@@ -1199,7 +1199,8 @@ void FestivalGame::defend_fire(DefendItem &it) {
 		}
 		s.vel = dir * SHOT_SPEED;
 		s.life = defend_range(it.kind, it.tier, it.porch, defend_crew_pumpkin(it)) / SHOT_SPEED + 0.4f;
-		s.damage = b.damage * defend_crew_power(it); // (section 7: a Dragon on the seat, x1.25)
+		s.power = defend_crew_power(it); // (section 7: a Dragon on the seat, x1.25, the tier-3 burst's splash too)
+		s.damage = b.damage * s.power;
 		s.burst = b.burst && (it.shots % 5) == 4;
 		node->set_mesh(D.ember_mesh);
 		if (s.burst) {
@@ -1522,7 +1523,7 @@ void FestivalGame::defend_items_step(float dt) {
 					}
 					if (s.burst) {
 						for (Monster *m : std::vector<Monster *>(D.alive)) {
-							if (m != s.target && m->target_alive() && m->target_point().distance_to(hitp) < blaster_stats(3).burst_r && m->siege_hit(1.0f, hitp, TURRET_KNOCK, s.by_player)) {
+							if (m != s.target && m->target_alive() && m->target_point().distance_to(hitp) < blaster_stats(3).burst_r && m->siege_hit(1.0f * s.power, hitp, TURRET_KNOCK, s.by_player)) {
 								D.def_pops++;
 							}
 						}

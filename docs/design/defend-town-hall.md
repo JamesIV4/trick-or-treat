@@ -1031,8 +1031,10 @@ lives in `festival_defend_build.cpp`), and the health bar has a `.cpp`.
 | `tools/defend_test.ps1` | Builds and runs the headless checks: `tools\defend_test.ps1 -Build -Tests plumbing,siege,...` |
 
 The thin hooks the mode needs live in `festival_game.cpp`/`.h`, `monsters.cpp`/`.h`,
-`loose_candy.cpp`, `dragon_controller.cpp`, `world_plan.cpp`, `gen/neighborhood_generator.cpp`,
-`sweep.cpp`, `register_types.cpp`, `hud.gd`, `boot.gd`, `settings.gd`, `audio.gd` and `saves.gd`.
+`loose_candy.cpp`/`.h`, `dragon_controller.cpp`/`.h`, `world/world_plan.cpp`/`.h`,
+`world/world_streamer.cpp`/`.h`, `gen/context.h`, `gen/neighborhood_generator.cpp`, `gen/street.cpp`,
+`sweep.cpp`, `register_types.cpp`, and in `hud.gd`, `boot.gd`, `settings.gd`, `audio.gd`, `saves.gd` and
+`game/assets/sfx/sounds.json`.
 
 The bell as built: the rope hangs from a pulley under the portico, 2.7 m east of the door. That puts
 it inside the door's no-build clearance and beyond the 2.2 m interact reach. The bell hangs in a small

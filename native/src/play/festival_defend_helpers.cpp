@@ -1110,6 +1110,9 @@ void FestivalGame::defend_costume_pick(const String &id) {
 
 void FestivalGame::defend_cycle_costume() {
 	Defend &D = *defend_;
+	if (D.manning >= 0 || D.build || D.radial) {
+		return; // (on a turret's seat, in build mode or the radial: as Save the Town keeps it while driving)
+	}
 	const String worn = worn_costume();
 	int at = 0;
 	for (int k = 0; k < HELPER_COSTUMES; ++k) {

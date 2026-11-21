@@ -100,7 +100,7 @@ struct DefendShot {
 	bool mortar = false, shown = true;
 	float radius = 0.0f, peak = 6.0f;
 	godot::Vector3 split;
-	float power = 1.0f; // phase 6: a Little Witch's goop (section 7's perk: its puddle slows and burns 25% more)
+	float power = 1.0f; // phase 6, section 7's perks: a Little Witch's goop (its puddle slows and burns 25% more), a Dragon's Blaster
 };
 
 // A Spark Coil's arc (one link of a chain): a pooled jagged ribbon shown for a moment.
