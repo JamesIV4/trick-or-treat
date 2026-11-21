@@ -1959,7 +1959,27 @@ void FestivalGame::update_costume_pickups(float dt) {
 	call_ui("toast", t);
 }
 
+String FestivalGame::worn_costume() const {
+	return COSTUMES[Math::clamp(costume_, 0, COSTUME_COUNT - 1)].id;
+}
+
+bool FestivalGame::wear_costume(const String &id) {
+	for (int k = 0; k < COSTUME_COUNT; ++k) {
+		if (id == COSTUMES[k].id) {
+			costume_ = k;
+			player_->set_visual(gen_->instantiate_asset(COSTUMES[k].id));
+			player_->set_tail_style(id == "kid_cat" ? 1 : 0);
+			return true;
+		}
+	}
+	return false;
+}
+
 void FestivalGame::cycle_costume() {
+	if (defend_) {
+		defend_cycle_costume(); // (Defend Town Hall: only the costumes unlocked in its profile)
+		return;
+	}
 	int next = costume_;
 	for (int i = 1; i < COSTUME_COUNT; ++i) {
 		const int k = (costume_ + i) % COSTUME_COUNT;
@@ -1990,7 +2010,7 @@ void FestivalGame::cycle_costume() {
 
 void FestivalGame::on_shop_tab(int dir) {
 	if (defend_) {
-		defend_menu_tab(dir); // the hall menu's four tabs
+		defend_menu_tab(dir); // the hall menu's tabs
 		return;
 	}
 	shop_tab_ = (shop_tab_ + dir + 3) % 3;

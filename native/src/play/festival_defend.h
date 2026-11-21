@@ -101,6 +101,7 @@ struct DefendShot {
 	bool mortar = false, shown = true;
 	float radius = 0.0f, peak = 6.0f;
 	godot::Vector3 split;
+	float power = 1.0f; // phase 6, section 7's perks: a Little Witch's goop (its puddle slows and burns 25% more), a Dragon's Blaster
 };
 
 // A Spark Coil's arc (one link of a chain): a pooled jagged ribbon shown for a moment.
@@ -137,11 +138,25 @@ struct CrewJob {
 };
 
 // The six costume kids (section 7), in the Helpers tab's order: costume id, name, total waves cleared across
-// every night before it can be unlocked (0: open from the start), the one-time unlock price.
+// every night before it can be unlocked (0: open from the start), the one-time unlock price, and its perk as the
+// one line its tile in the Helpers tab shows.
 struct HelperCostume {
 	const char *id, *name;
 	int waves, unlock;
+	const char *perk;
 };
+// Section 7's costume perks (phase 6, festival_defend_perks.cpp). "It mans" means a helper of that costume on the
+// turret's seat (DefendItem::crew); the kid on a turret brings no perk.
+constexpr float PERK_DRAGON_DAMAGE = 1.25f; // a Blaster it mans
+constexpr float PERK_WITCH_POWER = 1.25f; // a Goop Cauldron (its puddle's slow and burn), Spark Coil or Moonbeam it mans
+constexpr float PERK_CAT_RUN = 1.2f; // the Black Cat runs this much faster (and resets a sprung trap with no 2 s of work)
+constexpr float PERK_SKELETON_CARRY = 1.5f; // the Skeleton's bucket holds this much more
+constexpr float PERK_PUMPKIN_RANGE = 1.2f; // a turret it mans (through defend_range)
+// Section 9's Town Hall bell (a Hall-tab upgrade): a rope on the porch by the door; pulled when charged, every
+// monster is stunned for 3 s (a boss is slowed instead: Monster::siege_stun); then it recharges over 90 s.
+constexpr int DEFEND_BELL_PRICE = 200;
+constexpr float DEFEND_BELL_STUN = 3.0f;
+constexpr float DEFEND_BELL_RECHARGE = 90.0f;
 constexpr int HELPER_COSTUMES = 6;
 extern const HelperCostume HELPER_COSTUME[HELPER_COSTUMES];
 const HelperCostume *helper_costume(const godot::String &id);
@@ -243,7 +258,7 @@ struct FestivalGame::Defend {
 	std::vector<Stride> strides;
 	int footfalls = 0;
 	// Interact (section 10).
-	enum Highlight { HL_NONE, HL_FLAG, HL_DOOR, HL_TRAP_RESET, HL_TURRET, HL_ITEM, HL_UNJAM, HL_HELPER };
+	enum Highlight { HL_NONE, HL_FLAG, HL_DOOR, HL_TRAP_RESET, HL_TURRET, HL_ITEM, HL_UNJAM, HL_HELPER, HL_BELL };
 	int highlight = 0; // a Highlight (1: the start flag)
 	int hl_item = -1; // the DefendItem id highlighted (traps, turrets, other items)
 	int hl_sender = -1; // with a turret highlighted: the follower X would send to man it (-1: the kid mans it)
@@ -265,7 +280,7 @@ struct FestivalGame::Defend {
 	int setup_id = 0; // counts setup phases (a sale in the one an item was bought in is an undo)
 	int reinforce = 0; // Reinforce levels bought (+100 max HP each)
 	bool menu = false; // the hall menu is open
-	int menu_tab = 0; // 0 Defenses, 1 Helpers, 2 Hall, 3 Hero
+	int menu_tab = 0; // 0 Defenses, 1 Helpers, 2 Hall, 3 Hero, 4 Costumes (the kid's own)
 	// Build mode (section 6).
 	bool build = false, build_hold = false;
 	float build_t = 0.0f, ghost_dist = 3.0f, ghost_yaw = 0.0f, rot_repeat = 0.0f;
@@ -354,6 +369,9 @@ struct FestivalGame::Defend {
 	int room() const { return helper_room(bunk); }
 	int hire_price() const { return helper_hire_price(int(helpers.size())); }
 	int carry_cap() const { return helper_carry_cap(carry_level); }
+	int carry_cap_of(int i) const; // helper i's own cap (the Skeleton's perk: x1.5 of carry_cap)
+	// The costume id of the helper on turret `it`'s seat (empty: none, or the kid).
+	godot::String crew_costume(const DefendItem &it) const;
 	void set_role(int i, int role, bool by_whistle = false);
 	// The wallet: the night's own (FestivalGame::wallet_, the build loop's). Every helper price and banked candy, and
 	// every hall-menu purchase, goes through these two.
@@ -460,6 +478,17 @@ struct FestivalGame::Defend {
 	// (tests) what the warnings did
 	int arrow_seen = 0, near_hits = 0, far_hits = 0, smoke_puffs = 0, flickers = 0, first_flashes = 0, loose_most = 0, unlock_toasts = 0;
 	int candy_banked() const;
+
+	// ---- Phase 6 (festival_defend_perks.cpp): the Town Hall bell (section 9).
+	bool bell = false; // bought on the Hall tab
+	float bell_t = DEFEND_BELL_RECHARGE; // seconds since it was last rung (charged at DEFEND_BELL_RECHARGE)
+	int bell_rings = 0, bell_stunned = 0, bell_slowed = 0; // (tests: rings; Normals, Bigs and Huge held by the last; bosses slowed by it)
+	float bell_swing = -1.0f, bell_pull = -1.0f; // seconds since the last ring (the bell's swing, the rope's tug); -1: at rest
+	godot::Vector3 rope; // where the rope hangs, on the porch deck by the door (the interact point)
+	godot::Node3D *rope_node = nullptr, *rope_pull = nullptr, *cote_node = nullptr, *bell_node = nullptr;
+	std::vector<godot::MeshInstance3D *> bell_meshes; // the rope's, the cote's and the bell's (the rim glow)
+	godot::MeshInstance3D *rope_halo = nullptr; // the charged rope's soft glow
+	bool bell_ready() const { return bell && bell_t >= DEFEND_BELL_RECHARGE; }
 };
 
 // Metres walked from p to the flow field's goal ring, following its waypoints (FlowField::next) as a marcher
@@ -473,8 +502,9 @@ std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layo
 // this much more range.
 constexpr float DEFEND_PORCH_RANGE = 1.15f;
 // (Section 12's DEFEND_NIGHT_WAVES, 15: defend_waves.h)
-// A defense's reach (turrets' range, from the tier's stats), with the porch bonus when it stands up there.
-float defend_range(DefenseKind kind, int tier, bool porch);
+// A defense's reach (turrets' range, from the tier's stats), with the porch bonus when it stands up there, and
+// the Pumpkin's perk (x1.2) when a Pumpkin helper mans it.
+float defend_range(DefenseKind kind, int tier, bool porch, bool pumpkin = false);
 // Section 11's "New at the hall": the defenses that unlock on this wave, by name ("" for none), every kind.
 godot::String defend_unlock_names(int wave);
 

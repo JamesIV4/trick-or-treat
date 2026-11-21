@@ -191,7 +191,7 @@ Ref<ArrayMesh> spot_star() {
 // (section 2: x1.15 range), a Porch Lantern in reach (faster, and from tier 2 further), someone on it (the kid or a
 // crew helper: x1.75), a Slime's goo (half the rate while it lasts).
 float FestivalGame::defend_turret_range(const DefendItem &it) const {
-	return defend_range(it.kind, it.tier, it.porch) * it.buff_range;
+	return defend_range(it.kind, it.tier, it.porch, defend_crew_pumpkin(it)) * it.buff_range; // (a Pumpkin helper on it: section 7)
 }
 
 float FestivalGame::defend_turret_rate(const DefendItem &it) const {
@@ -502,9 +502,10 @@ void FestivalGame::defend_spark_discharge(DefendItem &it) {
 		defend_arc(prev, p);
 		prev = p;
 	}
+	const float damage = st.damage * defend_crew_power(it); // (section 7: a Little Witch on the seat, x1.25)
 	for (size_t i = 0; i < hit.size(); ++i) {
 		Monster *m = hit[i];
-		if (m->siege_hit(st.damage, it.pos, TURRET_KNOCK, it.manned)) {
+		if (m->siege_hit(damage, it.pos, TURRET_KNOCK, it.manned)) {
 			D.def_pops++;
 			it.pops++;
 		} else if (st.stun > 0.0f && m->siege_tier() == SiegeTier::Normal) {
@@ -744,7 +745,7 @@ void FestivalGame::defend_catalogue_step(DefendItem &it, float dt) {
 				}
 				it.beam_t += dt;
 				ramp = Math::clamp(it.beam_t / st.ramp, 0.0f, 1.0f);
-				const float dps = (st.dps_min + (st.dps_max - st.dps_min) * ramp) * defend_turret_rate(it);
+				const float dps = (st.dps_min + (st.dps_max - st.dps_min) * ramp) * defend_turret_rate(it) * defend_crew_power(it); // (a Little Witch on it: x1.25)
 				it.beam_peak = Math::max(it.beam_peak, dps);
 				it.beam_acc += dps * dt;
 				it.beam_tick -= dt;

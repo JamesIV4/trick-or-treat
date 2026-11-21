@@ -207,6 +207,9 @@ Dictionary FestivalGame::defend_state() const {
 	s["popped"] = D.popped;
 	s["candy"] = D.candy_banked();
 	s["reached"] = D.reached;
+	s["bell"] = D.bell; // the Town Hall bell (bought, and how charged)
+	s["bell_t"] = D.bell_t;
+	s["costume"] = worn_costume(); // the kid's own costume (from the Defend profile's unlocked ones)
 	Dictionary u;
 	u["fire"] = up_.fire;
 	u["quick"] = up_.quick;
@@ -331,6 +334,20 @@ void FestivalGame::defend_flow_begin() {
 	D.kit_cap = int(s.get("kit_cap", DEFEND_KIT));
 	D.bunk = int(s.get("bunk", 0));
 	D.carry_level = int(s.get("carry_level", 0));
+	// The bell as it stood: bought and mid-recharge, or not bought (then nothing of it stands: built again from
+	// D.bell as the arena loads, defend_flow_loaded).
+	defend_clear_bell();
+	D.bell = bool(s.get("bell", false));
+	D.bell_t = Math::clamp(float(s.get("bell_t", DEFEND_BELL_RECHARGE)), 0.0f, DEFEND_BELL_RECHARGE);
+	// The kid's costume as it was, when the profile still has it unlocked (else the one worn now, if it is; else
+	// the Dragon: defend_begin's fallback has already run).
+	const String costume = s.get("costume", String());
+	if (player_ && !costume.is_empty() && costume != worn_costume() && D.unlocked(costume) && gen_->asset_published(costume)) {
+		wear_costume(costume);
+	}
+	if (player_ && !D.unlocked(worn_costume())) {
+		wear_costume("dragon_kid");
+	}
 	const Dictionary u = s.get("up", Dictionary());
 	up_ = Upgrades();
 	up_.fire = int(u.get("fire", 0));
@@ -440,8 +457,12 @@ void FestivalGame::defend_flow_loaded(Area &a) {
 			D.set_role(idx, int(e.get("role", HELPER_FOLLOW)));
 			DefendHelper &R = D.helpers[size_t(idx)];
 			R.post = Vector3(e.get("post", R.post));
-			R.carry = Math::max(0, int(e.get("carry", 0)));
-			R.node->set_carry(R.carry, D.carry_cap(), R.carry > 0);
+			R.carry = Math::clamp(int(e.get("carry", 0)), 0, D.carry_cap_of(idx)); // (the Skeleton's own, bigger cap)
+			R.node->set_carry(R.carry, D.carry_cap_of(idx), R.carry > 0);
+			// (its costume's perks come with add_helper: the Black Cat's run, as when hired)
+		}
+		if (D.bell) {
+			defend_make_bell(); // (bought before the snapshot: the rope and the cote up again)
 		}
 		defend_roster(true);
 		UtilityFunctions::print(vformat("DEFEND night restored: wave %d (%s%s%s), %d defenses, %d in the kit, %d helpers, wallet %d, hall %.0f/%.0f", D.wave, defend_difficulty_name(D.difficulty),
@@ -576,6 +597,23 @@ void FestivalGame::defend_setup_began() {
 	}
 	UtilityFunctions::print(vformat("DEFEND setup %d: snapshot (%d defenses, %d helpers, wallet %d, hall %.0f/%.0f) saved to %s", D.wave, int(D.items.size()), int(D.helpers.size()), wallet_,
 			D.hall_hp, D.hall_max, defend_night_path()));
+}
+
+// The snapshot changed after it was taken (a costume unlocked: its price paid for good; a costume worn): the
+// night's save again. Past the setup it is a retry's save (defend_start_wave's marking kept), and a won night
+// that is not going on keeps no save.
+void FestivalGame::defend_resave_night() {
+	Defend &D = *defend_;
+	if (D.snapshot.is_empty() || (D.won && !D.endless)) {
+		return;
+	}
+	if (D.phase == Defend::SETUP) {
+		defend_save_night(D.snapshot);
+		return;
+	}
+	Dictionary s = D.snapshot.duplicate(true);
+	s["retried"] = true;
+	defend_save_night(s);
 }
 
 // ---------------------------------------------------------------- win, lose

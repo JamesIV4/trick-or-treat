@@ -50,9 +50,11 @@
 //             every kind from each (Normal and Big by turns); all reach the hall, or each one that did not is printed.
 //   lineup    (phase 5, windowed, for review captures with --defend-shots=<dir>) a Big, a Huge and each boss walk
 //             past a cinematic camera with the kid beside them for scale; the next-wave line and the boss beacon.
-//   helpers   phase 4: hiring (the prices, once per costume, the room of 2 and Bunk Beds' 4), the costume unlocks
-//             (at a profile total of 5 Bedsheet Ghost unlocks and Pumpkin is refused; the unlock is written to the
-//             profile, survives reloading it and a new night), the kids out through the hall door and following, a
+//   helpers   phase 4: hiring (every costume at a profile total of 0, the prices, once per costume, the room of 2 and
+//             Bunk Beds' 4); the kid's own costumes (the user's rule: a locked one can't be worn or cycled to with T;
+//             at a profile total of 5 the Bedsheet Ghost unlocks and the Pumpkin is refused; the unlock is written to
+//             the profile, survives reloading it and a new night; the Costumes tab's tiles unlock and wear), the kids
+//             out through the hall door and following, a
 //             collector banking a known amount of spilled candy within its carry cap, a crew helper idle at its post
 //             with no jobs, a siege monster hitting a helper (half its candy dropped), the spook (off at least 8 m,
 //             back at its post within 20 s; a second hit restarts it), the whistle (V) and back, X by a helper (a tap
@@ -68,6 +70,7 @@
 //             (the trap never springs), a Ghost walks straight through a Hay Barricade across its way (never hitting
 //             it), and the Ghosts' field runs through the hedges.
 //   catalogue, catalogue_look  phase 5's other nine (festival_defend_catalogue_test.cpp), on the crescent map.
+//   perks, perks_look  phase 6's costume perks and the Town Hall bell (festival_defend_perks_test.cpp).
 //   busy_look (windowed) wave 10 with all thirteen defenses by the boss's avenue and The Wrapped One in among them.
 //   sfx       the sounds (docs/design/defend-sfx.md) through the test's recording hook (defend_sfx_heard_): a scripted
 //             wave 1 (a Snap Trap and a Blaster on a lane, a helper hired) plays wave_start, trap_slam, blaster_shot,
@@ -1629,6 +1632,12 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
+	if (T.name == "perks" || T.name == "perks_look") { // (phase 6: festival_defend_perks_test.cpp)
+		if (defend_perks_test(T.name, dt, check)) {
+			finish();
+		}
+		return;
+	}
 	if (T.name == "look") {
 		// A review aid for a windowed run (tools\godot_bg.ps1): stages build mode on the crescent map and saves stills
 		// to native\defend_look\ (a trap's ghost snapped to a footpath, a Blaster's ghost on the porch deck with its
@@ -3172,14 +3181,24 @@ void FestivalGame::defend_test_step(float dt) {
 				wallet_ = 5000;
 				String why;
 				check(D.room() == 2 && D.helpers.empty(), "room for 2 helpers to start, none hired");
-				check(D.unlocked("dragon_kid") && D.unlocked("kid_cat") && !D.unlocked("kid_ghost") && !D.unlocked("kid_skeleton") && !D.unlocked("kid_witch") && !D.unlocked("kid_pumpkin"),
-						"Dragon and Black Cat are open from the start, the other four locked");
-				// (each call made before its check: the message's `why` must be the call's own)
-				bool ok = D.hire("kid_ghost", &why);
-				check(!ok && D.helpers.empty(), "a locked costume can't be hired: " + why);
+				// The user's rule: every helper costume can be hired from the start, at the hire price only; the wave and
+				// price gate is on the kid's own costumes (the Costumes tab).
+				{
+					Array kids, previews;
+					Dictionary info;
+					defend_helpers_data(kids, previews, info);
+					bool all = kids.size() == HELPER_COSTUMES;
+					for (int i = 0; i < kids.size(); ++i) {
+						all = all && String(Dictionary(kids[i])["state"]) == "hire" && bool(Dictionary(kids[i])["enabled"]);
+						if (Node *n = Object::cast_to<Node>(static_cast<Object *>(previews[i]))) {
+							memdelete(n);
+						}
+					}
+					check(all, "at a profile total of 0 the Helpers tab offers all six to hire (no locks, no silhouettes)");
+				}
 				int w0 = wallet_;
-				why = String();
-				ok = D.hire("dragon_kid", &why);
+				// (each call made before its check: the message's `why` must be the call's own)
+				bool ok = D.hire("dragon_kid", &why);
 				check(ok && wallet_ == w0 - 80 && D.helpers.size() == 1, vformat("the first hire (Dragon) costs 80 (paid %d) %s", w0 - wallet_, why));
 				w0 = wallet_;
 				ok = D.hire("kid_cat", &why);
@@ -3187,15 +3206,39 @@ void FestivalGame::defend_test_step(float dt) {
 				w0 = wallet_;
 				ok = D.hire("dragon_kid", &why);
 				check(!ok && wallet_ == w0 && D.helpers.size() == 2, "each costume is hired once: " + why);
+				// The room.
+				ok = D.hire("kid_ghost", &why);
+				check(!ok && D.helpers.size() == 2 && wallet_ == w0, "a third hire is refused with room for 2: " + why);
+				D.bunk = 1;
+				why = String();
+				ok = D.hire("kid_ghost", &why);
+				check(ok && D.room() == 4 && D.helpers.size() == 3 && wallet_ == w0 - 220,
+						vformat("with Bunk Beds (room 4) the third hire, the Bedsheet Ghost at a total of 0, goes through for 220 (paid %d) %s", w0 - wallet_, why));
+				// The kid's own costumes: Dragon and Black Cat open, the other four locked; a locked one can't be worn
+				// or cycled to.
+				check(D.unlocked("dragon_kid") && D.unlocked("kid_cat") && !D.unlocked("kid_ghost") && !D.unlocked("kid_skeleton") && !D.unlocked("kid_witch") && !D.unlocked("kid_pumpkin"),
+						"the kid's costumes: Dragon and Black Cat are open from the start, the other four locked");
+				w0 = wallet_;
+				defend_costume_pick("kid_ghost");
+				check(worn_costume() == "dragon_kid" && wallet_ == w0 && !D.unlocked("kid_ghost"), "at a total of 0 the Bedsheet Ghost can't be worn (nor unlocked)");
+				String seen = worn_costume();
+				for (int i = 0; i < 4; ++i) {
+					cycle_costume(); // (T / RB)
+					seen += " " + worn_costume();
+				}
+				check(seen == "dragon_kid kid_cat dragon_kid kid_cat dragon_kid", "T cycles only through the unlocked two: " + seen);
 				// The unlocks: gated by the profile's total waves cleared across every night.
 				D.waves_total = 5;
 				defend_save_profile();
 				ok = D.unlock("kid_pumpkin", &why);
-				check(!ok && wallet_ == w0 && !D.unlocked("kid_pumpkin"), "at 5 waves in total, Pumpkin (35) is refused: " + why);
-				ok = D.hire("kid_pumpkin", &why);
-				check(!ok && D.helpers.size() == 2, "and can't be hired: " + why);
-				ok = D.unlock("kid_ghost", &why);
-				check(ok && wallet_ == w0 - 150 && D.unlocked("kid_ghost"), vformat("at 5 waves in total, Bedsheet Ghost unlocks for 150 (paid %d)", w0 - wallet_));
+				check(!ok && wallet_ == w0 && !D.unlocked("kid_pumpkin"), "at 5 waves in total, the Pumpkin costume (35) is refused: " + why);
+				defend_costume_pick("kid_ghost");
+				check(D.unlocked("kid_ghost") && wallet_ == w0 - 150 && worn_costume() == "kid_ghost",
+						vformat("at 5 waves in total, the Bedsheet Ghost costume unlocks for 150 (paid %d) and the kid wears it", w0 - wallet_));
+				w0 = wallet_;
+				defend_costume_pick("dragon_kid");
+				defend_costume_pick("kid_ghost");
+				check(wallet_ == w0 && worn_costume() == "kid_ghost", "it is paid for once: changing back and forth is free");
 				Ref<ConfigFile> cfg;
 				cfg.instantiate();
 				const bool loaded = cfg->load(D.profile_path) == OK;
@@ -3205,13 +3248,13 @@ void FestivalGame::defend_test_step(float dt) {
 				D.waves_total = 0;
 				defend_load_profile();
 				check(D.unlocked("kid_ghost") && D.waves_total == 5, "and is still there after reloading the profile");
-				// The room.
-				w0 = wallet_;
-				ok = D.hire("kid_ghost", &why);
-				check(!ok && D.helpers.size() == 2 && wallet_ == w0, "a third hire is refused with room for 2: " + why);
-				D.bunk = 1;
-				ok = D.hire("kid_ghost", &why);
-				check(ok && D.room() == 4 && D.helpers.size() == 3 && wallet_ == w0 - 220, vformat("with Bunk Beds (room 4) the third hire goes through for 220 (paid %d)", w0 - wallet_));
+				seen = worn_costume();
+				for (int i = 0; i < 3; ++i) {
+					cycle_costume();
+					seen += " " + worn_costume();
+				}
+				check(seen == "kid_ghost kid_cat dragon_kid kid_ghost", "T now cycles through the three: " + seen);
+				wear_costume("dragon_kid");
 				next(1);
 				return;
 			}
@@ -3380,11 +3423,12 @@ void FestivalGame::defend_test_step(float dt) {
 				check(back && T.phase_t <= 20.0f, vformat("and was back at its post %.1f s after the hit (within 20)", T.phase_t));
 				const float standing = elbows();
 				check(T.dev_hi < 1e8f && T.dev_hi > standing + 0.15f, vformat("it ran with its arms up (elbows %.2f m over its feet; %.2f standing)", T.dev_hi, standing));
-				// A new hit while spooked starts the run again (by hand, on the Ghost).
-				DefendHelper &G = D.helpers[2];
-				defend_helper_hit(2, G.node->get_global_position() + Vector3(1, 0, 0));
+				// A new hit while spooked starts the run again (by hand, on the Dragon: the Bedsheet Ghost's perk is that it
+				// is never spooked).
+				DefendHelper &G = D.helpers[0];
+				defend_helper_hit(0, G.node->get_global_position() + Vector3(1, 0, 0));
 				G.spook_t = 3.0f; // (as if five seconds in)
-				defend_helper_hit(2, G.node->get_global_position() + Vector3(0, 0, 1));
+				defend_helper_hit(0, G.node->get_global_position() + Vector3(0, 0, 1));
 				check(G.mode == DefendHelper::SPOOKED && G.spook_t > 7.99f && G.spooks == 2, "a second hit while spooked restarts the 8 s");
 				next(6);
 				return;
@@ -3503,14 +3547,20 @@ void FestivalGame::defend_test_step(float dt) {
 				hud_->emit_signal("purchase", String("hall:carry"));
 				check(D.bunk == 2 && D.room() == 6 && D.carry_level == 1 && D.carry_cap() == 35 && wallet_ == T.wallet_before - 350 - 100 && D.menu_tab == 1,
 						vformat("Bunk Beds (room 6) for 350 and bigger buckets (35) for 100 (paid %d), the Helpers tab kept", T.wallet_before - wallet_));
-				D.waves_total = 12; // (Skeleton can be unlocked now)
 				T.wallet_before = wallet_;
 				hud_->emit_signal("helper_pick", String("kid_skeleton"));
-				check(D.unlocked("kid_skeleton") && wallet_ == T.wallet_before - 250, vformat("the panel's button unlocks the Skeleton at 12 waves (paid %d)", T.wallet_before - wallet_));
+				check(D.hired("kid_skeleton") && D.helpers.size() == 4 && wallet_ == T.wallet_before - 320 && menu_open_ && !D.unlocked("kid_skeleton"),
+						vformat("the panel's button hires the Skeleton: the fourth hire costs 320 (paid %d), the panel stays open", T.wallet_before - wallet_));
+				// The Costumes tab (the last): the kid's own Skeleton costume unlocks at 12 waves, from its tile.
+				D.waves_total = 12;
+				hud_->emit_signal("shop_tab", -2); // (Helpers, back past Defenses, round to Costumes)
+				check(menu_open_ && D.menu && D.menu_tab == 4 && !D.helpers_panel, vformat("two tabs back from Helpers is the Costumes tab (tab %d)", D.menu_tab));
 				T.wallet_before = wallet_;
+				hud_->emit_signal("helper_pick", String("kid_pumpkin"));
+				check(!D.unlocked("kid_pumpkin") && worn_costume() != "kid_pumpkin" && wallet_ == T.wallet_before, "the Pumpkin's tile (35 waves) does nothing at 12");
 				hud_->emit_signal("helper_pick", String("kid_skeleton"));
-				check(D.hired("kid_skeleton") && D.helpers.size() == 4 && wallet_ == T.wallet_before - 320 && menu_open_,
-						vformat("and again hires it: the fourth hire costs 320 (paid %d), the panel stays open", T.wallet_before - wallet_));
+				check(D.unlocked("kid_skeleton") && worn_costume() == "kid_skeleton" && wallet_ == T.wallet_before - 250 && D.menu_tab == 4,
+						vformat("the Skeleton's tile unlocks it at 12 waves (paid %d) and the kid wears it", T.wallet_before - wallet_));
 				press_key(KEY_ESCAPE, true);
 				next(33, 0.2f);
 				return;
@@ -3532,8 +3582,8 @@ void FestivalGame::defend_test_step(float dt) {
 					return;
 				}
 				Defend &D = *defend_;
-				check(D.unlocked("kid_ghost") && D.unlocked("kid_skeleton") && D.waves_total == 12 && D.helpers.empty() && !D.unlocked("kid_pumpkin"),
-						"a new night: the Ghost's and the Skeleton's unlocks and the wave total are still in the profile, no helpers hired yet");
+				check(D.unlocked("kid_ghost") && D.unlocked("kid_skeleton") && D.waves_total == 12 && D.helpers.empty() && !D.unlocked("kid_pumpkin") && worn_costume() == "kid_skeleton",
+						"a new night: the Ghost and Skeleton costumes and the wave total are still in the profile (the Skeleton still worn), no helpers hired yet");
 				finish();
 				return;
 			}
@@ -4113,6 +4163,7 @@ void FestivalGame::defend_test_flow(float dt) {
 			defend_purchase("hall:reinforce");
 			defend_purchase("hall:bunk");
 			defend_purchase("hero:fire");
+			defend_purchase("hall:bell"); // (phase 6: the Town Hall bell)
 			if (hud_) {
 				hud_->call("_close_menu", false); // (each purchase refreshes the menu: shut it again)
 			}
@@ -4121,6 +4172,8 @@ void FestivalGame::defend_test_flow(float dt) {
 			player_->set_input_enabled(true);
 			String why;
 			check(D.hire("dragon_kid", &why) && D.hire("kid_cat", &why), "two helpers hired " + why);
+			check(D.hire("kid_skeleton", &why) && D.bell, "and a Skeleton (its perk: a bigger bucket); the bell bought " + why);
+			wear_costume("kid_cat"); // (the kid's own costume: open from the start)
 			D.hall_hp = 333.0f;
 			const DefendItem *bl = D.item(T.blaster_id);
 			check(bl && bl->tier == 3 && D.item(T.trap_id) && D.item(T.trap_id)->tier == 2 && D.item(T.barricade_id) && D.kit.size() == 1 && D.hall_max == DEFEND_HALL_HP + 100.0f &&
@@ -4132,7 +4185,7 @@ void FestivalGame::defend_test_flow(float dt) {
 		}
 		case 1: { // the helpers out of the door and at work; then wave 4
 			Defend &D = *defend_;
-			bool out = D.helpers.size() == 2;
+			bool out = D.helpers.size() == 3;
 			for (const DefendHelper &H : D.helpers) {
 				out = out && H.mode != DefendHelper::OUT;
 			}
@@ -4141,6 +4194,7 @@ void FestivalGame::defend_test_flow(float dt) {
 			}
 			D.set_role(0, HELPER_CREW);
 			D.set_role(1, HELPER_COLLECT);
+			D.set_role(2, HELPER_COLLECT);
 			defend_start_wave(true);
 			Engine::get_singleton()->set_time_scale(4.0);
 			T.phase = 2;
@@ -4163,7 +4217,7 @@ void FestivalGame::defend_test_flow(float dt) {
 			check(defend_load_night(saved), "and saved the night");
 			same(D.snapshot, saved, "the saved night is the snapshot, exactly");
 			const Array items = D.snapshot.get("items", Array()), helpers = D.snapshot.get("helpers", Array());
-			check(items.size() == 3 && helpers.size() == 2 && int(Dictionary(helpers[0]).get("role", -1)) == HELPER_CREW && int(Dictionary(helpers[1]).get("role", -1)) == HELPER_COLLECT,
+			check(items.size() == 3 && helpers.size() == 3 && int(Dictionary(helpers[0]).get("role", -1)) == HELPER_CREW && int(Dictionary(helpers[1]).get("role", -1)) == HELPER_COLLECT,
 					vformat("it holds the defenses (%d) and the helpers with their roles (%d)", int(items.size()), int(helpers.size())));
 			const Ref<ConfigFile> cfg = profile();
 			check(int(cfg->get_value("profile", "waves_cleared_total", -1)) == 1 && int(cfg->get_value("profile", "best_wave_spooky", -1)) == 4 && D.waves_total == 1,
@@ -4179,6 +4233,29 @@ void FestivalGame::defend_test_flow(float dt) {
 				unlocks5 = w == 5 ? n : unlocks5;
 			}
 			check(D.unlock_toasts == want_toasts, vformat("\"New at the hall\" when a wave unlocks a defense (%d unlock on wave 5; %d toasts)", unlocks5, D.unlock_toasts));
+			{
+				// Phase 6's perks through the snapshot: the bell bought and part way through its recharge, the kid's
+				// costume, the Skeleton's load over the plain cap of 20 (its own is 30). Taken again with them so.
+				D.bell_t = 37.5f;
+				D.helpers[2].carry = 27;
+				D.snapshot = defend_state();
+				defend_save_night(D.snapshot);
+				const Array hs = D.snapshot.get("helpers", Array());
+				check(bool(D.snapshot.get("bell", false)) && float(D.snapshot.get("bell_t", 0.0f)) == 37.5f && String(D.snapshot.get("costume", "")) == "kid_cat" && hs.size() == 3 &&
+								String(Dictionary(hs[2]).get("costume", "")) == "kid_skeleton" && int(Dictionary(hs[2]).get("carry", 0)) == 27,
+						"the snapshot holds the bell (bought, 37.5 s into its 90 s recharge), the kid's costume (Black Cat), the Skeleton's 27 candy");
+				// T / RB in the setup: the look follows the kid into the snapshot and the save (the next unlocked one
+				// after the Cat is the Dragon, and back).
+				defend_cycle_costume();
+				Dictionary saved1;
+				defend_load_night(saved1);
+				const bool to_dragon = worn_costume() == "dragon_kid" && String(D.snapshot.get("costume", "")) == "dragon_kid" && String(saved1.get("costume", "")) == "dragon_kid";
+				defend_cycle_costume();
+				Dictionary saved2;
+				defend_load_night(saved2);
+				check(to_dragon && worn_costume() == "kid_cat" && String(D.snapshot.get("costume", "")) == "kid_cat" && String(saved2.get("costume", "")) == "kid_cat" && !bool(saved2.get("retried", false)),
+						"T / RB cycles the unlocked costumes (Cat, Dragon, Cat) and the snapshot and the save follow it");
+			}
 			T.snap = D.snapshot.duplicate(true);
 			// Things change after the snapshot (a sale, candy spent), then wave 5 marches on a hurt hall, unseen.
 			defend_sell(T.barricade_id);
@@ -4189,6 +4266,25 @@ void FestivalGame::defend_test_flow(float dt) {
 			camera_->face_direction(D.fwd);
 			camera_->snap();
 			defend_start_wave(true);
+			{
+				// A costume of the kid's own unlocked mid-wave (the profile at 5 waves for it): paid for good. The
+				// snapshot's wallet pays too (a retry hands nothing back), the save stays a retry's, and a second
+				// unlock is refused without a charge.
+				const int w0 = wallet_, s0 = int(D.snapshot.get("wallet", 0));
+				D.waves_total += 4;
+				String why;
+				const bool ok = D.unlock("kid_ghost", &why);
+				const bool again = D.unlock("kid_ghost", &why);
+				D.waves_total -= 4;
+				defend_save_profile();
+				Dictionary saved;
+				const bool loaded = defend_load_night(saved);
+				check(ok && !again && D.unlocked("kid_ghost") && wallet_ == w0 - 150 && int(D.snapshot.get("wallet", -1)) == s0 - 150 && loaded && int(saved.get("wallet", -1)) == s0 - 150 &&
+								bool(saved.get("retried", false)),
+						vformat("the Bedsheet Ghost unlocked mid-wave: 150 paid once (wallet %d to %d), the snapshot and the save pay it too (%d), the save still a retry's", w0, wallet_,
+								int(saved.get("wallet", -1))));
+				T.snap["wallet"] = s0 - 150;
+			}
 			Engine::get_singleton()->set_time_scale(4.0);
 			T.phase = 3;
 			T.phase_t = 0.0f;
@@ -4272,6 +4368,13 @@ void FestivalGame::defend_test_flow(float dt) {
 			check(int(cfg->get_value("profile", "stars_spooky", -1)) == 1 && int(cfg->get_value("profile", "waves_cleared_total", -1)) == 1, "the profile keeps the night's star, and the wave total");
 			Dictionary saved;
 			check(defend_load_night(saved) && bool(saved.get("retried", false)) && int(saved.get("wave", 0)) == 5, "the save is still there (Continue), marked as a retry");
+			{
+				// The bell is never rung over the results (the party still going on behind them).
+				D.bell_t = DEFEND_BELL_RECHARGE;
+				const int rings = D.bell_rings;
+				check(!defend_ring_bell() && D.bell_rings == rings && D.highlight != Defend::HL_BELL, vformat("the charged bell does not ring over the loss's results (%d monsters still out)", D.live()));
+			}
+			wear_costume("dragon_kid"); // (the plain look call, not T or the Costumes tab: the snapshot keeps the Black Cat for the retry)
 			// The player's own way: the results panel's button (hud.gd's defend_choice signal to the game).
 			Object *retry = hud_button("Try this wave again");
 			check(retry != nullptr, "the results panel has its Try this wave again button");
@@ -4303,9 +4406,21 @@ void FestivalGame::defend_test_flow(float dt) {
 					vformat("wave 5's setup, wallet %d, hall %.0f/%.0f", wallet_, D.hall_hp, D.hall_max));
 			check(D.items.size() == 3 && bl && bl->tier == 3 && D.item(T.trap_id) && D.item(T.trap_id)->tier == 2 && D.item(T.barricade_id) && D.kit.size() == 1,
 					"the defenses at their tiers (the sold barricade back), the kit");
-			check(D.helpers.size() == 2 && D.helpers[0].costume == "dragon_kid" && D.helpers[0].role == HELPER_CREW && D.helpers[1].costume == "kid_cat" && D.helpers[1].role == HELPER_COLLECT,
+			check(D.helpers.size() == 3 && D.helpers[0].costume == "dragon_kid" && D.helpers[0].role == HELPER_CREW && D.helpers[1].costume == "kid_cat" && D.helpers[1].role == HELPER_COLLECT,
 					"the helpers and their roles");
 			check(up_.fire == 1 && D.reinforce == 1 && D.bunk == 1 && D.retried && D.waves_total == 1, "the upgrades; the retry noted; the profile's total not rolled back");
+			// Phase 6's perks back with them.
+			check(worn_costume() == "kid_cat", "the kid wears the snapshot's costume again (the Black Cat; the Dragon was worn at the loss): " + worn_costume());
+			check(D.bell && D.bell_t >= 37.5f && D.bell_t < 60.0f && !D.bell_ready() && D.rope_node && D.cote_node && D.bell_node && !D.bell_meshes.empty(),
+					vformat("the bell back, bought and still recharging (%.1f s of 90), its rope and bell-cote up again", D.bell_t));
+			{
+				const Array hs = D.snapshot.get("helpers", Array());
+				const bool cat = D.helpers[1].node && D.helpers[1].node->speed_scale() == PERK_CAT_RUN && D.helpers[0].node && D.helpers[0].node->speed_scale() == 1.0f;
+				check(cat && D.helpers[2].costume == "kid_skeleton" && D.carry_cap_of(2) == 30 && D.carry_cap_of(0) == 20 && hs.size() == 3 && int(Dictionary(hs[2]).get("carry", 0)) == 27,
+						vformat("the restored Black Cat runs x%.2f (the Dragon x%.2f); the Skeleton's bucket holds %d and came back with 27 (not cut to 20)",
+								D.helpers[1].node ? D.helpers[1].node->speed_scale() : 0.0f, D.helpers[0].node ? D.helpers[0].node->speed_scale() : 0.0f, D.carry_cap_of(2)));
+			}
+			check(D.unlocked("kid_ghost") && wallet_ == int(T.snap["wallet"]), vformat("the Bedsheet Ghost stays unlocked and stays paid for: no refund, no second charge (wallet %d)", wallet_));
 			// Win from here: wave 15, popped as it comes.
 			D.wave = 15;
 			D.ignore_player = true;
@@ -4338,6 +4453,11 @@ void FestivalGame::defend_test_flow(float dt) {
 			}
 			check(ids == "endless retry_night main_menu ", "its choices: Keep going, Retry night, Main menu (" + ids + ")");
 			check(int(r.get("stars", -1)) == 2, vformat("2 stars: won, but a wave was tried again (%d)", int(r.get("stars", -1))));
+			{
+				D.bell_t = DEFEND_BELL_RECHARGE;
+				const int rings = D.bell_rings;
+				check(!defend_ring_bell() && D.bell_rings == rings, "nor over the sunrise's results");
+			}
 			Dictionary saved;
 			check(!defend_load_night(saved), "the night is over: no save to continue");
 			const Ref<ConfigFile> cfg = profile();
@@ -4361,6 +4481,16 @@ void FestivalGame::defend_test_flow(float dt) {
 			Dictionary saved;
 			check(defend_load_night(saved) && int(saved.get("wave", 0)) == 16 && bool(saved.get("endless", false)), "wave 16's setup saved the night again");
 			T.snap = D.snapshot.duplicate(true);
+			{
+				// A save whose costume is not unlocked in this profile (the Pumpkin wants 35 waves): the kid keeps the
+				// unlocked one it wears instead.
+				wear_costume("dragon_kid");
+				Dictionary alt = T.snap.duplicate(true);
+				alt["costume"] = "kid_pumpkin";
+				defend_save_night(alt);
+				T.snap["costume"] = "dragon_kid";
+				check(!D.unlocked("kid_pumpkin"), "(the Pumpkin costume is locked in this profile)");
+			}
 			on_defend_start("continue", 1);
 			T.frames = 0;
 			T.phase = 8;
@@ -4373,7 +4503,13 @@ void FestivalGame::defend_test_flow(float dt) {
 			}
 			Defend &D = *defend_;
 			same(T.snap, D.snapshot, "Continue brings the saved night back exactly (wave 16, Endless)");
-			check(D.restored && D.wave == 16 && D.endless && D.items.size() == 3 && D.helpers.size() == 2, "wave 16, the defenses and the helpers");
+			check(D.restored && D.wave == 16 && D.endless && D.items.size() == 3 && D.helpers.size() == 3, "wave 16, the defenses and the helpers");
+			check(worn_costume() == "dragon_kid" && D.bell && D.rope_node, "a saved costume no longer unlocked falls back to the one worn (the Dragon); the bell still up: " + worn_costume());
+			// The bell not bought: taken down in place (what a restore of a night without it does), and saved so.
+			defend_clear_bell();
+			D.bell = false;
+			D.bell_t = DEFEND_BELL_RECHARGE;
+			check(!D.rope_node && !D.cote_node && !D.bell_node && !D.rope_halo && D.bell_meshes.empty(), "the bell taken down: its rope, cote and looks gone");
 			// A sprung trap and a wrapped turret stay that way through a save and a Continue (no free fixes).
 			if (DefendItem *trap = D.item(T.trap_id)) {
 				trap->trap = DefendItem::SPRUNG;
@@ -4482,6 +4618,7 @@ void FestivalGame::defend_test_flow(float dt) {
 			Defend &D = *defend_;
 			same(T.snap, D.snapshot, "all 13 kinds come back as they were (a sprung trap, wraps, goo, wear, a lit fuse, the timers, the decoy's HP)");
 			check(D.item(T.trap_id) && D.item(T.trap_id)->trap == DefendItem::SPRUNG && D.item(T.blaster_id) && D.item(T.blaster_id)->wrapped, "(the trap still sprung, the Blaster still wrapped)");
+			check(!D.bell && !bool(T.snap.get("bell", true)) && !D.rope_node && !D.cote_node && D.bell_meshes.empty(), "a night saved with no bell comes back with none: no rope, no bell-cote");
 			{
 				// The ones that stand still (the timers have run on since: compared through the snapshot above).
 				const DefendItem *taffy = D.item(T.kind_ids[int(DefenseKind::Taffy)]), *decoy = D.item(T.kind_ids[int(DefenseKind::Decoy)]);

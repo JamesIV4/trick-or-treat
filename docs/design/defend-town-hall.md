@@ -1,7 +1,7 @@
 # Defend Town Hall: design plan
 
 Status: reviewed by the user (2026-11-20). Their answers are folded in and listed in section 14.
-Nothing here is built yet.
+The mode is built (phases 0 to 6). Section 13 ends with an "As built" file map.
 Concept sketch: [defend-town-hall-concept.png](defend-town-hall-concept.png)
 
 This is the plan for a third game mode, a wave-defense night around a Town Hall. It is written to be
@@ -1008,6 +1008,44 @@ free placement, boarded-up shops, the fixed map, and the run-away spook.
 
 What is left after every cut is still the mode you described: waves, a hall with a health bar, four
 defenses with upgrades, helpers with three roles, size tiers and bosses.
+
+### As built
+
+The real file map. It differs from the phase plans above: there is no `placement.*` (free placement
+lives in `festival_defend_build.cpp`), and the health bar has a `.cpp`.
+
+| File | What |
+| --- | --- |
+| `native/src/play/festival_defend.h` | `FestivalGame::Defend` (the mode's state) and the plain data the files below share |
+| `native/src/play/festival_defend.cpp` | Lifecycle, the arena and flow field, the wave director, the hall's HP and loss, the start flag, the Defend profile, contextual X, the HUD, sound hooks |
+| `native/src/play/festival_defend_build.cpp` | The hall menu and wallet, the kit, build mode and free placement, the first four defenses, trap resets, the radial menu, manning |
+| `native/src/play/festival_defend_catalogue.cpp` | The other nine defenses in the field, and every turret's range and rate |
+| `native/src/play/festival_defend_monsters.cpp` | The one spawn path (tiers, bosses, health bars), role and boss hooks, avenues, the next-wave preview, the boss bar, the per-wave tally |
+| `native/src/play/festival_defend_helpers.cpp` | Hiring, the three roles, crew work, the spook, the whistle, the hall door, the roster, the Helpers tab; the kid's own costumes (the Costumes tab, unlocks, T cycling) |
+| `native/src/play/festival_defend_perks.cpp` | The costume perks on the turrets, and the Town Hall bell (rope, bell-cote, ring, recharge, HUD pip) |
+| `native/src/play/festival_defend_flow.cpp` | The night's flow: difficulty, Endless, win and loss, results and stars, the setup snapshot (it also carries the bell, the kid's costume and each helper's load), retry, the night's save and Continue, section 9's warnings, the sunrise |
+| `native/src/play/defenses.cpp`, `defenses.h` | The 13 defenses' catalogue and per-tier numbers, the overlap rules, the `MeshBuilder` models |
+| `native/src/play/helper.cpp`, `helper.h` | The `Helper` node: a `CharacterBody3D` with its own `KidRig`, routes, seat, role icon, bucket |
+| `native/src/play/monster_tiers.h` | Size tiers, roles and bosses: the tables |
+| `native/src/play/health_bar.cpp`, `health_bar.h` | The monsters' health bars |
+| `native/src/play/nav_grid.cpp`, `nav_grid.h` | The walk grid and the flow field (taken out of `Infestation`) |
+| `native/src/play/defend_waves.cpp`, `defend_waves.h` | Wave plans: budget, groups, bosses, rush and double-group waves, Endless |
+| `native/src/gen/defend_map.cpp`, `defend_map.h` | The fixed crescent map and the Town Hall, and the `DefendLayout` the mode reads |
+| `native/src/play/festival_defend_test.cpp` | `--defend-test=<name>`: plumbing, siege, map, build, tiers, roles, night, march, helpers, crew, hooks, sfx, flow, and the windowed look and capture scripts |
+| `native/src/play/festival_defend_catalogue_test.cpp` | `--defend-test=catalogue` (and `catalogue_look`, `busy_look`) |
+| `native/src/play/festival_defend_perks_test.cpp` | `--defend-test=perks` (and `perks_look`) |
+| `tools/defend_test.ps1` | Builds and runs the headless checks: `tools\defend_test.ps1 -Build -Tests plumbing,siege,...` |
+
+The thin hooks the mode needs live in `festival_game.cpp`/`.h`, `monsters.cpp`/`.h`,
+`loose_candy.cpp`/`.h`, `dragon_controller.cpp`/`.h`, `world/world_plan.cpp`/`.h`,
+`world/world_streamer.cpp`/`.h`, `gen/context.h`, `gen/neighborhood_generator.cpp`, `gen/street.cpp`,
+`sweep.cpp`, `register_types.cpp`, and in `hud.gd`, `boot.gd`, `settings.gd`, `audio.gd`, `saves.gd` and
+`game/assets/sfx/sounds.json`.
+
+The bell as built: the rope hangs from a pulley under the portico, 2.7 m east of the door. That puts
+it inside the door's no-build clearance and beyond the 2.2 m interact reach. The bell hangs in a small
+four-column bell-cote on the portico's ridge, behind the pediment's gilt finial. The belfry's own bell
+and the tympanum's pumpkin medallion are unchanged.
 
 ---
 

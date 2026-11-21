@@ -3,9 +3,10 @@
 //
 //   Hiring     Defend::hire(costume): pay the nth hire's price (80 .. 600), within the room (2, then 4 and 6 with
 //              Bunk Beds), once per costume. The hall door swings open and the kid runs out across the porch, down
-//              the steps, and follows. Costumes past Dragon and Black Cat are gated by the Defend profile's total
-//              waves cleared across every night (Bedsheet Ghost 5, Skeleton 12, Little Witch 22, Pumpkin 35), then
-//              unlocked for good with a one-time price (Defend::unlock; kept in the profile).
+//              the steps, and follows. Every costume can be hired from the start (the user's rule).
+//   Costumes   The kid's own costume in this mode (the Costumes tab, T / RB): past Dragon and Black Cat, gated by the
+//              Defend profile's total waves cleared across every night (Bedsheet Ghost 5, Skeleton 12, Little Witch
+//              22, Pumpkin 35), then unlocked for good with a one-time price (Defend::unlock; kept in the profile).
 //   Roles      Follow: within 3 m of the kid, taking loose candy near them into the wallet; X on a turret with a
 //              follower beside the kid sends it to man the turret. Crew: unjam a wrapped turret, reset a sprung trap,
 //              else man the unmanned turret with the most monsters in range (the crew_* interface below, on
@@ -44,13 +45,23 @@ using namespace godot;
 namespace tot {
 
 const HelperCostume HELPER_COSTUME[HELPER_COSTUMES] = {
-	{ "dragon_kid", "Dragon", 0, 0 },
-	{ "kid_ghost", "Bedsheet Ghost", 5, 150 },
-	{ "kid_cat", "Black Cat", 0, 0 },
-	{ "kid_witch", "Little Witch", 22, 400 },
-	{ "kid_skeleton", "Skeleton", 12, 250 },
-	{ "kid_pumpkin", "Pumpkin", 35, 600 },
+	{ "dragon_kid", "Dragon", 0, 0, "Perk: a Blaster it mans hits 25% harder" },
+	{ "kid_ghost", "Bedsheet Ghost", 5, 150, "Perk: monsters ignore it, never spooked" },
+	{ "kid_cat", "Black Cat", 0, 0, "Perk: 20% faster, resets traps at once" },
+	{ "kid_witch", "Little Witch", 22, 400, "Perk: Goop, Spark, Moonbeam: +25%" },
+	{ "kid_skeleton", "Skeleton", 12, 250, "Perk: carries 50% more candy" },
+	{ "kid_pumpkin", "Pumpkin", 35, 600, "Perk: turrets it mans reach 20% further" },
 };
+
+int FestivalGame::Defend::carry_cap_of(int i) const {
+	const int cap = carry_cap();
+	const bool skeleton = i >= 0 && i < int(helpers.size()) && helpers[size_t(i)].costume == "kid_skeleton";
+	return skeleton ? int(std::lround(float(cap) * PERK_SKELETON_CARRY)) : cap; // (section 7: 30, 53, 75, 120)
+}
+
+String FestivalGame::Defend::crew_costume(const DefendItem &it) const {
+	return it.crew >= 0 && it.crew < int(helpers.size()) ? helpers[size_t(it.crew)].costume : String();
+}
 
 const HelperCostume *helper_costume(const String &id) {
 	for (const HelperCostume &c : HELPER_COSTUME) {
@@ -253,7 +264,7 @@ void FestivalGame::Defend::crew_work(int id, float dt) {
 			break;
 		case 1: // the bail heaved back (section 5: 2 s for a helper)
 			H.node->face(it->pos + Vector3(std::sin(it->yaw), 0, std::cos(it->yaw)));
-			if (it->work_t >= HELPER_RESET_TIME) {
+			if (it->work_t >= (H.costume == "kid_cat" ? 0.0f : HELPER_RESET_TIME)) { // (section 7: the Black Cat resets one at once)
 				game->defend_reset_trap(it->id);
 			}
 			break;
@@ -304,14 +315,15 @@ bool FestivalGame::Defend::unlock(const String &costume, String *why) {
 	costumes.push_back(costume);
 	game->defend_save_profile(); // (kept for good: the profile outlives the night)
 	if (!snapshot.is_empty()) {
-		// (and paid for good: a retry or a Continue back to this setup's start must not hand the price back)
+		// (and paid for good: a retry or a Continue back to this setup's start must not hand the price back, nor
+		// charge it again: the unlock itself is kept in the profile, and unlocking twice is refused above)
 		snapshot["wallet"] = Math::max(0, int(snapshot["wallet"]) - c->unlock);
-		game->defend_save_night(snapshot);
+		game->defend_resave_night(); // (mid-wave: still marked as a retry)
 	}
 	Array t;
-	t.push_back(vformat("The %s costume is unlocked for good! Hire them at the hall.", c->name));
+	t.push_back(vformat("The %s costume is yours for good! Switch costumes with {next_costume}.", c->name));
 	game->call_ui("toast", t);
-	UtilityFunctions::print(vformat("DEFEND helper costume %s unlocked (%d candy; profile waves %d)", costume, c->unlock, waves_total));
+	UtilityFunctions::print(vformat("DEFEND kid costume %s unlocked (%d candy; profile waves %d)", costume, c->unlock, waves_total));
 	return true;
 }
 
@@ -329,9 +341,8 @@ bool FestivalGame::Defend::hire(const String &costume, String *why) {
 	if (!arena) {
 		return no("The Town Hall isn't ready yet.");
 	}
-	if (!unlocked(costume)) {
-		return no(waves_total < c->waves ? vformat("Clear %d more waves to unlock the %s.", c->waves - waves_total, c->name) : vformat("Unlock the %s first.", c->name));
-	}
+	// (the user's rule: every helper costume can be hired from the start; the wave and price gate is the kid's own
+	// costumes' now: Defend::unlock, the Costumes tab)
 	if (hired(costume)) {
 		return no(vformat("The %s is already helping tonight.", c->name));
 	}
@@ -380,9 +391,12 @@ DefendHelper &FestivalGame::Defend::add_helper(const HelperCostume &c, const Str
 	const Vector3 doorway = layout.door_pos - fwd * 1.0f + right * (float(coming % 3) - 1.0f) * 0.55f * (coming > 0 ? 1.0f : 0.0f);
 	h->place(doorway, layout.hall_yaw);
 	h->set_role(HELPER_FOLLOW);
-	h->set_carry(0, carry_cap(), false);
+	// The costume's perks on the body, here so that a hire and a restored night (defend_flow_loaded) both get them:
+	// the Black Cat's run (section 7: 20% faster); the Skeleton's bigger bucket (carry_cap_of, once it is listed).
+	h->set_speed_scale(costume == "kid_cat" ? PERK_CAT_RUN : 1.0f);
 	d.post = layout.door_pos + fwd * DOOR_OUT;
 	helpers.push_back(d);
+	h->set_carry(0, carry_cap_of(int(helpers.size()) - 1), false);
 	return helpers.back();
 }
 
@@ -425,8 +439,8 @@ void FestivalGame::defend_helpers_begin() {
 		id = -1;
 		for (size_t i = 0; i < defend_->helpers.size(); ++i) {
 			const DefendHelper &H = defend_->helpers[i];
-			if (H.mode == DefendHelper::OUT || !H.node) {
-				continue;
+			if (H.mode == DefendHelper::OUT || !H.node || H.costume == "kid_ghost") {
+				continue; // (section 7: monsters ignore the Bedsheet Ghost)
 			}
 			const Vector3 p = H.node->get_global_position();
 			const float d = flat_distance(p, pos);
@@ -439,7 +453,8 @@ void FestivalGame::defend_helpers_begin() {
 		return id >= 0;
 	};
 	D.siege.friend_at = [this](int id, Vector3 &at) {
-		if (!defend_ || id < 0 || id >= int(defend_->helpers.size()) || !defend_->helpers[size_t(id)].node || defend_->helpers[size_t(id)].mode == DefendHelper::OUT) {
+		if (!defend_ || id < 0 || id >= int(defend_->helpers.size()) || !defend_->helpers[size_t(id)].node || defend_->helpers[size_t(id)].mode == DefendHelper::OUT ||
+				defend_->helpers[size_t(id)].costume == "kid_ghost") {
 			return false;
 		}
 		at = defend_->helpers[size_t(id)].node->get_global_position();
@@ -504,7 +519,7 @@ void FestivalGame::defend_helper_think(int i, float dt) {
 	const Vector3 pos = h->get_global_position();
 	const Vector3 pp = player_->get_global_position();
 	const Vector3 forecourt = D.layout.door_pos + D.fwd * DOOR_OUT;
-	const int cap = D.carry_cap();
+	const int cap = D.carry_cap_of(i); // (the Skeleton's is half as big again)
 	H.t += dt;
 	switch (H.mode) {
 		case DefendHelper::OUT:
@@ -767,6 +782,9 @@ void FestivalGame::defend_helper_hit(int i, const Vector3 &from) {
 		return;
 	}
 	DefendHelper &H = D.helpers[size_t(i)];
+	if (H.costume == "kid_ghost") {
+		return; // (section 7: the Bedsheet Ghost is never spooked; monsters ignore it anyway)
+	}
 	Helper *h = H.node;
 	const Vector3 pos = h->get_global_position();
 	// Half the bucket spills (as loose candy, 40 s on the ground: anyone may pick it up again).
@@ -951,15 +969,17 @@ void FestivalGame::defend_roster(bool force) {
 	}
 	Array list;
 	String sig;
-	for (const DefendHelper &H : D.helpers) {
+	for (size_t i = 0; i < D.helpers.size(); ++i) {
+		const DefendHelper &H = D.helpers[i];
+		const int cap = D.carry_cap_of(int(i)); // (the Skeleton's own)
 		Dictionary d;
 		d["name"] = H.name;
 		d["role"] = H.role;
 		d["carry"] = H.carry;
-		d["cap"] = D.carry_cap();
+		d["cap"] = cap;
 		d["spooked"] = H.mode == DefendHelper::SPOOKED || H.mode == DefendHelper::LOOKING;
 		list.push_back(d);
-		sig += vformat("%s:%d:%d:%d:%d;", H.costume, H.role, H.carry, D.carry_cap(), bool(d["spooked"]) ? 1 : 0);
+		sig += vformat("%s:%d:%d:%d:%d;", H.costume, H.role, H.carry, cap, bool(d["spooked"]) ? 1 : 0);
 	}
 	if (!force && sig == D.roster_sent) {
 		return;
@@ -970,14 +990,10 @@ void FestivalGame::defend_roster(bool force) {
 	call_ui("set_helpers", a);
 }
 
-// The hall menu's Helpers tab (hud.gd open_shop's helpers panel): the six kids, each with its state (hire, unlock
-// for N, or locked as a silhouette with "Clear N more waves"), its price and its button; the room line's numbers.
+// The hall menu's Helpers tab (hud.gd open_shop's helpers panel): the six kids, each with its state (hire, full,
+// hired: every costume from the start), its price, its perk and its button; the room line's numbers.
 void FestivalGame::defend_helpers_data(Array &kids, Array &previews, Dictionary &info) {
 	Defend &D = *defend_;
-	Ref<StandardMaterial3D> dark;
-	dark.instantiate();
-	dark->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
-	dark->set_albedo(Color(0.2f, 0.17f, 0.36f)); // (a shade lighter than the stage, so the shape reads)
 	const bool full = int(D.helpers.size()) >= D.room();
 	for (const HelperCostume &c : HELPER_COSTUME) {
 		const String id = c.id;
@@ -994,15 +1010,62 @@ void FestivalGame::defend_helpers_data(Array &kids, Array &previews, Dictionary 
 				}
 			}
 			desc = "With you tonight.";
-		} else if (D.unlocked(id)) {
+		} else {
+			// (every costume from the start, at the hire price: the user's rule)
 			state = full ? "full" : "hire";
 			status = vformat("Hire: %d candy", D.hire_price());
-			desc = full ? vformat("No room: the hall sleeps %d. Bunk Beds make room.", D.room()) : String("Runs out of the hall door and follows you.");
+			desc = full ? vformat("No room: the hall sleeps %d. Bunk Beds make room.", D.room()) : String("Runs out of the hall door to help."); // (one line under the perk's: a third would sit on the tile's edge)
 			enabled = !full && D.wallet() >= D.hire_price();
+		}
+		k["state"] = state;
+		k["status"] = status;
+		k["perk"] = String(c.perk); // (phase 6: section 7's costume perk, one line on the tile)
+		k["desc"] = desc;
+		k["enabled"] = enabled;
+		kids.push_back(k);
+		Node3D *prev = gen_->asset_published(id) ? gen_->instantiate_asset(id) : nullptr;
+		if (prev) {
+			set_instance_param_recursive(prev, "keep_visible", 1.0f);
+		}
+		previews.push_back(prev);
+	}
+	info["hired"] = int(D.helpers.size());
+	info["room"] = D.room();
+	info["price"] = D.hire_price();
+	info["waves"] = D.waves_total;
+	info["cap"] = D.carry_cap();
+}
+
+// ---------------------------------------------------------------- the kid's own costumes (the Costumes tab)
+// The user's rule (overriding section 7's unlock table): helpers are all open, and the wave-and-price gate moves
+// to the costume the kid wears in this mode. Dragon and Black Cat are open from the start; the others appear once
+// enough waves have been cleared in total across every night (losses too), for a one-time price, and stay in the
+// Defend profile (Defend::costumes, the profile's costumes_unlocked: the key the helper unlocks used, kept).
+void FestivalGame::defend_costumes_data(Array &kids, Array &previews, Dictionary &info) {
+	Defend &D = *defend_;
+	Ref<StandardMaterial3D> dark;
+	dark.instantiate();
+	dark->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	dark->set_albedo(Color(0.2f, 0.17f, 0.36f)); // (a shade lighter than the stage, so the shape reads)
+	const String worn = worn_costume();
+	int open = 0;
+	for (const HelperCostume &c : HELPER_COSTUME) {
+		const String id = c.id;
+		Dictionary k;
+		k["id"] = id;
+		k["name"] = String(c.name);
+		String state, status, desc;
+		bool enabled = false;
+		if (D.unlocked(id)) {
+			open++;
+			state = id == worn ? "worn" : "wear";
+			status = id == worn ? String("Wearing") : String("Wear it");
+			desc = id == worn ? String("You're wearing it tonight.") : String("Yours for good. Wear it now.");
+			enabled = id != worn;
 		} else if (D.waves_total >= c.waves) {
 			state = "unlock";
 			status = vformat("Unlock: %d candy", c.unlock);
-			desc = "Unlocked for good, every night after.";
+			desc = "Yours for good, every night after.";
 			enabled = D.wallet() >= c.unlock;
 		} else {
 			state = "locked";
@@ -1023,11 +1086,78 @@ void FestivalGame::defend_helpers_data(Array &kids, Array &previews, Dictionary 
 		}
 		previews.push_back(prev);
 	}
-	info["hired"] = int(D.helpers.size());
-	info["room"] = D.room();
-	info["price"] = D.hire_price();
+	info["costumes"] = true;
+	info["unlocked"] = open;
+	info["count"] = HELPER_COSTUMES;
 	info["waves"] = D.waves_total;
-	info["cap"] = D.carry_cap();
+}
+
+void FestivalGame::defend_costume_pick(const String &id) {
+	Defend &D = *defend_;
+	String why;
+	bool ok = true;
+	if (!D.unlocked(id)) {
+		ok = D.unlock(id, &why); // (the wave total and the one-time price; kept in the profile)
+	}
+	if (ok && worn_costume() != id) {
+		ok = wear_costume(id);
+		if (ok) {
+			if (!D.snapshot.is_empty()) {
+				D.snapshot["costume"] = id; // (the look follows the kid: a retry or a Continue keeps it)
+				defend_resave_night();
+			}
+			if (Vfx *v = Vfx::get()) {
+				v->candy_sparkles(player_->get_global_position() + Vector3(0, 0.7f, 0), Color(0.8f, 0.6f, 1.0f), 40, 3.0f, 0.8f, 0.9f);
+			}
+		}
+	}
+	if (!ok) {
+		call_audio("play_denied");
+		Array t;
+		t.push_back(why);
+		call_ui("toast", t);
+	} else {
+		call_audio("play_purchase");
+	}
+	if (D.menu && D.menu_tab == 4) {
+		shop_focus_ = id;
+		defend_open_menu(); // (refreshed: states, prices)
+	}
+}
+
+void FestivalGame::defend_cycle_costume() {
+	Defend &D = *defend_;
+	if (D.manning >= 0 || D.build || D.radial) {
+		return; // (on a turret's seat, in build mode or the radial: as Save the Town keeps it while driving)
+	}
+	const String worn = worn_costume();
+	int at = 0;
+	for (int k = 0; k < HELPER_COSTUMES; ++k) {
+		at = worn == HELPER_COSTUME[k].id ? k : at;
+	}
+	for (int i = 1; i < HELPER_COSTUMES; ++i) {
+		const HelperCostume &c = HELPER_COSTUME[(at + i) % HELPER_COSTUMES];
+		if (D.unlocked(c.id) && gen_->asset_published(c.id)) {
+			wear_costume(c.id);
+			if (!D.snapshot.is_empty()) {
+				D.snapshot["costume"] = String(c.id); // (as defend_costume_pick)
+				defend_resave_night();
+			}
+			if (Vfx *v = Vfx::get()) {
+				v->candy_sparkles(player_->get_global_position() + Vector3(0, 0.7f, 0), Color(0.8f, 0.6f, 1.0f), 40, 3.0f, 0.8f, 0.9f);
+			}
+			call_audio("play_teleport");
+			Array co;
+			co.push_back(String(c.name));
+			co.push_back(1);
+			call_ui("callout", co);
+			return;
+		}
+	}
+	call_audio("play_denied");
+	Array t;
+	t.push_back(String("Unlock more costumes on the Town Hall's Costumes tab."));
+	call_ui("toast", t);
 }
 
 // The hall menu, on its Helpers tab.
@@ -1043,8 +1173,12 @@ void FestivalGame::on_helper_pick(String id) {
 		return;
 	}
 	Defend &D = *defend_;
+	if (D.menu_tab == 4) {
+		defend_costume_pick(id); // (the Costumes tab shares the panel and its signal)
+		return;
+	}
 	String why;
-	const bool ok = D.unlocked(id) ? D.hire(id, &why) : D.unlock(id, &why);
+	const bool ok = D.hire(id, &why);
 	if (!ok) {
 		call_audio("play_denied");
 		Array t;

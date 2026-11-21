@@ -148,6 +148,105 @@ Hotter Flames (3 levels), Quick Breath (2), Triple Flame, Bigger Blast (ground-p
 Bucket Lid (spill less, 2), Candy Magnet, and the Pumpkin Cruiser: a ride-on toy car with
 point-and-go steering, a hop, headlights and a ram that bowls small monsters over.
 
+## Defend Town Hall
+
+The third card on the main menu. Monsters march on the Town Hall, where the town's candy is kept for
+the night, and you hold it until sunrise with traps, turrets and a gang of costumed friends. The map
+is fixed: a Greco-Roman hall on a stepped porch with stone columns, its door facing north across the
+fields, a ring of hedges with nine gates, footpaths and three wide boss avenues, and beyond the
+crescent road an arc of boarded-up shops. The monsters come from behind the shops. A night is its
+own game: you start with 120 candy and no upgrades, and nothing carries in from Save the Town. The
+full design is in [docs/design/defend-town-hall.md](docs/design/defend-town-hall.md).
+
+**The loop.** Each wave has a setup phase (wave 1 waits for you) and then the wave itself. Press X at
+the start flag in the forecourt to start early for a candy bonus. Buy defenses at the hall door; they
+go into your kit (3 items, 5 with an upgrade) and you place them anywhere on open ground inside the
+crescent, at any angle, as long as monsters keep a route to the hall. Defeated monsters drop candy,
+which is your main income, and it vanishes after 40 seconds. Clearing a wave pays a bonus and repairs
+the hall a little. A Night is 15 waves with bosses on waves 5, 10 and 15 (King Pumpkin, The Wrapped
+One, the Broodmother), and Endless carries on after that. The hall falls at 0 HP. Monsters come in
+Normal, Big and Huge sizes and have roles: some wrap or gum up turrets, leap traps, heal the pack or
+drift through hedges. Turrets and traps are jammed but never destroyed, and helpers are spooked but
+never hurt.
+
+| Action (Defend Town Hall) | Keyboard | Gamepad |
+| --- | --- | --- |
+| Interact: start the wave, reset a trap, fix a turret, ring the bell, man a turret, give a helper a job, open the hall (shared with tail spin; J is always spin) | E | X |
+| Hold interact on a defense or a helper: radial menu (upgrade, move, sell, man; or pick a job) | Hold E | Hold X |
+| Build mode | B (toggle) | Hold LT |
+| Cycle the kit | Z / X or mouse wheel | D-pad left / right |
+| Rotate the ghost | G / H | D-pad up / down |
+| Push the ghost out (to 8 m) | Mouse | Right stick |
+| Whistle: every helper follows you, again sends them back to their jobs | V | LB |
+| Hall menu (Defenses, Helpers, Hall, Hero, Costumes), within 6 m of the door | Tab | Start |
+| Next unlocked costume | T | RB |
+
+X picks the tail spin when you are in the air or a monster is within 2.5 m, unless the thing it would
+act on is urgent: a sprung trap, a jammed turret or the charged bell rope.
+
+**Defenses at a glance.** Turrets fire on their own and fire 75% faster with someone on the seat.
+Each has three tiers.
+
+| Defense | Unlocks | Cost | What it does |
+| --- | --- | --- | --- |
+| Jack-o'-Blaster | wave 1 | 60 | Rapid fireballs, 14 m, hits flyers |
+| Snap Trap | wave 1 | 40 | Slams a 3 m square for 6 damage and a stun; reset it with X |
+| Hay Barricade | wave 1 | 20 | Blocks the way, 30 HP; monsters chew through or walk round |
+| Goop Cauldron | wave 2 | 80 | Lobs goop; its puddles slow monsters by 45% |
+| Taffy Patch | wave 2 | 30 | Monsters wade across it at half speed; wears out |
+| Spark Coil | wave 4 | 140 | Chain lightning across 3 monsters, hits flyers |
+| Boing Pad | wave 4 | 60 | Flings monsters 10 m back up the path; the kid can bounce on it |
+| Gumball Mortar | wave 6 | 180 | Shells with a 3 m burst, 10 to 30 m |
+| Pumpkin Mine | wave 6 | 25 | One use: 8 damage in a 3 m burst |
+| Scarecrow Decoy | wave 6 | 70 | Ground monsters within 8 m attack it instead of marching |
+| Boo Balloon | wave 8 | 120 | Shouts BOO and sends nearby monsters running back |
+| Porch Lantern | wave 8 | 150 | Turrets within 7 m fire 25% faster |
+| Moonbeam Lantern | wave 10 | 220 | A steady beam on one target, growing to 5 damage a second |
+
+Turrets on the hall's porch, between the columns, reach 15% further. The Hall tab sells repairs,
+Reinforce (+100 HP), a Bigger Kit, Bunk Beds, Bigger Buckets and the **Town Hall bell** (200): a
+bell rope by the door and a bell on the portico. Pull the rope to stun every monster for 3 seconds
+(bosses are slowed instead). It recharges over 90 seconds, shown by the bell pip under the hall bar.
+The Hero tab sells the main game's fire upgrades at this mode's prices.
+
+**Helpers.** The Helpers tab hires the six costume kids, each once, all of them available from the
+start at the hire price. You have room for 2, and Bunk Beds raise that to 4 and then 6. A hired kid
+runs out of the hall door and follows you. Press X by one to cycle its job: Follow (stays by you and
+picks up candy, and X on a turret sends it to man it), Crew (unjams turrets, resets traps, mans the
+busiest turret), or Collect (carries loose candy back to the door). Each costume gives its helper a
+perk.
+
+**Your costumes.** The costume the kid wears in this mode (T / RB, or the hall's Costumes tab) is
+unlocked inside the mode; nothing carries over from Save the Town. Dragon and Black Cat are open from
+the start. The others appear once enough waves have been cleared in total across every night (losses
+count too), and cost a one-time price during a night. They are kept for good in a small Defend profile
+(`user://defend_profile.cfg`). T cycles only through the costumes you have unlocked.
+
+| Costume | Helper perk | Your costume: unlock |
+| --- | --- | --- |
+| Dragon | A Blaster it mans does 25% more damage | open |
+| Black Cat | Runs 20% faster and resets traps instantly | open |
+| Bedsheet Ghost | Monsters ignore it, and it is never spooked | 5 waves, 150 |
+| Skeleton | Carries 50% more candy | 12 waves, 250 |
+| Little Witch | A Goop Cauldron, Spark Coil or Moonbeam it mans is 25% stronger | 22 waves, 400 |
+| Pumpkin | A turret it mans has 20% more range | 35 waves, 600 |
+
+**The night.** The Defend card on the title screen picks Cozy (the hall twice as strong, smaller
+waves), Spooky or Nightmare (bigger waves, open after a first win), a new night or Endless, or
+Continue for a saved night. The night is saved at the start of every setup phase, in its own file
+beside the Defend profile, never in a game slot. The save holds your defenses, kit, helpers, upgrades,
+the bell and your costume. When the hall falls, the results offer Try this wave again, which puts the
+night back as it was at that wave's setup. A night with a retry earns at most 2 of its 3 stars.
+Costumes you unlocked stay unlocked and stay paid for.
+
+**Headless checks.** Each check drives the real game loop and prints `DEFEND_TEST` lines; full logs
+go to `native\defend_<test>.log`:
+
+```powershell
+tools\defend_test.ps1 -Build -Tests plumbing,siege,map,build,tiers,roles,march,night,helpers,crew,hooks,catalogue,sfx,flow,perks
+Godot --path game -- --defend --defend-wave=5 --defend-candy=2000   # jump straight into a night
+```
+
 ## Command-line review modes
 
 Arguments after `--` are read by `FestivalGame`:
@@ -174,7 +273,7 @@ python tools\showcase_sheets.py art\review\showcase\before    # the middle frame
 | --- | --- |
 | `native/src/world/` | `WorldPlan` (regions, roads, terrain height), `WorldStreamer` (chunks, woods, horizon, settlement loading), procedural woods kit |
 | `native/src/gen/` | Settlement generator: street, lots, households, houses, shops and town square (`town.cpp`), yards and props, landmarks, candy runs, traversal validation |
-| `native/src/play/` | `FestivalGame`, `DragonController`, `FestivalCamera`, `CandyField`, `LooseCandy`, `Combat`, monsters/nests/vines (`monsters.cpp`, `monster_art.cpp`), `RideOnCar`, `StormSky` |
+| `native/src/play/` | `FestivalGame`, `DragonController`, `FestivalCamera`, `CandyField`, `LooseCandy`, `Combat`, monsters/nests/vines (`monsters.cpp`, `monster_art.cpp`), `RideOnCar`, `StormSky`; Defend Town Hall (`festival_defend*.cpp`, `defenses.cpp`, `helper.cpp`, `defend_waves.cpp`, `nav_grid.cpp`; the map in `gen/defend_map.cpp`) |
 | `native/src/mesh/` | Flat-shaded palette mesh builder (shares the palette with the Blender kit) |
 | `game/` | Godot project: scene, shaders (toon, candy, halo, sky), HUD, input setup, synth audio |
 | `art/` | Asset pipeline: palette, Blender low-poly kit, catalog, gates, worker batches, review sheets ([art/README.md](art/README.md)) |
