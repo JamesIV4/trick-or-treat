@@ -78,8 +78,20 @@ struct DefendWavePlan {
 	int upgrades = 0; // bigger tiers bought to stay under DEFEND_PLAN_ALIVE
 };
 // The wave's groups, drawn from `seed` (the same night and wave give the same plan). `spawn_points`: how
-// many the arena has; `avenues`: how many boss avenues (a boss wave picks one).
-DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues = 3);
+// many the arena has; `avenues`: how many boss avenues (a boss wave picks one); `budget_scale`: the
+// difficulty's budget multiplier (section 12: Cozy 0.75, Spooky 1, Nightmare 1.3).
+DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues = 3, float budget_scale = 1.0f);
+
+// ---- Section 12: the night, its difficulty and its stars.
+constexpr int DEFEND_NIGHT_WAVES = 15; // a Night; clearing wave 15 wins it (then Endless, if wanted)
+constexpr int DEFEND_DIFFICULTIES = 3; // 0 Cozy, 1 Spooky (as written), 2 Nightmare (after a first win)
+constexpr int DEFEND_SPOOKY = 1;
+const char *defend_difficulty_name(int difficulty); // "Cozy", "Spooky", "Nightmare"
+float defend_difficulty_hall(int difficulty); // the hall's hit points x this (Cozy 2)
+float defend_difficulty_budget(int difficulty); // every wave's threat budget x this (Cozy 0.75, Nightmare 1.3)
+// Stars for a night: 1 for reaching wave 5, 2 for clearing wave 15, 3 for clearing it with the hall never below
+// half. Using "Try this wave again" caps the night at 2.
+int defend_stars(int reached_wave, bool won, float lowest_hall_fraction, bool retried);
 // The next-wave line (section 4, "Preview"): "Hoppers, Bats, 1 Big Mummy", a boss first ("King Pumpkin!").
 std::string defend_wave_summary(const DefendWavePlan &plan);
 

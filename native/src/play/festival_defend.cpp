@@ -185,6 +185,7 @@ void FestivalGame::defend_begin(int64_t seed) {
 	D.setup_id = 1;
 	defend_monsters_begin(); // phase 5: the role and boss hooks, the health bars' material
 	defend_helpers_begin(); // phase 4: the helpers (monsters swing at them too)
+	defend_flow_begin(); // phase 6: the difficulty, a restored night's numbers
 }
 
 // Monsters, flag and director go (start_world, _exit_tree). The monsters stop at once: nothing of theirs may
@@ -220,6 +221,7 @@ void FestivalGame::defend_stop() {
 	if (audio_ && audio_->is_inside_tree()) {
 		defend_stop_loops();
 	}
+	defend_flow_stop(); // (the sky's own colours back)
 	delete defend_;
 	defend_ = nullptr;
 }
@@ -265,6 +267,9 @@ void FestivalGame::defend_loop(const char *name, bool on) {
 }
 
 void FestivalGame::defend_stop_loops() {
+	if (defend_test_) {
+		defend_sfx_heard_["stop_loops"] = int(defend_sfx_heard_.get("stop_loops", 0)) + 1; // (not a sound: the sfx check's count of the fade-outs)
+	}
 	if (defend_) {
 		defend_->alarm_on = defend_->hum_on = false;
 	}
@@ -274,8 +279,9 @@ void FestivalGame::defend_stop_loops() {
 void FestivalGame::defend_sound_step(float dt) {
 	Defend &D = *defend_;
 	// The loops, set when their state changes (audio.gd's set_loop is idempotent; a repair stops the alarm). None
-	// once the hall has fallen: the night is over (defend_lost stopped them).
-	const bool over = D.phase == Defend::LOST || (D.phase == Defend::CLEAR && D.wave == DEFEND_NIGHT_WAVES); // (lost, or won)
+	// once the hall has fallen or the night is won, nor under the results (defend_lost, defend_flow_cleared and
+	// defend_show_results stopped them).
+	const bool over = D.phase == Defend::LOST || D.phase == Defend::WON || D.results || (D.phase == Defend::CLEAR && D.wave == DEFEND_NIGHT_WAVES); // (lost, or won)
 	const bool alarm = !over && D.hall_hp < 0.25f * D.hall_max;
 	if (alarm != D.alarm_on) {
 		D.alarm_on = alarm;
@@ -340,6 +346,8 @@ void FestivalGame::defend_area_unloading(Area &a) {
 	if (defend_ && a.key == defend_->key) {
 		defend_->loaded = false; // (the grid, the field and the hall are copies: the night goes on)
 		defend_->hedge_body = nullptr; // (the area's own body: never kept past it)
+		defend_->hall_lights.clear(); // (and its lights)
+		defend_->hall_light_energy.clear();
 	}
 }
 
@@ -361,6 +369,7 @@ void FestivalGame::defend_area_loaded(Area &a) {
 		for (Monster *m : D.alive) {
 			defend_ghost_pass(m);
 		}
+		defend_find_hall_lights(a); // (the hall's lanterns: the area's own lights, found again)
 		return;
 	}
 	const GenContext &ctx = *a.gen->context();
@@ -430,6 +439,7 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	UtilityFunctions::print(vformat("DEFEND arena %s: %s, hall at (%.1f, %.1f), walk grid %dx%d (%d open), flow %d goal cells, %d reachable; %d spawn points, metres to the porch:%s",
 			String(a.plan.name.c_str()), D.map ? "the crescent map" : "NOT the crescent map", D.hall.x, D.hall.z, D.nav.width(), D.nav.height(), D.nav.open_count(), D.flow.goal_cells(),
 			D.flow.reachable_cells(), int(D.spawns.size()), sp));
+	defend_flow_loaded(a); // phase 6: the hall's lights and overlay; a restored night's defenses and helpers; the setup's start
 }
 
 // ---------------------------------------------------------------- the start flag
@@ -510,6 +520,12 @@ void FestivalGame::defend_load_profile() {
 		D.waves_total = int(cfg->get_value("profile", "waves_cleared_total", 0));
 		D.best_wave = int(cfg->get_value("profile", "best_wave", 0));
 		D.stars = int(cfg->get_value("profile", "stars", 0));
+		D.profile_won = bool(cfg->get_value("profile", "won", false));
+		for (int k = 0; k < DEFEND_DIFFICULTIES; ++k) {
+			const String n = String(defend_difficulty_name(k)).to_lower();
+			D.best_by[k] = int(cfg->get_value("profile", "best_wave_" + n, 0));
+			D.stars_by[k] = int(cfg->get_value("profile", "stars_" + n, 0));
+		}
 		const PackedStringArray c = cfg->get_value("profile", "costumes_unlocked", D.costumes);
 		for (int64_t i = 0; i < c.size(); ++i) {
 			if (!D.costumes.has(c[i])) {
@@ -528,6 +544,13 @@ bool FestivalGame::defend_save_profile() {
 	cfg->set_value("profile", "costumes_unlocked", D.costumes);
 	cfg->set_value("profile", "best_wave", D.best_wave);
 	cfg->set_value("profile", "stars", D.stars);
+	cfg->set_value("profile", "won", D.profile_won); // a first win: Endless from the menu, and Nightmare
+	cfg->set_value("profile", "difficulty", D.difficulty); // (the menu card picks it again)
+	for (int k = 0; k < DEFEND_DIFFICULTIES; ++k) {
+		const String n = String(defend_difficulty_name(k)).to_lower();
+		cfg->set_value("profile", "best_wave_" + n, D.best_by[k]);
+		cfg->set_value("profile", "stars_" + n, D.stars_by[k]);
+	}
 	D.profile_ok = cfg->save(D.profile_path) == OK;
 	if (!D.profile_ok) {
 		UtilityFunctions::push_warning("Defend Town Hall: could not write the profile to ", D.profile_path);
@@ -556,7 +579,14 @@ void FestivalGame::defend_start_wave(bool early) {
 	D.phase = Defend::WAVE;
 	D.timer = 0.0f;
 	// The plan the preview showed (the same night and wave always give the same one).
-	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()));
+	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()), defend_difficulty_budget(D.difficulty));
+	D.reached = Math::max(D.reached, D.wave);
+	if (!D.snapshot.is_empty()) {
+		// The night's save stays at this setup's start; quitting mid-wave and continuing from it is trying the wave again.
+		Dictionary s = D.snapshot.duplicate(true);
+		s["retried"] = true;
+		defend_save_night(s);
+	}
 	defend_preview_clear();
 	for (auto &row : D.spawned_by) {
 		for (int &n : row) {
@@ -604,14 +634,16 @@ void FestivalGame::defend_spawn_group(const DefendGroup &g) {
 }
 
 void FestivalGame::defend_hall_hit(const Vector3 &from, float damage, MonsterType type) {
-	if (!defend_ || defend_->phase == Defend::LOST) {
+	if (!defend_ || defend_->phase == Defend::LOST || defend_->phase == Defend::WON) {
 		return;
 	}
 	Defend &D = *defend_;
 	D.hall_damage_taken += damage;
 	if (!D.invulnerable) {
 		D.hall_hp = Math::max(0.0f, D.hall_hp - damage);
+		D.min_frac = Math::min(D.min_frac, D.hall_hp / Math::max(1.0f, D.hall_max)); // (the third star)
 	}
+	defend_flow_hit(from); // section 9's warnings (before the first-hit flag below is set)
 	D.hall_hits++;
 	D.hits_by_type[int(type) % int(MonsterType::Count)]++;
 	D.hit_flash = 0.35f;
@@ -656,12 +688,8 @@ void FestivalGame::defend_wave_cleared() {
 	c.push_back(2);
 	call_ui("callout", c);
 	popup(D.hall + Vector3(0, 5.5f, 0), vformat("+%d", bonus), Color(1.0f, 0.85f, 0.35f), 1.5f, 1.8f);
-	if (D.wave == DEFEND_NIGHT_WAVES) {
-		// Section 12: clearing wave 15 wins the night (the sunrise fanfare; Endless carries on after it).
-		defend_stop_loops();
-		defend_sfx("night_won");
-	} else {
-		defend_sfx("wave_clear");
+	if (D.wave != DEFEND_NIGHT_WAVES || D.won) {
+		defend_sfx("wave_clear"); // (clearing wave 15 wins the night: its sunrise fanfare instead, defend_flow_cleared)
 	}
 	for (int k = 0; k < 3; ++k) {
 		burst_fx(D.hall + Vector3(k * 1.5f - 1.5f, 7.0f + k, -1.0f + k), true);
@@ -669,6 +697,7 @@ void FestivalGame::defend_wave_cleared() {
 	UtilityFunctions::print(vformat("DEFEND wave %d cleared at %.1f s: hall %.0f/%.0f, bonus %d, popped %d, profile waves %d", D.wave, took, D.hall_hp, D.hall_max, bonus, D.popped,
 			D.waves_total));
 	defend_tally(took);
+	defend_flow_cleared(); // phase 6: wave 15 wins the night (the sunrise); the profile's bests
 	defend_hud(true);
 }
 
@@ -678,13 +707,14 @@ void FestivalGame::defend_lost() {
 	D.timer = 0.0f;
 	D.siege.party = true; // the monsters bounce in celebration
 	Array b;
-	b.push_back(String("The monsters are throwing a party in Town Hall!"));
-	b.push_back(D.waves_cleared > 0 ? vformat("You held it for %d waves tonight. A new night begins...", D.waves_cleared) : String("A new night begins..."));
+	b.push_back(String("The Town Hall has fallen!"));
+	b.push_back(String("The lights go out... and the monsters start a party."));
 	call_ui("banner", b);
 	defend_stop_loops(); // (the night is over: no alarm into the results)
 	defend_sfx("night_lost");
 	camera_->shake(0.5f);
 	UtilityFunctions::print(vformat("DEFEND lost on wave %d: %d hits on the hall, %d monsters alive", D.wave, D.hall_hits, D.live()));
+	defend_flow_lost(); // phase 6: lights out, the profile, the save marked; the results follow (defend_flow_step)
 	defend_hud(true);
 }
 
@@ -963,26 +993,21 @@ void FestivalGame::defend_step(float dt) {
 		case Defend::CLEAR:
 			D.timer -= dt;
 			if (D.timer <= 0.0f) {
-				D.wave++;
-				D.phase = Defend::SETUP;
-				D.setup_id++; // (a sale in this setup of something bought in it is an undo)
-				D.timer = DEFEND_SETUP_TIME;
-				defend_preview(); // the next wave's beacons and line
-				Array b;
-				b.push_back(vformat("Wave %d is coming", D.wave));
-				b.push_back(D.next.boss != DefendBoss::None ? vformat("%s is coming! Watch the tall beacon.", boss_stats(D.next.boss).name)
-															 : String("Get ready, or press {interact} at the flag to start early for a bonus."));
-				call_ui("banner", b);
-				defend_hud(true);
+				if (D.won && !D.endless && D.wave >= DEFEND_NIGHT_WAVES) {
+					D.phase = Defend::WON; // the sunrise has had its moment: the results (Keep going starts Endless)
+					D.timer = 0.0f;
+					defend_show_results();
+				} else {
+					defend_next_setup();
+				}
 			}
 			break;
 		case Defend::LOST:
-			D.timer += dt;
-			if (D.timer > 9.0f && !defend_test_) {
-				defend_restart_ = true; // a fresh night (the results screen comes with phase 6)
-			}
+		case Defend::WON:
+			D.timer += dt; // (the loss sequence and the results: defend_flow_step)
 			break;
 	}
+	defend_flow_step(dt);
 	if (defend_) {
 		defend_items_step(dt);
 		defend_build_step(dt);
@@ -1014,7 +1039,7 @@ void FestivalGame::defend_hud(bool force) {
 		return;
 	}
 	D.hud_t = 0.1f;
-	static const char *PHASES[] = { "setup", "wave", "clear", "lost" };
+	static const char *PHASES[] = { "setup", "wave", "clear", "lost", "won" };
 	int left = D.live();
 	for (size_t g = D.next_group; D.phase == Defend::WAVE && g < D.plan.groups.size(); ++g) {
 		left += int(D.plan.groups[g].members.size());
@@ -1041,6 +1066,7 @@ void FestivalGame::defend_hud(bool force) {
 	d["manning"] = D.manning >= 0;
 	d["placed"] = int(D.items.size());
 	defend_hud_extra(d); // phase 5: the "Next:" line and the boss bar
+	defend_flow_hud(d); // phase 6: "of 15" or Endless, the warnings
 	Array a;
 	a.push_back(d);
 	call_ui("set_defend", a);

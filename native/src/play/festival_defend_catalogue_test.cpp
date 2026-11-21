@@ -69,6 +69,7 @@ struct CatState {
 	std::vector<Monster *> mons;
 	std::vector<float> hp0;
 	int count0 = 0, count1 = 0, lights0 = 0;
+	int pop0 = 0, defpop0 = 0, itpop0 = 0; // the crew pop's ledgers
 	float val0 = 0.0f, val1 = 0.0f;
 	bool flag0 = false, flag1 = false, flag2 = false;
 	std::vector<Vector3> bursts;
@@ -979,6 +980,19 @@ bool FestivalGame::defend_catalogue_test(const String &name, float dt, const std
 			}
 			case 56: {
 				const DefendItem *it = it_of(S.item);
+				if (S.step == 1) {
+					// A crew-manned pop counts like any other: the night's popped (the results, the score) and the
+					// defenses' own ledger, credited to this coil.
+					if (D.popped == S.pop0 && since() < 6.0f) {
+						return false;
+					}
+					check(it && it->crew == 0 && D.popped == S.pop0 + 1 && D.def_pops == S.defpop0 + 1 && it->pops == S.itpop0 + 1,
+							vformat("a pop by the crew-manned coil counts in the night's popped (%d, was %d) and to the coil (%d)", D.popped, S.pop0, it ? it->pops : -1));
+					D.set_role(0, HELPER_FOLLOW); // (off the seat: it follows the kid by the hall)
+					clear_all();
+					next(0.5f);
+					return false;
+				}
 				if (it->shots > S.count0 && S.val0 < 0.0f) {
 					S.val0 = it->cd; // (right after a discharge: the gap to the next)
 				}
@@ -989,9 +1003,13 @@ bool FestivalGame::defend_catalogue_test(const String &name, float dt, const std
 				check(S.val0 > 0.0f && std::abs(S.val0 - want) < 0.03f && it->crew_shots >= it->shots - S.count0 && it->crew_shots > 0 &&
 								std::abs(defend_turret_rate(*it) - turret_base_rate(DefenseKind::Spark, 1) * MANNED_BOOST) < 1e-4f,
 						vformat("manned by the helper it discharges at x1.75: %.3f s apart (want %.3f; 1.6 unmanned), %d crew shots", S.val0, want, it->crew_shots));
-				D.set_role(0, HELPER_FOLLOW); // (off the seat: it follows the kid by the hall)
-				clear_all();
-				next(0.5f);
+				// A frail Gremlin beside the held hopper: the next discharge's chain pops it.
+				S.pop0 = D.popped;
+				S.defpop0 = D.def_pops;
+				S.itpop0 = it->pops;
+				S.mons.push_back(spawn(MonsterType::Gremlin, S.lane + S.side * 4.0f + S.dir * 4.0f, SiegeTier::Normal, true, 1.0f));
+				S.step = 1;
+				S.mark = S.t;
 				return false;
 			}
 

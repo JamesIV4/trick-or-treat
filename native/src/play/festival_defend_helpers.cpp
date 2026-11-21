@@ -303,6 +303,11 @@ bool FestivalGame::Defend::unlock(const String &costume, String *why) {
 	}
 	costumes.push_back(costume);
 	game->defend_save_profile(); // (kept for good: the profile outlives the night)
+	if (!snapshot.is_empty()) {
+		// (and paid for good: a retry or a Continue back to this setup's start must not hand the price back)
+		snapshot["wallet"] = Math::max(0, int(snapshot["wallet"]) - c->unlock);
+		game->defend_save_night(snapshot);
+	}
 	Array t;
 	t.push_back(vformat("The %s costume is unlocked for good! Hire them at the hall.", c->name));
 	game->call_ui("toast", t);
@@ -340,6 +345,20 @@ bool FestivalGame::Defend::hire(const String &costume, String *why) {
 	if (!pay(price)) {
 		return no(vformat("Hiring the %s takes %d candy.", c->name, price));
 	}
+	add_helper(*c, costume);
+	door_hold = 2.4f;
+	game->defend_sfx("helper_hire");
+	game->defend_sfx("hall_door"); // (the doors swing open for it)
+	game->popup(layout.door_pos + Vector3(0, 3.2f, 0), vformat("%s joins you!", c->name), Color(1.0f, 0.9f, 0.6f), 1.3f, 1.8f);
+	Array t;
+	t.push_back(vformat("The %s joins you! Press {interact} by a helper to give them a job, {whistle} calls everyone.", c->name));
+	game->call_ui("toast", t);
+	UtilityFunctions::print(vformat("DEFEND helper %s hired (%d candy, %d of %d room)", costume, price, int(helpers.size()), room()));
+	game->defend_roster(true);
+	return true;
+}
+
+DefendHelper &FestivalGame::Defend::add_helper(const HelperCostume &c, const String &costume) {
 	Helper *h = memnew(Helper);
 	h->set_name(vformat("Helper_%s", costume));
 	root->add_child(h);
@@ -348,7 +367,7 @@ bool FestivalGame::Defend::hire(const String &costume, String *why) {
 	DefendHelper d;
 	d.node = h;
 	d.costume = costume;
-	d.name = c->name;
+	d.name = c.name;
 	d.role = HELPER_FOLLOW;
 	d.mode = DefendHelper::OUT;
 	d.slot = int(helpers.size());
@@ -364,16 +383,7 @@ bool FestivalGame::Defend::hire(const String &costume, String *why) {
 	h->set_carry(0, carry_cap(), false);
 	d.post = layout.door_pos + fwd * DOOR_OUT;
 	helpers.push_back(d);
-	door_hold = 2.4f;
-	game->defend_sfx("helper_hire");
-	game->defend_sfx("hall_door"); // (the doors swing open for it)
-	game->popup(layout.door_pos + Vector3(0, 3.2f, 0), vformat("%s joins you!", c->name), Color(1.0f, 0.9f, 0.6f), 1.3f, 1.8f);
-	Array t;
-	t.push_back(vformat("The %s joins you! Press {interact} by a helper to give them a job, {whistle} calls everyone.", c->name));
-	game->call_ui("toast", t);
-	UtilityFunctions::print(vformat("DEFEND helper %s hired (%d candy, %d of %d room)", costume, price, int(helpers.size()), room()));
-	game->defend_roster(true);
-	return true;
+	return helpers.back();
 }
 
 void FestivalGame::Defend::set_role(int i, int role, bool by_whistle) {

@@ -646,7 +646,7 @@ void FestivalGame::defend_preview() {
 	if (!D.arena || D.spawns.empty()) {
 		return;
 	}
-	D.next = defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()));
+	D.next = defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()), defend_difficulty_budget(D.difficulty));
 	D.next_ok = true;
 	// A beacon on each spawn point the wave uses, in the colour of the first pack to come out of it (the nest
 	// beacon: a soft column of light seen from across the town).

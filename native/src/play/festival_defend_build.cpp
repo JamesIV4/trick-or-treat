@@ -611,7 +611,7 @@ void FestivalGame::defend_rebuild_nav() {
 	UtilityFunctions::print(vformat("DEFEND flow field rebuilt in %.1f ms (%d defenses, %d reachable cells)", D.flow_ms, int(D.items.size()), D.flow.reachable_cells()));
 }
 
-DefendItem *FestivalGame::defend_place(const DefendKitItem &k, const Vector3 &at, float yaw) {
+DefendItem *FestivalGame::defend_place(const DefendKitItem &k, const Vector3 &at, float yaw, bool quiet) {
 	Defend &D = *defend_;
 	DefendItem it;
 	it.id = D.next_item++;
@@ -663,7 +663,10 @@ DefendItem *FestivalGame::defend_place(const DefendKitItem &k, const Vector3 &at
 			defend_ghost_pass(m); // (Ghosts drift through it)
 		}
 	}
-	defend_catalogue_init(D.items.back()); // (phase 5's nine)
+	defend_catalogue_init(D.items.back(), quiet); // (phase 5's nine)
+	if (quiet) {
+		return &D.items.back(); // (a restored night: the caller rebuilds the walk grid once, for all of them)
+	}
 	// It lands at once with a poof (no build timers).
 	combat_->puff(at + Vector3(0, 0.5f, 0), Color(0.95f, 0.85f, 0.65f), 26, 3.0f);
 	if (Vfx *v = Vfx::get()) {

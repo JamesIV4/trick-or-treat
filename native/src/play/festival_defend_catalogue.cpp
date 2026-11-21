@@ -318,7 +318,7 @@ void FestivalGame::defend_arc(const Vector3 &a, const Vector3 &b) {
 }
 
 // ---------------------------------------------------------------- placing and upgrading
-void FestivalGame::defend_catalogue_init(DefendItem &it) {
+void FestivalGame::defend_catalogue_init(DefendItem &it, bool quiet) {
 	Defend &D = *defend_;
 	if (it.kind == DefenseKind::Boing) {
 		if (!it.body) {
@@ -356,11 +356,32 @@ void FestivalGame::defend_catalogue_init(DefendItem &it) {
 		it.aura->set_position(Vector3(0, 0.05f, 0));
 		it.model.root->add_child(it.aura);
 	}
-	if (it.kind == DefenseKind::Lantern) {
+	if (it.kind == DefenseKind::Lantern && !quiet) {
 		defend_sfx("lantern_aura"); // (placed or upgraded: its ring pulses on)
 	}
 	if (it.kind == DefenseKind::Boo) {
 		it.cd = Math::min(it.cd, 0.5f); // (ready to shout soon after it lands)
+	}
+}
+
+// Porch Lanterns: the best one in reach of each turret (every frame, and after a restored night is placed).
+void FestivalGame::defend_lantern_buffs() {
+	Defend &D = *defend_;
+	for (DefendItem &t : D.items) {
+		if (!t.turret()) {
+			continue;
+		}
+		t.buff_rate = t.buff_range = 1.0f;
+		for (const DefendItem &l : D.items) {
+			if (l.kind != DefenseKind::Lantern || l.dead) {
+				continue;
+			}
+			const LanternStats ls = lantern_stats(l.tier);
+			if (flat(l.pos, t.pos) <= ls.radius) {
+				t.buff_rate = Math::max(t.buff_rate, ls.rate);
+				t.buff_range = Math::max(t.buff_range, ls.range);
+			}
+		}
 	}
 }
 
@@ -387,23 +408,7 @@ void FestivalGame::defend_catalogue_fx(float dt) {
 			D.gumball_mesh[k] = g.build();
 		}
 	}
-	// Porch Lanterns: the best one in reach of each turret.
-	for (DefendItem &t : D.items) {
-		if (!t.turret()) {
-			continue;
-		}
-		t.buff_rate = t.buff_range = 1.0f;
-		for (const DefendItem &l : D.items) {
-			if (l.kind != DefenseKind::Lantern || l.dead) {
-				continue;
-			}
-			const LanternStats ls = lantern_stats(l.tier);
-			if (flat(l.pos, t.pos) <= ls.radius) {
-				t.buff_rate = Math::max(t.buff_rate, ls.rate);
-				t.buff_range = Math::max(t.buff_range, ls.range);
-			}
-		}
-	}
+	defend_lantern_buffs();
 	if (D.aura_mat.is_valid()) {
 		const float s = float(Time::get_singleton()->get_ticks_msec()) * 0.001f;
 		D.aura_mat->set_albedo(Color(1.0f, 0.78f, 0.4f, 0.22f + 0.1f * std::sin(s * 2.4f)));

@@ -81,6 +81,11 @@
 #include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/environment.hpp>
+#include <godot_cpp/classes/omni_light3d.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
+#include <godot_cpp/classes/sky.hpp>
+#include <godot_cpp/classes/world_environment.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/input.hpp>
@@ -89,6 +94,7 @@
 #include <godot_cpp/classes/performance.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/scene_tree_timer.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/viewport_texture.hpp>
@@ -245,10 +251,18 @@ struct FestivalGame::DefendTest {
 	Monster *mon = nullptr;
 	String shots_dir; // (the capture script; its frame count is `shot`, shared with lineup)
 	// crew, hooks
-	int goop_id = -1, barricade_id = -1, shots0 = 0, fixes0 = 0, hits0 = 0;
+	int goop_id = -1, barricade_id = -1, shots0 = 0, fixes0 = 0, hits0 = 0, stops0 = 0, bells0 = 0;
 	float cd_seen = -1.0f, ghost_min = 1e9f, trap_d0 = 0.0f;
 	bool ghost_before = false, ghost_after = false, ghost_through = false;
 	Monster *ghost = nullptr, *spider = nullptr, *mummy = nullptr, *dummy = nullptr;
+	// flow (phase 6)
+	Dictionary snap; // the snapshot a retry or a Continue must bring back
+	bool saw_warn1 = false, saw_warn2 = false, lights_out = false, dark_on = false;
+	int loose_at1 = 0, loose_at2 = 0, smoke_at1 = 0, flickers_at2 = 0, arrow_far = 0, near0 = 0, unlock_want = -1;
+	float hold_t = -1.0f;
+	String sky0, moon0; // the sky's and the moon's light before the sunrise (they must come back)
+	int kind_ids[DEFENSE_KINDS] = {}; // one of each kind (the 13-kind round trip)
+	int dead_mine = -1;
 };
 
 namespace {
@@ -388,6 +402,12 @@ void FestivalGame::defend_test_start(const String &name) {
 	if (FileAccess::file_exists(defend_test_->profile)) {
 		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_test_->profile));
 	}
+	if (defend_night_path().begins_with("user://defend_night_") && FileAccess::file_exists(defend_night_path())) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_night_path())); // (a stale night from an earlier run)
+	}
+	if (name == "flow" || name == "flowshots") {
+		defend_first_wave_ = 4; // (as --defend-wave=4: a scripted night from wave 4, not a 15-wave playthrough; a later --defend-wave= still wins)
+	}
 }
 
 // A small defender for the siege check: stands by the hall and fires at the nearest wave monster (the game's
@@ -429,6 +449,38 @@ void FestivalGame::defend_test_bot(float dt) {
 	player_->bot_input(wish, false, false, spin, fire);
 }
 
+// The summary line, nothing left behind (the test's profile and night), and quit.
+void FestivalGame::defend_test_done() {
+	DefendTest &T = *defend_test_;
+	{
+		// The sounds this run played (defend_sfx's names, sorted, with their counts): which are exercised where.
+		Array names = defend_sfx_heard_.keys();
+		names.sort();
+		String heard;
+		for (int i = 0; i < names.size(); ++i) {
+			heard += vformat("%s%s %d", i ? ", " : "", String(names[i]), int(defend_sfx_heard_[names[i]]));
+		}
+		UtilityFunctions::print(vformat("DEFEND_SFX %s: %d names: %s", T.name, int(names.size()), heard));
+	}
+	UtilityFunctions::print(vformat("DEFEND_TEST %s done: %d checks, %d failures", T.name, T.checks, T.failures));
+	Engine::get_singleton()->set_time_scale(1.0);
+	const int code = T.failures == 0 ? 0 : 1;
+	if (FileAccess::file_exists(T.profile)) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(T.profile)); // (leave nothing behind)
+	}
+	// (and the night's own save beside the profile: festival_defend_flow.cpp, defend_night_path)
+	if (defend_night_path().begins_with("user://defend_night_") && FileAccess::file_exists(defend_night_path())) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_night_path()));
+	}
+	// (a test's own --defend-profile=user://defend_profile_<name>.cfg too; never the player's profile)
+	if (defend_profile_path_.begins_with("user://defend_profile_") && FileAccess::file_exists(defend_profile_path_)) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_profile_path_));
+	}
+	delete defend_test_;
+	defend_test_ = nullptr;
+	get_tree()->quit(code);
+}
+
 void FestivalGame::defend_test_step(float dt) {
 	DefendTest &T = *defend_test_;
 	T.frames++;
@@ -442,31 +494,7 @@ void FestivalGame::defend_test_step(float dt) {
 		T.failures += ok ? 0 : 1;
 		UtilityFunctions::print("DEFEND_TEST check ", ok ? "OK   " : "FAIL ", what);
 	};
-	const auto finish = [&]() {
-		{
-			// The sounds this run played (defend_sfx's names, sorted, with their counts): which are exercised where.
-			Array names = defend_sfx_heard_.keys();
-			names.sort();
-			String heard;
-			for (int i = 0; i < names.size(); ++i) {
-				heard += vformat("%s%s %d", i ? ", " : "", String(names[i]), int(defend_sfx_heard_[names[i]]));
-			}
-			UtilityFunctions::print(vformat("DEFEND_SFX %s: %d names: %s", T.name, int(names.size()), heard));
-		}
-		UtilityFunctions::print(vformat("DEFEND_TEST %s done: %d checks, %d failures", T.name, T.checks, T.failures));
-		Engine::get_singleton()->set_time_scale(1.0);
-		const int code = T.failures == 0 ? 0 : 1;
-		if (FileAccess::file_exists(T.profile)) {
-			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(T.profile)); // (leave nothing behind)
-		}
-		// (a test's own --defend-profile=user://defend_profile_<name>.cfg too; never the player's profile)
-		if (defend_profile_path_.begins_with("user://defend_profile_") && FileAccess::file_exists(defend_profile_path_)) {
-			DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_profile_path_));
-		}
-		delete defend_test_; // (T is gone after this)
-		defend_test_ = nullptr;
-		get_tree()->quit(code);
-	};
+	const auto finish = [&]() { defend_test_done(); }; // (T is gone after this)
 	const auto arena_ready = [&]() { return defend_ && defend_->arena && T.frames > 60; };
 	const uint64_t home = WorldStreamer::area_key(0, 0);
 
@@ -2169,6 +2197,7 @@ void FestivalGame::defend_test_step(float dt) {
 					return;
 				}
 				D.ignore_player = false;
+				D.endless = true; // (phase 6: past wave 15 without stopping at the results)
 				player_->teleport(D.kid + Vector3(0, 0.4f, 0), D.kid_yaw);
 				player_->set_bot(true);
 				D.max_live = 0;
@@ -3785,16 +3814,780 @@ void FestivalGame::defend_test_step(float dt) {
 				check(!D.alarm_on && heard("hall_alarm") == T.hits0, "repaired, the alarm stops");
 				check(D.build && !D.ghost_ok && heard("def_invalid") > 0, vformat("a red ghost (%s) plays def_invalid (%d)", D.ghost_why, heard("def_invalid")));
 				defend_build_enter(false);
+				// The loss: the hall under a quarter again (the alarm on), then it falls.
+				D.hall_hp = 0.2f * D.hall_max;
+				T.phase = 5;
+				T.t0 = T.t;
+				return;
+			}
+			case 5: {
+				Defend &D = *defend_;
+				if (T.t - T.t0 < 0.5f) {
+					return;
+				}
+				const bool alarm_before = D.alarm_on;
+				T.hits0 = heard("hall_alarm");
+				T.stops0 = heard("stop_loops");
+				T.bells0 = heard("night_lost");
+				defend_hall_hit(D.hall, D.hall_max, MonsterType::Gremlin); // (it falls)
+				check(alarm_before && D.phase == Defend::LOST && heard("night_lost") == T.bells0 + 1 && heard("stop_loops") > T.stops0 && !D.alarm_on,
+						vformat("the hall falls: night_lost (%d) and stop_loops (%d, was %d) with the alarm on before (%s), off now", heard("night_lost"), heard("stop_loops"), T.stops0,
+								alarm_before ? "yes" : "no"));
+				T.stops0 = heard("stop_loops");
+				T.phase = 6;
+				T.t0 = T.t;
+				return;
+			}
+			case 6: {
+				Defend &D = *defend_;
+				if (!D.results && T.t - T.t0 < 20.0f) {
+					return;
+				}
+				check(D.results && !D.alarm_on && heard("hall_alarm") == T.hits0 && heard("stop_loops") > T.stops0,
+						vformat("the results fade up with no alarm (started %d more times) and stop_loops again (%d, was %d)", heard("hall_alarm") - T.hits0, heard("stop_loops"), T.stops0));
 				finish();
 				return;
 			}
 		}
 		return;
 	}
+	if (T.name == "flow" || T.name == "flowshots") {
+		defend_test_flow(dt);
+		return;
+	}
 	UtilityFunctions::print("DEFEND_TEST unknown test ", T.name,
-			" (plumbing, siege, map, build, look, tiers, roles, night, march, lineup, crew, hooks, helpers, catalogue, catalogue_look, busy_look, sfx)");
+			" (plumbing, siege, map, build, look, tiers, roles, night, march, lineup, crew, hooks, helpers, catalogue, catalogue_look, busy_look, sfx, flow)");
 	check(false, "a known test");
 	finish();
+}
+
+// flowshots' last shot: the title screen with the Defend card's night setup open.
+void FestivalGame::defend_test_card_shot() {
+	if (!defend_test_) {
+		return;
+	}
+	DefendTest &T = *defend_test_;
+	Ref<Image> img = get_viewport()->get_texture()->get_image();
+	const String path = T.shots_dir.path_join("flow_menu_card.png");
+	const bool ok = img.is_valid() && img->save_png(path) == OK;
+	++T.checks;
+	T.failures += ok ? 0 : 1;
+	UtilityFunctions::print("DEFEND_TEST check ", ok ? "OK   " : "FAIL ", "saved ", path);
+	defend_test_done();
+}
+
+// ---------------------------------------------------------------- flow (phase 6)
+//   flow       a scripted night from wave 4 (as --defend-wave=4): the difficulty multipliers and the stars rules as
+//              numbers; a build (three defenses, one at tier 3, one in the kit, two helpers with roles, Reinforce,
+//              Bunk Beds, a Hero upgrade, a hurt hall); wave 4 cleared and wave 5's setup snapshot and save (the file
+//              equal to the snapshot); the warnings on wave 5 (the first hit's flash, the edge arrow with the hall
+//              behind the camera, far and near hits, below half: loose shutters and smoke, below a quarter: the
+//              lights flicker); the loss sequence (lights out, the party) reaching the results (1 star: wave 5 was
+//              reached); Try this wave again restoring the snapshot exactly; wave 15 won from there (the sunrise,
+//              the results with Keep going, 2 stars at most after the retry, the save gone, the profile's best
+//              wave and first win written and read back), Keep going to wave 16 (Endless) and its save; Continue
+//              bringing that back exactly; new nights on Cozy (hall x2, budget x0.75) and Nightmare (x1.3, open
+//              after the win) with the "New at the hall" toast.
+//   flowshots  not a check: the capture batch (windowed, tools/godot_bg.ps1, --shots-dir=<dir>): the hall at low
+//              HP, the loss's results screen, the menu card's night setup with its difficulty.
+void FestivalGame::defend_test_flow(float dt) {
+	DefendTest &T = *defend_test_;
+	const auto check = [&](bool ok, const String &what) {
+		++T.checks;
+		T.failures += ok ? 0 : 1;
+		UtilityFunctions::print("DEFEND_TEST check ", ok ? "OK   " : "FAIL ", what);
+	};
+	const auto arena_ready = [&]() { return defend_ && defend_->arena && T.frames > 60; };
+	const auto put = [&](DefenseKind kind, const Vector3 &want, float yaw) {
+		Vector3 at;
+		String why;
+		bool slid = false;
+		if (!defend_validate(int(kind), want, yaw, true, at, why, slid)) {
+			at = want;
+			at.y = defend_surface(want.x, want.z, want.y);
+		}
+		DefendKitItem k;
+		k.kind = kind;
+		k.tier = 1;
+		k.spent = defense_def(kind).cost;
+		DefendItem *it = defend_place(k, at, yaw);
+		return it ? it->id : -1;
+	};
+	// Every monster out popped at once (the waves go by quickly; a split's halves next frame).
+	const auto pop_all = [&]() {
+		for (Monster *m : std::vector<Monster *>(defend_->alive)) {
+			if (m->target_alive()) {
+				m->take_hit(1e6f, defend_->hall);
+			}
+		}
+	};
+	// Two night states the same, key by key (what differs is printed).
+	const auto same = [&](const Dictionary &want, const Dictionary &got, const String &what) {
+		const String a = UtilityFunctions::var_to_str(want), b = UtilityFunctions::var_to_str(got);
+		if (a != b) {
+			const Array keys = want.keys();
+			for (int64_t i = 0; i < keys.size(); ++i) {
+				const String wa = UtilityFunctions::var_to_str(want[keys[i]]), ga = UtilityFunctions::var_to_str(got.get(keys[i], Variant()));
+				if (wa != ga) {
+					UtilityFunctions::print("DEFEND_TEST   differs: ", keys[i], " want ", wa, " got ", ga);
+				}
+			}
+		}
+		check(a == b, what);
+	};
+	const auto hud_text = [&](const char *node) {
+		Object *o = hud_ ? Object::cast_to<Object>(hud_->get(node)) : nullptr;
+		return o ? String(o->get("text")) : String();
+	};
+	const auto menu_kind = [&]() { return hud_ ? String(hud_->get("_menu_kind")) : String(); };
+	// The sky's four colours and the moon's light, as text.
+	const auto sky_now = [&]() {
+		String s;
+		const Ref<ShaderMaterial> sky = env_ && env_->get_environment().is_valid() && env_->get_environment()->get_sky().is_valid() ? Ref<ShaderMaterial>(env_->get_environment()->get_sky()->get_material())
+																										: Ref<ShaderMaterial>();
+		for (const char *p : { "zenith", "horizon", "cloud_dark", "cloud_light" }) {
+			s += UtilityFunctions::var_to_str(sky.is_valid() ? sky->get_shader_parameter(p) : Variant()) + " ";
+		}
+		return s;
+	};
+	const auto moon_now = [&]() { return moon_ ? vformat("%s %.4f", Variant(moon_->get_color()), float(moon_->get_param(Light3D::PARAM_ENERGY))) : String(); };
+	// A button on the HUD's open menu, by its text.
+	const auto hud_button = [&](const String &text) -> Object * {
+		Node *menu = hud_ ? Object::cast_to<Node>(Object::cast_to<Object>(hud_->get("_menu"))) : nullptr;
+		if (!menu) {
+			return nullptr;
+		}
+		const TypedArray<Node> all = menu->find_children("*", "Button", true, false);
+		for (int64_t i = 0; i < all.size(); ++i) {
+			Object *b = all[i];
+			if (String(b->get("text")) == text) {
+				return b;
+			}
+		}
+		return nullptr;
+	};
+	const auto profile = [&]() {
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		cfg->load(defend_profile_file());
+		return cfg;
+	};
+	T.phase_t += dt;
+	const bool shots = T.name == "flowshots";
+	const auto shoot = [&](const char *name) {
+		Ref<Image> img = get_viewport()->get_texture()->get_image();
+		const String path = T.shots_dir.path_join(name);
+		check(img.is_valid() && img->save_png(path) == OK, String("saved ") + path);
+	};
+
+	if (shots) {
+		// ---- the capture batch: the hall at low HP (orange going red, shutters loose, smoke), the results, the card.
+		switch (T.phase) {
+			case 0: {
+				if (!arena_ready()) {
+					return;
+				}
+				const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+				for (int64_t i = 0; i < args.size(); ++i) {
+					if (args[i].begins_with("--shots-dir=")) {
+						T.shots_dir = args[i].substr(12);
+					}
+				}
+				Defend &D = *defend_;
+				D.ignore_player = true;
+				D.hall_hp = D.hall_max * 0.2f; // below a quarter: red, every shutter loose, smoke, the flicker
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				// The kid pinned in the forecourt, off to the east side, looking back at the hall's east end.
+				const Vector3 k = D.hall + D.fwd * 21.0f + right * 19.0f;
+				const Vector3 to = D.hall - k;
+				player_->teleport(Vector3(k.x, streamer_->ground(k.x, k.z) + 0.3f, k.z), std::atan2(to.x, to.z));
+				player_->set_input_enabled(false);
+				camera_->face_direction(Vector3(to.x, 0, to.z).normalized());
+				camera_->snap();
+				defend_start_wave(true);
+				T.phase = 1;
+				T.phase_t = 0.0f;
+				return;
+			}
+			case 1: {
+				Defend &D = *defend_;
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const Vector3 k = D.hall + D.fwd * 21.0f + right * 19.0f;
+				camera_->face_direction(Vector3(D.hall.x - k.x, 0, D.hall.z - k.z).normalized());
+				D.invulnerable = true;
+				Engine::get_singleton()->set_time_scale(D.since_hit < 3.0f ? 1.0f : 3.0f); // (quickly until they reach it)
+				if (T.phase_t > 3.0f && D.since_hit < 1.0f && D.flicker_v > 0.5f && D.smoke_puffs > 6) {
+					shoot("flow_low_hp_hall.png");
+					Engine::get_singleton()->set_time_scale(1.0);
+					D.invulnerable = false;
+					D.hall_hp = 2.0f;
+					T.phase = 2;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 120.0f) {
+					check(false, "the monsters reached the hall for the low-HP shot");
+					defend_test_done();
+				}
+				return;
+			}
+			case 2: {
+				Defend &D = *defend_;
+				if (D.results && D.timer > 6.8f) { // (the panel faded up, the stars popped in)
+					shoot("flow_results_lost.png");
+					// The card: back to the title screen, the Defend card's night setup open (a win on the profile, so
+					// Nightmare and Endless show unlocked, and a saved night to continue).
+					D.profile_won = true;
+					D.best_by[1] = 12;
+					D.stars_by[1] = 2;
+					defend_save_profile();
+					on_defend_choice("main_menu");
+					// (the frame loop does not step tests under the title screen: timers open the card and shoot it)
+					get_tree()->create_timer(1.5)->connect("timeout", Callable(hud_, "_defend_menu"));
+					get_tree()->create_timer(3.0)->connect("timeout", callable_mp(this, &FestivalGame::defend_test_card_shot));
+					T.phase = 3;
+					T.phase_t = 0.0f;
+				} else if (T.phase_t > 60.0f) {
+					check(false, "the results came up");
+					defend_test_done();
+				}
+				return;
+			}
+			case 3:
+				return; // (defend_test_card_shot)
+		}
+		return;
+	}
+
+	switch (T.phase) {
+		case 0: { // the numbers, then the build in wave 4's setup
+			if (!arena_ready()) {
+				if (T.t > 40.0f) {
+					check(false, "the arena loaded");
+					defend_test_done();
+				}
+				return;
+			}
+			Defend &D = *defend_;
+			check(defend_difficulty_hall(0) == 2.0f && defend_difficulty_hall(1) == 1.0f && defend_difficulty_hall(2) == 1.0f, "the hall's hit points: Cozy x2, Spooky and Nightmare x1");
+			check(defend_difficulty_budget(0) == 0.75f && defend_difficulty_budget(1) == 1.0f && defend_difficulty_budget(2) == 1.3f, "the budget: Cozy x0.75, Spooky x1, Nightmare x1.3");
+			bool budgets = true;
+			String line;
+			for (int w : { 2, 4, 8, 12, 15 }) {
+				const DefendWavePlan c = defend_plan_wave(w, 12, D.seed, 3, 0.75f), s = defend_plan_wave(w, 12, D.seed, 3, 1.0f), n = defend_plan_wave(w, 12, D.seed, 3, 1.3f),
+									 plain = defend_plan_wave(w, 12, D.seed, 3);
+				budgets = budgets && c.budget == int(std::floor(defend_wave_budget(w) * 0.75f)) && n.budget == int(std::floor(defend_wave_budget(w) * 1.3f)) &&
+						s.budget == plain.budget && s.monsters == plain.monsters && s.groups.size() == plain.groups.size() && c.monsters < s.monsters && n.monsters > s.monsters;
+				line += vformat(" %d: %d/%d/%d", w, c.budget, s.budget, n.budget);
+			}
+			check(budgets, "the wave plans follow the budget (Cozy / Spooky / Nightmare):" + line);
+			// Section 12's stars.
+			check(defend_stars(4, false, 1.0f, false) == 0 && defend_stars(5, false, 0.1f, false) == 1 && defend_stars(14, false, 1.0f, false) == 1, "1 star for reaching wave 5 (none before)");
+			check(defend_stars(15, true, 0.3f, false) == 2 && defend_stars(15, true, 0.5f, false) == 3 && defend_stars(15, true, 0.49f, false) == 2, "2 for clearing wave 15, 3 with the hall never below half");
+			check(defend_stars(15, true, 0.9f, true) == 2 && defend_stars(15, true, 0.2f, true) == 2 && defend_stars(7, false, 1.0f, true) == 1, "a retry caps the night at 2 stars");
+			check(D.wave == 4 && D.difficulty == 1 && D.hall_max == DEFEND_HALL_HP && D.hall_hp == DEFEND_HALL_HP, vformat("Spooky by default: wave %d, hall %.0f/%.0f", D.wave, D.hall_hp, D.hall_max));
+			check(D.next_ok && D.next.budget == int(std::floor(defend_wave_budget(4))), vformat("wave 4's preview has the written budget (%d)", D.next.budget));
+			Dictionary saved;
+			check(D.snapshots == 1 && defend_load_night(saved) && int(saved.get("wave", 0)) == 4, vformat("wave 4's setup: snapshot and save (%s)", defend_night_path()));
+			check(!defend_night_path().contains("/saves/") && save_state().is_empty(), "the night's save is its own file, never a game slot (save_state still empty)");
+			const String hint = hud_text("_hint"), shop = hud_text("_shop_hint");
+			check(hint.contains("Interact") && hint.contains("Build") && hint.contains("Whistle") && hint.contains("Hall menu") && !hint.contains("Car ") && !hint.contains("Shop "),
+					"the controls line: Interact, Build, Whistle, Hall menu (no car, no shop): \"" + hint + "\"");
+			check(shop.begins_with("Hall menu"), "the candy counter's hint names the hall menu: \"" + shop + "\"");
+			check(hud_text("_defend_wave") == "Wave 4 of 15", "the HUD: \"" + hud_text("_defend_wave") + "\"");
+			check(hud_text("_defend_left").begins_with("Monsters left: ") && hud_text("_defend_left") == vformat("Monsters left: %d", D.next.monsters),
+					"monsters left (setup: the wave's count): \"" + hud_text("_defend_left") + "\"");
+			check(!D.hall_lights.empty(), vformat("the hall's own lights found (%d)", int(D.hall_lights.size())));
+			check(D.shutters.size() == 16 && D.dark_panes && D.flash_panes, vformat("the hall's overlay: %d shutters, the dark and bright panes", int(D.shutters.size())));
+			T.sky0 = sky_now();
+			T.moon0 = moon_now();
+			// The build: three defenses (the Blaster to tier III, the trap to II), one more in the kit, two helpers.
+			wallet_ = 5000;
+			const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+			const float face = std::atan2(D.fwd.x, D.fwd.z);
+			T.blaster_id = put(DefenseKind::Blaster, D.hall + D.fwd * 13.0f + right * 5.0f, face);
+			T.trap_id = put(DefenseKind::SnapTrap, D.hall + D.fwd * 15.0f - right * 4.0f, face);
+			T.barricade_id = put(DefenseKind::Barricade, D.hall + D.fwd * 17.0f + right * 9.0f, face + 0.4f);
+			defend_upgrade(T.blaster_id);
+			defend_upgrade(T.blaster_id);
+			defend_upgrade(T.trap_id);
+			defend_purchase(vformat("def:%d", int(DefenseKind::Blaster)));
+			defend_purchase("hall:reinforce");
+			defend_purchase("hall:bunk");
+			defend_purchase("hero:fire");
+			if (hud_) {
+				hud_->call("_close_menu", false); // (each purchase refreshes the menu: shut it again)
+			}
+			menu_open_ = false;
+			D.menu = false;
+			player_->set_input_enabled(true);
+			String why;
+			check(D.hire("dragon_kid", &why) && D.hire("kid_cat", &why), "two helpers hired " + why);
+			D.hall_hp = 333.0f;
+			const DefendItem *bl = D.item(T.blaster_id);
+			check(bl && bl->tier == 3 && D.item(T.trap_id) && D.item(T.trap_id)->tier == 2 && D.item(T.barricade_id) && D.kit.size() == 1 && D.hall_max == DEFEND_HALL_HP + 100.0f &&
+							D.bunk == 1 && up_.fire == 1,
+					"the build: Blaster III, Snap Trap II, a barricade, a Blaster in the kit, Reinforce, Bunk Beds, Hotter Flames");
+			T.phase = 1;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 1: { // the helpers out of the door and at work; then wave 4
+			Defend &D = *defend_;
+			bool out = D.helpers.size() == 2;
+			for (const DefendHelper &H : D.helpers) {
+				out = out && H.mode != DefendHelper::OUT;
+			}
+			if (!out && T.phase_t < 15.0f) {
+				return;
+			}
+			D.set_role(0, HELPER_CREW);
+			D.set_role(1, HELPER_COLLECT);
+			defend_start_wave(true);
+			Engine::get_singleton()->set_time_scale(4.0);
+			T.phase = 2;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 2: { // wave 4 popped as it comes; wave 5's setup: the snapshot and the save
+			Defend &D = *defend_;
+			pop_all();
+			if (!(D.phase == Defend::SETUP && D.wave == 5)) {
+				if (T.phase_t > 200.0f) {
+					check(false, "wave 4 cleared");
+					defend_test_done();
+				}
+				return;
+			}
+			Engine::get_singleton()->set_time_scale(1.0);
+			check(D.snapshots == 2 && int(D.snapshot.get("wave", 0)) == 5 && int(D.snapshot.get("wallet", -1)) == wallet_, vformat("wave 5's setup took a snapshot (%d so far)", D.snapshots));
+			Dictionary saved;
+			check(defend_load_night(saved), "and saved the night");
+			same(D.snapshot, saved, "the saved night is the snapshot, exactly");
+			const Array items = D.snapshot.get("items", Array()), helpers = D.snapshot.get("helpers", Array());
+			check(items.size() == 3 && helpers.size() == 2 && int(Dictionary(helpers[0]).get("role", -1)) == HELPER_CREW && int(Dictionary(helpers[1]).get("role", -1)) == HELPER_COLLECT,
+					vformat("it holds the defenses (%d) and the helpers with their roles (%d)", int(items.size()), int(helpers.size())));
+			const Ref<ConfigFile> cfg = profile();
+			check(int(cfg->get_value("profile", "waves_cleared_total", -1)) == 1 && int(cfg->get_value("profile", "best_wave_spooky", -1)) == 4 && D.waves_total == 1,
+					"the profile counts the cleared wave and the best wave on Spooky (4)");
+			// (one toast for each of waves 4 and 5 that unlocks something: the night began at 4's setup)
+			int want_toasts = 0, unlocks5 = 0;
+			for (int w : { 4, 5 }) {
+				int n = 0;
+				for (int k = 0; k < DEFENSE_KINDS; ++k) {
+					n += defense_def(DefenseKind(k)).unlock == w ? 1 : 0;
+				}
+				want_toasts += n > 0 ? 1 : 0;
+				unlocks5 = w == 5 ? n : unlocks5;
+			}
+			check(D.unlock_toasts == want_toasts, vformat("\"New at the hall\" when a wave unlocks a defense (%d unlock on wave 5; %d toasts)", unlocks5, D.unlock_toasts));
+			T.snap = D.snapshot.duplicate(true);
+			// Things change after the snapshot (a sale, candy spent), then wave 5 marches on a hurt hall, unseen.
+			defend_sell(T.barricade_id);
+			wallet_ -= 100;
+			D.ignore_player = true;
+			D.hall_hp = D.hall_max * 0.3f; // below half
+			player_->teleport(D.hall + D.fwd * 34.0f + Vector3(0, 0.6f, 0), std::atan2(D.fwd.x, D.fwd.z)); // far out, facing away
+			camera_->face_direction(D.fwd);
+			camera_->snap();
+			defend_start_wave(true);
+			Engine::get_singleton()->set_time_scale(4.0);
+			T.phase = 3;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 3: { // the warnings, down to the loss
+			Defend &D = *defend_;
+			if (D.far_hits < 3) {
+				camera_->face_direction(D.fwd); // (the hall behind the camera: the edge arrow)
+			}
+			if (D.far_hits >= 3 && T.near0 == 0) {
+				T.arrow_far = D.arrow_seen;
+				T.near0 = 1;
+				player_->teleport(D.hall + D.fwd * 12.0f + Vector3(0, 0.6f, 0), std::atan2(-D.fwd.x, -D.fwd.z)); // close, facing the hall
+				camera_->face_direction(-D.fwd);
+				camera_->snap();
+			}
+			if (D.warn == 1 && D.phase == Defend::WAVE) {
+				T.saw_warn1 = true;
+				T.loose_at1 = Math::max(T.loose_at1, D.loose_most);
+				T.smoke_at1 = D.smoke_puffs;
+			}
+			if (D.warn == 2 && D.phase == Defend::WAVE) {
+				if (!T.saw_warn2) {
+					T.saw_warn2 = true;
+					T.hold_t = 8.0f; // (held below a quarter a while: the flicker's dips are random)
+				}
+				D.invulnerable = T.hold_t > 0.0f;
+				T.hold_t -= dt;
+				T.loose_at2 = Math::max(T.loose_at2, D.loose_most);
+				T.flickers_at2 = D.flickers;
+				T.dark_on = T.dark_on || (D.dark_panes && D.dark_panes->is_visible());
+			}
+			if (D.phase == Defend::LOST) {
+				Engine::get_singleton()->set_time_scale(1.0);
+				check(D.first_flashes >= 1, vformat("the first hit of the wave flashed the bar and the windows (%d)", D.first_flashes));
+				check(T.arrow_far > 0 && D.far_hits >= 3, vformat("hit with the hall behind the camera: the edge arrow (%d frames, %d far hits)", T.arrow_far, D.far_hits));
+				check(D.near_hits > 0, vformat("hit with the kid within 25 m: the bar shakes (%d near hits)", D.near_hits));
+				check(T.saw_warn1 && T.loose_at1 >= 8 && T.smoke_at1 > 0, vformat("below half: orange, %d shutters loose, %d smoke puffs", T.loose_at1, T.smoke_at1));
+				check(T.saw_warn2 && T.loose_at2 == 16 && T.flickers_at2 > 0 && T.dark_on, vformat("below a quarter: red, every shutter loose, the lights flicker (%d dips)", T.flickers_at2));
+				check(D.siege.party, "the hall fell: the monsters party");
+				T.phase = 4;
+				T.phase_t = 0.0f;
+			} else if (T.phase_t > 240.0f) {
+				check(false, "the hall fell on wave 5");
+				defend_test_done();
+			}
+			return;
+		}
+		case 4: { // the loss sequence: lights out, then the results
+			Defend &D = *defend_;
+			if (T.phase_t > 1.0f && !T.lights_out) {
+				T.lights_out = true;
+				float energy = 0.0f;
+				for (const ObjectID &id : D.hall_lights) {
+					if (OmniLight3D *o = Object::cast_to<OmniLight3D>(ObjectDB::get_instance(id))) {
+						energy += float(o->get_param(Light3D::PARAM_ENERGY));
+					}
+				}
+				check(D.warn == 3 && energy == 0.0f && D.dark_panes->is_visible() && !D.results, "the hall's lights are out (and the results are not up yet)");
+			}
+			if (!D.results) {
+				if (T.phase_t > 15.0f) {
+					check(false, "the loss reached the results");
+					defend_test_done();
+				}
+				return;
+			}
+			const Dictionary r = D.results_data;
+			check(menu_kind() == "results" && menu_open_, vformat("the loss sequence reached the results screen after %.1f s", D.timer));
+			check(String(r.get("title", "")) == "The monsters are throwing a party in Town Hall.", "\"" + String(r.get("title", "")) + "\"");
+			const Array opts = r.get("options", Array());
+			String ids;
+			for (int64_t i = 0; i < opts.size(); ++i) {
+				ids += String(Array(opts[i])[0]) + " ";
+			}
+			check(ids == "retry_wave new_night main_menu ", "its choices: Try this wave again, New night, Main menu (" + ids + ")");
+			check(int(r.get("stars", -1)) == 1 && int(r.get("waves", -1)) == 1 && int(r.get("hall", -1)) == 0 && int(r.get("popped", 0)) > 0 && int(r.get("candy", 0)) > 0,
+					vformat("results: %d waves cleared, hall %d, candy %d, %d popped, %d stars (wave 5 reached)", int(r.get("waves", 0)), int(r.get("hall", 0)), int(r.get("candy", 0)), int(r.get("popped", 0)), int(r.get("stars", 0))));
+			const Ref<ConfigFile> cfg = profile();
+			check(int(cfg->get_value("profile", "stars_spooky", -1)) == 1 && int(cfg->get_value("profile", "waves_cleared_total", -1)) == 1, "the profile keeps the night's star, and the wave total");
+			Dictionary saved;
+			check(defend_load_night(saved) && bool(saved.get("retried", false)) && int(saved.get("wave", 0)) == 5, "the save is still there (Continue), marked as a retry");
+			// The player's own way: the results panel's button (hud.gd's defend_choice signal to the game).
+			Object *retry = hud_button("Try this wave again");
+			check(retry != nullptr, "the results panel has its Try this wave again button");
+			if (retry) {
+				retry->emit_signal("pressed");
+			} else {
+				on_defend_choice("retry_wave");
+			}
+			check(defend_restart_ && !menu_open_ && menu_kind() != "results", "pressing it closes the results and starts the retry");
+			T.frames = 0;
+			T.phase = 5;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 5: { // Try this wave again: the snapshot back, exactly
+			if (!arena_ready() || !defend_->restored) {
+				if (T.phase_t > 40.0f) {
+					check(false, "the retry's arena loaded");
+					defend_test_done();
+				}
+				return;
+			}
+			Defend &D = *defend_;
+			Dictionary want = T.snap.duplicate(true);
+			want["retried"] = true;
+			same(want, D.snapshot, "Try this wave again restores wave 5's snapshot exactly");
+			const DefendItem *bl = D.item(T.blaster_id);
+			check(D.wave == 5 && D.phase == Defend::SETUP && wallet_ == int(T.snap["wallet"]) && D.hall_hp == float(T.snap["hall_hp"]) && D.hall_max == DEFEND_HALL_HP + 100.0f,
+					vformat("wave 5's setup, wallet %d, hall %.0f/%.0f", wallet_, D.hall_hp, D.hall_max));
+			check(D.items.size() == 3 && bl && bl->tier == 3 && D.item(T.trap_id) && D.item(T.trap_id)->tier == 2 && D.item(T.barricade_id) && D.kit.size() == 1,
+					"the defenses at their tiers (the sold barricade back), the kit");
+			check(D.helpers.size() == 2 && D.helpers[0].costume == "dragon_kid" && D.helpers[0].role == HELPER_CREW && D.helpers[1].costume == "kid_cat" && D.helpers[1].role == HELPER_COLLECT,
+					"the helpers and their roles");
+			check(up_.fire == 1 && D.reinforce == 1 && D.bunk == 1 && D.retried && D.waves_total == 1, "the upgrades; the retry noted; the profile's total not rolled back");
+			// Win from here: wave 15, popped as it comes.
+			D.wave = 15;
+			D.ignore_player = true;
+			defend_start_wave(true);
+			Engine::get_singleton()->set_time_scale(4.0);
+			T.phase = 6;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 6: { // the win: the sunrise, then the results
+			Defend &D = *defend_;
+			pop_all();
+			if (!D.results) {
+				if (T.phase_t > 300.0f) {
+					check(false, "wave 15 won the night");
+					defend_test_done();
+				}
+				return;
+			}
+			Engine::get_singleton()->set_time_scale(1.0);
+			const Dictionary r = D.results_data;
+			check(D.phase == Defend::WON && D.won && bool(r.get("won", false)) && menu_kind() == "results", "wave 15 cleared: the night is won, the results");
+			const Ref<ShaderMaterial> sky = env_ && env_->get_environment().is_valid() && env_->get_environment()->get_sky().is_valid() ? Ref<ShaderMaterial>(env_->get_environment()->get_sky()->get_material())
+																											: Ref<ShaderMaterial>();
+			check(D.sun > 0.9f && sky.is_valid() && sky->get_shader_parameter("horizon").get_type() != Variant::NIL, vformat("the sunrise (the sky warmed: %.2f)", D.sun));
+			const Array opts = r.get("options", Array());
+			String ids;
+			for (int64_t i = 0; i < opts.size(); ++i) {
+				ids += String(Array(opts[i])[0]) + " ";
+			}
+			check(ids == "endless retry_night main_menu ", "its choices: Keep going, Retry night, Main menu (" + ids + ")");
+			check(int(r.get("stars", -1)) == 2, vformat("2 stars: won, but a wave was tried again (%d)", int(r.get("stars", -1))));
+			Dictionary saved;
+			check(!defend_load_night(saved), "the night is over: no save to continue");
+			const Ref<ConfigFile> cfg = profile();
+			check(bool(cfg->get_value("profile", "won", false)) && int(cfg->get_value("profile", "best_wave_spooky", 0)) == 15 && int(cfg->get_value("profile", "stars_spooky", 0)) == 2 &&
+							int(cfg->get_value("profile", "best_wave", 0)) == 15 && int(cfg->get_value("profile", "waves_cleared_total", 0)) == 2,
+					"the profile: the first win, best wave 15 and 2 stars on Spooky, every cleared wave counted");
+			const Dictionary info = defend_menu_info();
+			check(bool(info.get("won", false)) && int(Array(info.get("best", Array()))[1]) == 15, "the menu card reads it back: Endless and Nightmare open");
+			on_defend_choice("endless");
+			T.phase = 7;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 7: { // Keep going: wave 16, Endless, saved
+			Defend &D = *defend_;
+			if (T.phase_t < 0.3f) {
+				return;
+			}
+			check(D.phase == Defend::SETUP && D.wave == 16 && D.endless && !menu_open_, "Keep going: wave 16's setup, Endless");
+			check(hud_text("_defend_wave") == "Wave 16 (Endless)", "the HUD: \"" + hud_text("_defend_wave") + "\"");
+			Dictionary saved;
+			check(defend_load_night(saved) && int(saved.get("wave", 0)) == 16 && bool(saved.get("endless", false)), "wave 16's setup saved the night again");
+			T.snap = D.snapshot.duplicate(true);
+			on_defend_start("continue", 1);
+			T.frames = 0;
+			T.phase = 8;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 8: { // Continue: the saved night back, exactly
+			if (!arena_ready()) {
+				return;
+			}
+			Defend &D = *defend_;
+			same(T.snap, D.snapshot, "Continue brings the saved night back exactly (wave 16, Endless)");
+			check(D.restored && D.wave == 16 && D.endless && D.items.size() == 3 && D.helpers.size() == 2, "wave 16, the defenses and the helpers");
+			// A sprung trap and a wrapped turret stay that way through a save and a Continue (no free fixes).
+			if (DefendItem *trap = D.item(T.trap_id)) {
+				trap->trap = DefendItem::SPRUNG;
+				trap->trap_t = 1.0f;
+			}
+			if (DefendItem *bl = D.item(T.blaster_id)) {
+				defend_wrap(*bl, -1.0f);
+			}
+			// The other ten kinds beside them (one of each of the 13 in all), each with the state it can carry: a
+			// worn Taffy Patch, a burning Pumpkin Mine (and a used one, gone), a chewed Scarecrow Decoy, a Boing Pad
+			// recharging, a Boo Balloon between shouts, a gummed Mortar, a Moonbeam under a boss's timed wrap, and a
+			// Porch Lantern beside the Spark Coil (its buff is worked out again, never saved).
+			{
+				const Vector3 right(D.fwd.z, 0.0f, -D.fwd.x);
+				const float face = std::atan2(D.fwd.x, D.fwd.z);
+				const auto at = [&](float f, float r) { return D.hall + D.fwd * f + right * r; };
+				for (int &k : T.kind_ids) {
+					k = -1;
+				}
+				T.kind_ids[int(DefenseKind::Blaster)] = T.blaster_id;
+				T.kind_ids[int(DefenseKind::SnapTrap)] = T.trap_id;
+				T.kind_ids[int(DefenseKind::Barricade)] = T.barricade_id;
+				const struct {
+					DefenseKind kind;
+					float f, r;
+				} more[] = { { DefenseKind::Goop, 21.0f, 11.0f }, { DefenseKind::Spark, 22.0f, -9.0f }, { DefenseKind::Lantern, 22.0f, -5.0f }, { DefenseKind::Mortar, 26.0f, 9.0f },
+					{ DefenseKind::Moonbeam, 27.0f, -13.0f }, { DefenseKind::Taffy, 19.0f, 1.0f }, { DefenseKind::Boing, 24.0f, 2.5f }, { DefenseKind::Mine, 28.0f, -2.0f },
+					{ DefenseKind::Decoy, 31.0f, 8.0f }, { DefenseKind::Boo, 31.0f, -8.0f } };
+				for (const auto &m : more) {
+					T.kind_ids[int(m.kind)] = put(m.kind, at(m.f, m.r), face);
+				}
+				T.dead_mine = put(DefenseKind::Mine, at(28.0f, 4.0f), face);
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Taffy)])) {
+					it->uses = 5;
+				}
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Mine)])) {
+					it->trap = DefendItem::CLICK; // (lit)
+					it->trap_t = 0.3f;
+				}
+				if (DefendItem *it = D.item(T.dead_mine)) {
+					it->dead = true; // (used: gone at the next step, never saved)
+				}
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Decoy)])) {
+					it->hp = 17.0f;
+				}
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Boing)])) {
+					it->cd = boing_stats(1).recharge * 0.5f;
+				}
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Boo)])) {
+					it->cd = 4.0f;
+				}
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Mortar)])) {
+					it->gum_t = 6.0f;
+				}
+				if (DefendItem *it = D.item(T.kind_ids[int(DefenseKind::Moonbeam)])) {
+					defend_wrap(*it, 50.0f);
+				}
+			}
+			T.snap = defend_state();
+			{
+				// Every kind written down with what it carries.
+				const Array items = T.snap.get("items", Array());
+				std::map<int, Dictionary> by_id;
+				bool kinds[DEFENSE_KINDS] = {};
+				for (int64_t i = 0; i < items.size(); ++i) {
+					const Dictionary e = items[i];
+					by_id[int(e.get("id", -1))] = e;
+					const int k = int(e.get("kind", -1));
+					if (k >= 0 && k < DEFENSE_KINDS) {
+						kinds[k] = true;
+					}
+				}
+				int distinct = 0, placed = 0;
+				for (int k = 0; k < DEFENSE_KINDS; ++k) {
+					distinct += kinds[k] ? 1 : 0;
+					placed += T.kind_ids[k] > 0 ? 1 : 0;
+				}
+				const auto entry = [&](DefenseKind k) { return by_id.count(T.kind_ids[int(k)]) ? by_id[T.kind_ids[int(k)]] : Dictionary(); };
+				check(placed == DEFENSE_KINDS && distinct == DEFENSE_KINDS && items.size() == DEFENSE_KINDS && !by_id.count(T.dead_mine),
+						vformat("the snapshot holds one of each of the %d kinds (%d items, %d kinds; the used mine left out)", DEFENSE_KINDS, int(items.size()), distinct));
+				check(int(entry(DefenseKind::Taffy).get("uses", -1)) == 5 && entry(DefenseKind::Mine).has("fuse") && float(entry(DefenseKind::Decoy).get("hp", -1.0f)) == 17.0f &&
+								entry(DefenseKind::Boing).has("cd") && entry(DefenseKind::Boo).has("cd") && entry(DefenseKind::Mortar).has("gum") &&
+								float(entry(DefenseKind::Moonbeam).get("wrap", 0.0f)) == 50.0f && bool(entry(DefenseKind::SnapTrap).get("sprung", false)) &&
+								float(entry(DefenseKind::Blaster).get("wrap", 0.0f)) == -1.0f && entry(DefenseKind::Barricade).has("hp"),
+						"and what each carries: taffy wear, a lit fuse, the decoy's HP, the Boing and Boo timers, goo, both wraps, the sprung trap, the barricade's HP");
+			}
+			// A save from another format is refused (no Continue on the card), and the night's own save is kept.
+			{
+				Dictionary other = T.snap.duplicate(true);
+				other["version"] = int(T.snap.get("version", 0)) + 1;
+				defend_save_night(other);
+				Dictionary got;
+				check(!defend_load_night(got) && !defend_menu_info().has("save"), "a night saved in another format is refused (no Continue)");
+			}
+			defend_save_night(T.snap);
+			on_defend_start("continue", 1);
+			T.frames = 0;
+			T.phase = 11;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 11: {
+			if (!arena_ready()) {
+				return;
+			}
+			Defend &D = *defend_;
+			same(T.snap, D.snapshot, "all 13 kinds come back as they were (a sprung trap, wraps, goo, wear, a lit fuse, the timers, the decoy's HP)");
+			check(D.item(T.trap_id) && D.item(T.trap_id)->trap == DefendItem::SPRUNG && D.item(T.blaster_id) && D.item(T.blaster_id)->wrapped, "(the trap still sprung, the Blaster still wrapped)");
+			{
+				// The ones that stand still (the timers have run on since: compared through the snapshot above).
+				const DefendItem *taffy = D.item(T.kind_ids[int(DefenseKind::Taffy)]), *decoy = D.item(T.kind_ids[int(DefenseKind::Decoy)]);
+				const DefendItem *spark = D.item(T.kind_ids[int(DefenseKind::Spark)]), *lantern = D.item(T.kind_ids[int(DefenseKind::Lantern)]);
+				const DefendItem *moon = D.item(T.kind_ids[int(DefenseKind::Moonbeam)]);
+				const float reach = spark && lantern ? flat_distance_xz(spark->pos, lantern->pos) : -1.0f;
+				check(taffy && taffy->uses == 5 && decoy && decoy->hp == 17.0f && moon && moon->wrapped && !D.item(T.dead_mine),
+						"(the taffy still worn, the decoy still chewed, the Moonbeam still wrapped, the used mine still gone)");
+				check(spark && lantern && reach <= lantern_stats(lantern->tier).radius && spark->buff_rate == lantern_stats(lantern->tier).rate,
+						vformat("the Porch Lantern %.1f m off buffs the Spark Coil again (x%.2f)", reach, spark ? spark->buff_rate : 0.0f));
+			}
+			{
+				// Section 11's "New at the hall": every later defense named once, on its own wave.
+				int named[DEFENSE_KINDS] = {};
+				for (int w = 2; w <= DEFEND_NIGHT_WAVES; ++w) {
+					const String names = defend_unlock_names(w);
+					for (int k = 0; k < DEFENSE_KINDS; ++k) {
+						const DefenseDef &def = defense_def(DefenseKind(k));
+						named[k] += names.contains(def.name) ? 1 : 0;
+						if (names.contains(def.name) && def.unlock != w) {
+							named[k] += 100; // (named on the wrong wave)
+						}
+					}
+				}
+				int later = 0, once = 0;
+				for (int k = 0; k < DEFENSE_KINDS; ++k) {
+					if (defense_def(DefenseKind(k)).unlock > 1) {
+						later++;
+						once += named[k] == 1 ? 1 : 0;
+					}
+				}
+				check(later == DEFENSE_KINDS - 3 && once == later,
+						vformat("\"New at the hall\" names each of the %d later defenses once, on its unlock wave (%d)", later, once));
+			}
+			// A new night on Cozy, chosen on the card (hud.gd's defend_start signal to the game).
+			if (hud_) {
+				hud_->set("_defend_diff", 0);
+				hud_->call("_defend_go", "new");
+			}
+			T.frames = 0;
+			T.phase = 9;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 9: {
+			if (!arena_ready()) {
+				return;
+			}
+			Defend &D = *defend_;
+			check(sky_now() == T.sky0 && moon_now() == T.moon0, "after the sunrise, a new night's sky and moonlight are the night's own again");
+			check(D.difficulty == 0 && !D.restored && D.hall_max == 2.0f * DEFEND_HALL_HP && D.hall_hp == D.hall_max && wallet_ == DEFEND_START_CANDY && D.items.empty(),
+					vformat("a new night on Cozy: the hall %.0f/%.0f, a fresh wallet", D.hall_hp, D.hall_max));
+			check(D.next.budget == int(std::floor(defend_wave_budget(D.wave) * 0.75f)), vformat("Cozy's waves: budget %d for wave %d", D.next.budget, D.wave));
+			// Nightmare (open now), started on the wave the last defense unlocks: its "New at the hall".
+			int last = 0;
+			for (int k = 0; k < DEFENSE_KINDS; ++k) {
+				last = Math::max(last, defense_def(DefenseKind(k)).unlock);
+			}
+			defend_first_wave_ = Math::max(2, last);
+			T.unlock_want = 0;
+			for (int k = 0; k < DEFENSE_KINDS; ++k) {
+				T.unlock_want += defense_def(DefenseKind(k)).unlock == defend_first_wave_ ? 1 : 0;
+			}
+			on_defend_start("new", 2);
+			T.frames = 0;
+			T.phase = 10;
+			T.phase_t = 0.0f;
+			return;
+		}
+		case 10: {
+			if (!arena_ready()) {
+				return;
+			}
+			Defend &D = *defend_;
+			check(D.difficulty == 2 && D.hall_max == DEFEND_HALL_HP && D.next.budget == int(std::floor(defend_wave_budget(D.wave) * 1.3f)),
+					vformat("Nightmare after the win: hall %.0f, budget %d for wave %d", D.hall_max, D.next.budget, D.wave));
+			check(D.unlock_toasts == (T.unlock_want > 0 ? 1 : 0), vformat("\"New at the hall\" on wave %d (%d unlocks then)", D.wave, T.unlock_want));
+			const Ref<ConfigFile> cfg = profile();
+			check(int(cfg->get_value("profile", "difficulty", -1)) == 2 && int(defend_menu_info().get("difficulty", -1)) == 2, "the card remembers the difficulty");
+			// The card's night setup itself (hud.gd): Continue for the saved night, the three difficulties, Endless.
+			if (hud_) {
+				hud_->set("_defend_diff", -1);
+				hud_->call("_defend_menu");
+			}
+			Object *menu = hud_ ? Object::cast_to<Object>(hud_->get("_menu")) : nullptr;
+			Node *menu_node = Object::cast_to<Node>(menu);
+			int buttons = 0;
+			String texts;
+			if (menu_node) {
+				const TypedArray<Node> all = menu_node->find_children("*", "Button", true, false);
+				for (int64_t i = 0; i < all.size(); ++i) {
+					Object *b = all[i];
+					buttons++;
+					texts += String(b->get("text")) + " | ";
+				}
+			}
+			check(menu_kind() == "sub" && texts.contains("Continue: wave") && texts.contains("> Nightmare <") && texts.contains("Cozy") && texts.contains("Endless | ") &&
+							int(hud_->get("_defend_diff")) == 2,
+					vformat("the Defend card's night setup: %d buttons (%s)", buttons, texts));
+			if (hud_) {
+				hud_->call("_close_menu", false);
+			}
+			defend_test_done();
+			return;
+		}
+	}
 }
 
 } // namespace tot
