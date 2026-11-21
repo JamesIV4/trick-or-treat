@@ -166,7 +166,7 @@ angle, on grass or on a path, if it passes the checks in section 6.
 
 | Area | Can build? | Notes |
 | --- | --- | --- |
-| Fields, footpaths, gates | Yes | Monsters prefer the footpaths, so traps placed on them get the most use. |
+| Fields, footpaths, gates | Yes | **[CHANGED, USER 2026-11-21]** Monsters cross the fields their own ways; the hedges funnel them to the gates, so traps by the gates get the most use. |
 | Inner plaza | Yes | Except a 3 m clearance round the door and the flag. |
 | Porch deck | Turrets and devices | **[NEW]** +2 m height gives +15% range. |
 | Hall, hedges, columns | No | Solid. |
@@ -720,8 +720,10 @@ delay.
 
 ### On a turret
 
-Left stick aims. Fire shoots at the boosted rate. The camera pulls back a little. The kid uses the
-existing seated pose from the car.
+**[CHANGED, USER 2026-11-21]** The camera goes over the kid's shoulder, with a crosshair in the
+middle of the screen (section 14, item 16). The mouse, either stick or WASD aims, and shots go where
+the crosshair points. Fire shoots at the boosted rate. The kid uses the existing seated pose from
+the car.
 
 ---
 
@@ -1023,6 +1025,8 @@ lives in `festival_defend_build.cpp`), and the health bar has a `.cpp`.
 | `native/src/play/festival_defend_monsters.cpp` | The one spawn path (tiers, bosses, health bars), role and boss hooks, avenues, the next-wave preview, the boss bar, the per-wave tally |
 | `native/src/play/festival_defend_helpers.cpp` | Hiring, the three roles, crew work, the spook, the whistle, the hall door, the roster, the Helpers tab; the kid's own costumes (the Costumes tab, unlocks, T cycling) |
 | `native/src/play/festival_defend_perks.cpp` | The costume perks on the turrets, and the Town Hall bell (rope, bell-cote, ring, recharge, HUD pip) |
+| `native/src/play/festival_defend_aim.cpp` | The turret view (section 14, item 16): aiming from the mouse and the sticks, the crosshair's point and target; the camera side is `FestivalCamera::set_aim_view` |
+| `native/src/play/festival_defend_dev.cpp` | The dev menu's values (section 14, item 15); the panel itself is in `hud.gd` (Ctrl+Alt+D) |
 | `native/src/play/festival_defend_flow.cpp` | The night's flow: difficulty, Endless, win and loss, results and stars, the setup snapshot (it also carries the bell, the kid's costume and each helper's load), retry, the night's save and Continue, section 9's warnings, the sunrise |
 | `native/src/play/defenses.cpp`, `defenses.h` | The 13 defenses' catalogue and per-tier numbers, the overlap rules, the `MeshBuilder` models |
 | `native/src/play/helper.cpp`, `helper.h` | The `Helper` node: a `CharacterBody3D` with its own `KidRig`, routes, seat, role icon, bucket |
@@ -1034,6 +1038,7 @@ lives in `festival_defend_build.cpp`), and the health bar has a `.cpp`.
 | `native/src/play/festival_defend_test.cpp` | `--defend-test=<name>`: plumbing, siege, map, build, tiers, roles, night, march, helpers, crew, hooks, sfx, flow, and the windowed look and capture scripts |
 | `native/src/play/festival_defend_catalogue_test.cpp` | `--defend-test=catalogue` (and `catalogue_look`, `busy_look`) |
 | `native/src/play/festival_defend_perks_test.cpp` | `--defend-test=perks` (and `perks_look`) |
+| `native/src/play/festival_defend_spread_test.cpp` | `--defend-test=spread` and `aim` (and `aim_look`, windowed stills): section 14, items 14 to 16 |
 | `tools/defend_test.ps1` | Builds and runs the headless checks: `tools\defend_test.ps1 -Build -Tests plumbing,siege,...` |
 
 The thin hooks the mode needs live in `festival_game.cpp`/`.h`, `monsters.cpp`/`.h`,
@@ -1086,3 +1091,32 @@ and the tympanum's pumpkin medallion are unchanged.
 12. The overlap check is very forgiving.
 13. All helper costumes are hireable from the start. Only the kid's own costumes in this mode are
     gated by total waves cleared plus a price (section 7, "Player costumes").
+
+### The user's asks (2026-11-21) **[USER]**
+
+14. **Monsters spread out.** They should not walk single file, when they spawn or on the march.
+    - The footpaths are not the only way in. Monsters end up near them only because the hedges
+      funnel everyone to the gates, which is where the footpaths lead. This replaces section 2's
+      "monsters prefer the footpaths": the footpaths now cost the same as the grass.
+    - **As built:** each monster walks one of several lane fields. Each lane is the flow field with a
+      smooth random cost laid over the grass, so lanes take different ways across the fields and
+      sometimes through different gates.
+    - On its lane, each monster also weaves gently from side to side, and marchers that crowd each
+      other step apart.
+    - A group spawns scattered round its spawn point behind the shops, with members up to a few
+      metres apart, instead of in a tight ring on the point.
+15. **A dev menu, toggled by Ctrl+Alt+D.**
+    - **Enemy count multiplier:** multiplies every wave's non-boss monsters from the next group
+      spawned. The alive cap grows with it, up to 160.
+    - **Enemy health multiplier:** for monsters and bosses separately. It applies to monsters
+      spawned from then on.
+    - The values last for the session and are never saved.
+16. **Manning a turret is an over-the-shoulder view with a crosshair**, as in a third-person
+    shooter.
+    - **Aiming:** the mouse aims (captured while seated), and so do the right stick, the left stick
+      and WASD.
+    - **Firing:** shots go where the crosshair points. A Blaster's ember flies at that point and hits
+      whatever it meets on the way. Goop and the Mortar land on it. The Spark Coil and the Moonbeam
+      take the monster under the crosshair, with a small aim assist.
+    - **The crosshair** turns red over a monster in reach and dims when the point is out of range.
+    - This replaces section 10's "left stick aims, the camera pulls back a little".

@@ -109,8 +109,56 @@ std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layo
 	return cost;
 }
 
+std::vector<float> defend_lane_cost(const NavGrid &nav, const std::vector<float> &base, uint64_t seed, int k) {
+	// Smooth value noise in world metres (two octaves, about 9 m and 4 m across), mapped to x0.5..x2 of the base.
+	const auto lattice = [&](int ix, int iz, int oct) {
+		const uint64_t h = sub_seed(seed, 0x1A4E5ULL + uint64_t(k) * 7919ULL + uint64_t(oct) * 104729ULL, uint64_t(int64_t(ix) + (1 << 20)), uint64_t(int64_t(iz) + (1 << 20)));
+		return float(h >> 40) / float(1 << 24) * 2.0f - 1.0f;
+	};
+	const auto noise = [&](float x, float z, float cell, int oct) {
+		const float fx = x / cell, fz = z / cell;
+		const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+		float tx = fx - float(ix), tz = fz - float(iz);
+		tx = tx * tx * (3.0f - 2.0f * tx);
+		tz = tz * tz * (3.0f - 2.0f * tz);
+		const float a = Math::lerp(lattice(ix, iz, oct), lattice(ix + 1, iz, oct), tx);
+		const float b = Math::lerp(lattice(ix, iz + 1, oct), lattice(ix + 1, iz + 1, oct), tx);
+		return Math::lerp(a, b, tz);
+	};
+	std::vector<float> cost(base);
+	for (int z = 0; z < nav.height(); ++z) {
+		for (int x = 0; x < nav.width(); ++x) {
+			const Vector3 c = nav.centre(x, z, 0.0f);
+			const float n = (noise(c.x, c.z, 9.0f, 0) + 0.45f * noise(c.x, c.z, 4.0f, 1)) / 1.45f;
+			const size_t i = size_t(nav.index(x, z));
+			cost[i] = (i < base.size() ? base[i] : 1.0f) * std::exp(0.7f * n);
+		}
+	}
+	return cost;
+}
+
 void FestivalGame::Defend::rebuild_flow() {
 	flow.build(nav, hall, 0.0f, goal_out, siege.hall_half, flow_cost.empty() ? nullptr : &flow_cost, flow_extra.empty() ? nullptr : &flow_extra);
+	// The lanes: all at once the first time; after that one a frame (lanes_step), so a placement or a barricade chewed
+	// through mid-wave costs one field's build, not six. (A lane a frame or two stale is harmless: its steps still
+	// never enter a blocked cell.)
+	if (lanes.size() != lane_cost.size()) {
+		lanes.resize(lane_cost.size());
+		for (size_t k = 0; k < lane_cost.size(); ++k) {
+			lanes[k].build(nav, hall, 0.0f, goal_out, siege.hall_half, &lane_cost[k], flow_extra.empty() ? nullptr : &flow_extra);
+		}
+		lanes_dirty = 0;
+	} else {
+		lanes_dirty = int(lanes.size());
+	}
+}
+
+void FestivalGame::Defend::lanes_step() {
+	if (lanes_dirty > 0 && lanes_dirty <= int(lanes.size())) {
+		const size_t k = size_t(int(lanes.size()) - lanes_dirty);
+		lanes[k].build(nav, hall, 0.0f, goal_out, siege.hall_half, &lane_cost[k], flow_extra.empty() ? nullptr : &flow_extra);
+		lanes_dirty--;
+	}
 	// A Ghost's: the same grid (defense bases and all) with the hedges open, barricades costing it nothing.
 	ghost_nav = nav;
 	ghost_nav.open_cells(hedge_cells);
@@ -127,6 +175,7 @@ void FestivalGame::defend_begin(int64_t seed) {
 	defend_ = new Defend();
 	Defend &D = *defend_;
 	D.seed = uint64_t(seed);
+	D.spread = defend_spread_; // (section 14, item 14; off only for tests staged on the main field's exact walk)
 	D.wave = defend_first_wave_;
 	D.timer = D.wave > 1 ? DEFEND_SETUP_TIME : -1.0f; // wave 1 has no timer: it starts at the flag
 	D.profile_path = defend_profile_path_.is_empty() ? String(PROFILE_DEFAULT) : defend_profile_path_;
@@ -175,6 +224,74 @@ void FestivalGame::defend_begin(int64_t seed) {
 	D.siege.hall_damage = DEFEND_NORMAL_HALL_DAMAGE;
 	D.siege.flow = [this](const Vector3 &pos, const Vector3 &fallback) { return defend_ ? defend_->flow.next(pos, fallback) : fallback; };
 	D.siege.flow_phase = [this](const Vector3 &pos, const Vector3 &fallback) { return defend_ ? defend_->ghost_flow.next(pos, fallback) : fallback; };
+	// Section 14, item 14: each marcher on its own lane field, its waypoint swung gently from side to side (a slow
+	// weave, so the swing never adds up into a drift), less as it nears the hall and never out of plain sight.
+	D.siege.march = [this](const Monster &m, const Vector3 &pos, const Vector3 &fallback) {
+		if (!defend_) {
+			return fallback;
+		}
+		const Defend &DD = *defend_;
+		const bool ghost = m.role().ignores_hedges;
+		const bool laned = DD.spread && !ghost && m.lane() >= 0 && m.lane() < int(DD.lanes.size());
+		const FlowField &field = ghost ? DD.ghost_flow : laned ? DD.lanes[size_t(m.lane())] : DD.flow;
+		const NavGrid &grid = ghost ? DD.ghost_nav : DD.nav;
+		const Vector3 wp = field.next(pos, fallback);
+		if (!DD.spread || m.weave() == 0.0f) {
+			return wp;
+		}
+		Vector3 to(wp.x - pos.x, 0.0f, wp.z - pos.z);
+		const float l = to.length();
+		if (l < 0.8f) {
+			return wp;
+		}
+		to /= l;
+		const float left = DD.flow.distance(pos); // (metres to the porch's ring)
+		const float fade = Math::clamp((left - 5.0f) / 12.0f, 0.0f, 1.0f) * Math::min(1.0f, l / 4.0f);
+		const float w = std::abs(m.weave());
+		const float swing = std::sin(m.siege_age() * (0.3f + 0.3f * w) + m.weave() * 11.0f);
+		float off = DEFEND_WEAVE * (0.45f + 0.55f * w) * swing * fade;
+		const Vector3 side(-to.z, 0.0f, to.x);
+		for (int k = 0; k < 3 && std::abs(off) > 0.2f; ++k) {
+			const Vector3 q = wp + side * off;
+			int cx, cz;
+			if (grid.cell_of(q, cx, cz) && !grid.blocked(cx, cz) && grid.line(pos, q)) {
+				return q;
+			}
+			off *= 0.5f;
+		}
+		return wp;
+	};
+	// Marchers crowding each other step apart (they never collide: layer 16, mask 1 | 2).
+	D.siege.crowd = [this](const Monster &m, const Vector3 &pos) {
+		Vector3 push;
+		if (!defend_ || !defend_->spread) {
+			return push;
+		}
+		const float rm = m.capsule_radius();
+		for (const Monster *o : defend_->alive) {
+			if (o == &m || !o->target_alive()) {
+				continue;
+			}
+			const Vector3 q = o->get_global_position();
+			float dx = pos.x - q.x, dz = pos.z - q.z;
+			const float want = rm + o->capsule_radius() + 0.7f;
+			const float d2 = dx * dx + dz * dz;
+			if (d2 >= want * want || std::abs(pos.y - q.y) > 2.5f) {
+				continue;
+			}
+			float d = std::sqrt(d2);
+			if (d < 1e-3f) {
+				// (on the very same spot: apart by their ids)
+				const float a = float((m.get_instance_id() * 2654435761ull) % 6283ull) * 0.001f;
+				dx = std::cos(a);
+				dz = std::sin(a);
+				d = 1.0f;
+			}
+			push += Vector3(dx / d, 0.0f, dz / d) * ((1.0f - std::sqrt(d2) / want) * (o->is_boss() ? 2.0f : 1.0f));
+		}
+		const float pl = push.length();
+		return pl > 1.5f ? push * (1.5f / pl) : push;
+	};
 	D.siege.hit_hall = [this](const Vector3 &from, float damage, MonsterType type) { defend_hall_hit(from, damage, type); };
 	// Phase 3: barricades in the way are chewed through.
 	D.siege.blocker = [this](const Vector3 &pos, const Vector3 &wp, int &id, Vector3 &point) { return defend_ && defend_blocker(pos, wp, id, point); };
@@ -210,6 +327,7 @@ void FestivalGame::defend_stop() {
 	if (defend_->root) {
 		defend_->root->queue_free(); // (the defenses, the ghost, shots and puddles are all under it)
 	}
+	defend_aim_end(); // (the turret view: the usual camera, the mouse free)
 	if (player_) {
 		player_->set_spin_hold(false);
 		if (defend_->manning >= 0) {
@@ -399,6 +517,10 @@ void FestivalGame::defend_area_loaded(Area &a) {
 	D.nav.build(ctx, a.plan);
 	D.flow_cost = defend_flow_cost(D.nav, L);
 	D.flow_extra.assign(size_t(D.nav.cell_count()), 0.0f); // (barricades add to it: defend_rebuild_nav)
+	D.lane_cost.clear();
+	for (int k = 0; k < DEFEND_LANES; ++k) {
+		D.lane_cost.push_back(defend_lane_cost(D.nav, D.flow_cost, D.seed, k)); // (section 14, item 14: each lane its own way)
+	}
 	// The hedges' cells (the blocks, not the stone piers at their ends), grown as the grid grows walls: a Ghost's
 	// field has them open, and the arena's shot-through body (the hedges) lets it drift through.
 	for (const DefendBox &h : L.hedges) {
@@ -624,14 +746,87 @@ void FestivalGame::defend_spawn_group(const DefendGroup &g) {
 		monster_event("spawn", D.avenues[size_t(av)].front());
 		return;
 	}
-	const Vector3 base = D.spawns[size_t(g.spawn) % D.spawns.size()];
+	const Vector3 anchor = D.spawns[size_t(g.spawn) % D.spawns.size()];
 	float ring = 1.4f;
 	for (size_t k = 0; k < g.members.size(); ++k) {
 		ring = Math::max(ring, 1.4f * tier_stats(g.tier(k)).scale); // (room for the biggest of them)
 	}
-	for (size_t k = 0; k < g.members.size(); ++k) {
-		const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : ring;
-		defend_spawn_monster(g.members[k], g.tier(k), base + Vector3(std::cos(a) * r, 0, std::sin(a) * r), g.boss);
+	// The dev menu's count multiplier (section 14, item 15): round(size x it) bodies, the group's members by turns
+	// (a fraction rounds by chance, from the night's seed).
+	Rng rng(sub_seed(D.seed, 0x5CA77E2ULL, uint64_t(D.wave), uint64_t(D.next_group) * 977ULL + uint64_t(D.spawned)));
+	const float want = float(g.members.size()) * Math::max(0.0f, defend_dev_count_);
+	int n = int(std::floor(want));
+	n += rng.chance(want - float(n)) ? 1 : 0;
+	if (!D.spread) {
+		for (int k = 0; k < n; ++k) {
+			const size_t i = size_t(k) % g.members.size();
+			const float a = float(k) * 2.4f, r = k == 0 ? 0.0f : ring * (1.0f + 0.5f * float(k / int(g.members.size())));
+			defend_spawn_monster(g.members[i], g.tier(i), anchor + Vector3(std::cos(a) * r, 0, std::sin(a) * r), g.boss);
+		}
+		monster_event("spawn", anchor);
+		return;
+	}
+	// Section 14, item 14: the group comes out somewhere round its spawn point behind the shops (along the shops' row,
+	// and a little nearer or further), each member a few metres from the next.
+	const auto open_spot = [&](const Vector3 &p, float r) {
+		// Open ground, routed to the hall, clear for a capsule of radius r (the grid is grown for a Normal's only), on
+		// the map, and never in the build zone (the route check only promises the spawn points themselves).
+		int cx, cz;
+		if (!D.nav.cell_of(p, cx, cz) || D.flow.distance(p) >= FlowField::UNREACHED || !D.layout.boundary.has_point(Vector2(p.x, p.z)) ||
+				defend_in_build_zone(D.layout, Vector2(p.x, p.z))) {
+			return false;
+		}
+		const int reach = int(std::ceil(Math::max(0.0f, r - 0.3f) / NavGrid::CELL));
+		for (int dz = -reach; dz <= reach; ++dz) {
+			for (int dx = -reach; dx <= reach; ++dx) {
+				if (D.nav.blocked(cx + dx, cz + dz)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+	Vector3 out(anchor.x - D.hall.x, 0.0f, anchor.z - D.hall.z);
+	out = out.length() > 0.01f ? out.normalized() : Vector3(0, 0, 1);
+	const Vector3 along(-out.z, 0.0f, out.x);
+	float gap = 1e9f; // (half-way to the next spawn point at most, so the beacons stay true)
+	for (const Vector3 &s : D.spawns) {
+		const float d = Vector2(s.x - anchor.x, s.z - anchor.z).length();
+		if (d > 0.5f) {
+			gap = Math::min(gap, d);
+		}
+	}
+	const float spread_along = Math::min(9.0f, gap * 0.42f);
+	Vector3 base = anchor;
+	for (int tries = 0; tries < 12; ++tries) {
+		const Vector3 p = anchor + along * rng.range(-spread_along, spread_along) + out * rng.range(-2.5f, 4.0f);
+		if (open_spot(p, ring * 0.5f)) {
+			base = p;
+			break;
+		}
+	}
+	const float scatter = ring * (1.3f + 0.35f * std::sqrt(float(Math::max(n, 1))));
+	std::vector<Vector3> placed;
+	for (int k = 0; k < n; ++k) {
+		const size_t i = size_t(k) % g.members.size();
+		const float r = 0.5f * tier_stats(g.tier(i)).scale;
+		Vector3 at = base;
+		bool ok = false;
+		for (int tries = 0; tries < 10 && !ok; ++tries) {
+			const float a = rng.range(0.0f, float(Math_TAU)), d = scatter * std::sqrt(rng.range(0.05f, 1.0f));
+			const Vector3 p = base + Vector3(std::cos(a) * d, 0.0f, std::sin(a) * d);
+			ok = open_spot(p, r);
+			for (const Vector3 &q : placed) {
+				ok = ok && Vector2(p.x - q.x, p.z - q.z).length() > 1.0f + r; // (a body's room from the others)
+			}
+			at = ok ? p : at;
+		}
+		if (!ok) {
+			const float a = float(k) * 2.4f;
+			at = base + Vector3(std::cos(a), 0.0f, std::sin(a)) * (k == 0 ? 0.0f : ring); // (the old ring)
+		}
+		placed.push_back(at);
+		defend_spawn_monster(g.members[i], g.tier(i), at, g.boss);
 	}
 	monster_event("spawn", base);
 }
@@ -988,10 +1183,16 @@ void FestivalGame::defend_step(float dt) {
 		case Defend::WAVE: {
 			D.timer += dt;
 			int live = D.live();
+			D.alive_cap = defend_dev_cap();
+			// (a group's size after the dev menu's count multiplier; a group bigger than the room left waits, but never
+			// on an empty field)
+			const auto group_size = [&](const DefendGroup &g) {
+				return g.boss != DefendBoss::None ? int(g.members.size()) : int(std::ceil(float(g.members.size()) * Math::max(0.0f, defend_dev_count_)));
+			};
 			while (D.next_group < D.plan.groups.size() && D.plan.groups[D.next_group].at <= D.timer &&
-					live + int(D.plan.groups[D.next_group].members.size()) <= DEFEND_MAX_ALIVE) {
+					(live + group_size(D.plan.groups[D.next_group]) <= D.alive_cap || live == 0)) {
 				defend_spawn_group(D.plan.groups[D.next_group]);
-				live += int(D.plan.groups[D.next_group].members.size());
+				live = D.live();
 				D.next_group++;
 			}
 			if (D.next_group >= D.plan.groups.size() && live == 0 && D.pending.empty()) { // (a popped Big Slime's two halves are still to come)

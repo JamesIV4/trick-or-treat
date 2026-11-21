@@ -86,6 +86,12 @@ struct MonsterSiege {
 	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow;
 	// The same for a monster that drifts through hedges (role ignores_hedges: the Ghost); unset: flow.
 	std::function<godot::Vector3(const godot::Vector3 &pos, const godot::Vector3 &fallback)> flow_phase;
+	// The march's spread (the user's ask, 2026-11-21): this monster's next waypoint (its own lane field, its weave),
+	// in place of flow / flow_phase when set. It must be in plain sight of pos (blocker, the Scarecrow's charge and the
+	// Spider's leap all read it).
+	std::function<godot::Vector3(const Monster &m, const godot::Vector3 &pos, const godot::Vector3 &fallback)> march;
+	// The push away from other marchers crowding this one (flat; zero when it has room). Unset: none.
+	std::function<godot::Vector3(const Monster &m, const godot::Vector3 &pos)> crowd;
 	std::function<void(const godot::Vector3 &from, float damage, MonsterType type)> hit_hall;
 	// Phase 3: something chewable in the way (a Hay Barricade). blocker: from pos, heading for the waypoint wp,
 	// is one right in front (within about a metre)? Its id and the point on it to attack. hit_blocker: a landed
@@ -212,6 +218,14 @@ public:
 	// stuns, slows, flings and scares still apply).
 	void siege_set_hp(float hp) { hp_ = hp; }
 	void siege_hold(bool on) { hold_ = on; }
+	// The march's spread: which of the siege's lane fields it walks (-1: the main one), and its weave (-1..1: which
+	// way and how much it drifts from side to side on that lane; 0: none).
+	void set_lane(int lane, float weave) {
+		lane_ = lane;
+		weave_ = weave;
+	}
+	int lane() const { return lane_; }
+	float weave() const { return weave_; }
 	bool airborne() const { return !is_on_floor(); }
 	bool leaping() const { return leaping_; }
 	// ---- Defend Town Hall phase 5: size tiers, bosses, roles (monster_tiers.h). set_spec goes before init.
@@ -332,6 +346,8 @@ private:
 	// Phase 5 (siege only).
 	bool fling_ = false, taunted_ = false, hold_ = false;
 	float fling_age_ = 0.0f, fear_t_ = 0.0f;
+	int lane_ = -1;
+	float weave_ = 0.0f;
 	godot::Vector3 fear_to_;
 
 	MonsterType type_ = MonsterType::PumpkinHopper;

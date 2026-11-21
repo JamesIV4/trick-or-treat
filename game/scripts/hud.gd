@@ -547,7 +547,7 @@ func set_defend(d: Dictionary) -> void:
 	if _defend_build:
 		line = "{kit_prev} {kit_next} item   {rotate_left} {rotate_right} turn   {kb:mouse|pad:right stick} distance   {interact} place   {roll} done"
 	elif bool(d.get("manning", false)):
-		line = "{move} aim   {attack} fire   {jump} get off"
+		line = "Mouse / {move} aim   {attack} fire   {jump} off"
 	var kit: Array = d.get("kit", [])
 	var parts := PackedStringArray()
 	for i in kit.size():
@@ -2256,7 +2256,15 @@ func _options_back() -> void:
 
 
 ## A rebind takes the very next key / mouse button (keyboard column) or button / trigger (gamepad).
+## (Ctrl+Alt+D, any time, toggles Defend Town Hall's dev menu first.)
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and _capture.is_empty():
+		var dk := event as InputEventKey
+		var code := dk.physical_keycode if dk.physical_keycode != KEY_NONE else dk.keycode
+		if dk.pressed and not dk.echo and dk.ctrl_pressed and dk.alt_pressed and code == KEY_D:
+			get_viewport().set_input_as_handled()
+			_toggle_dev()
+			return
 	if _capture.is_empty() or event is InputEventMouseMotion:
 		return
 	get_viewport().set_input_as_handled() # nothing else (menu navigation) sees it
@@ -2805,3 +2813,159 @@ func _options_input(delta: float) -> void:
 		if _hold_t <= 0.0:
 			_hold_t = 0.08 if f.has_meta("slider") else 0.25
 			step.call(dir)
+
+
+# ---------------------------------------------------------------- Defend Town Hall: the dev menu and the crosshair
+## Ctrl+Alt+D (docs/design/defend-town-hall.md, section 14, item 15): a small panel over the play screen (the night
+## keeps going) with the enemy count and health multipliers. The game keeps the values for the session
+## (FestivalGame.defend_dev_get / defend_dev_set); nothing is saved.
+const DEV_COUNT := [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+const DEV_HP := [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 25.0]
+var _dev_panel: PanelContainer
+var _dev_values := {} # key -> the Label showing it
+var _dev_note: Label
+
+
+func _dev_game() -> Node:
+	var g := get_tree().current_scene
+	return g if g and g.has_method("defend_dev_get") else null
+
+
+func _toggle_dev() -> void:
+	var g := _dev_game()
+	if g == null:
+		return
+	if _dev_panel == null:
+		_build_dev()
+	_dev_panel.visible = not _dev_panel.visible
+	g.defend_dev_set("panel", _dev_panel.visible)
+	_dev_refresh()
+
+
+func _build_dev() -> void:
+	_dev_panel = PanelContainer.new()
+	_dev_panel.add_theme_stylebox_override("panel", _box(Color(0.55, 1.0, 0.6), 16))
+	_dev_panel.anchor_left = 0.0
+	_dev_panel.anchor_top = 0.5
+	_dev_panel.anchor_bottom = 0.5
+	_dev_panel.offset_left = 28
+	_dev_panel.offset_top = -150
+	_dev_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_dev_panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	_dev_panel.add_child(col)
+	var title := _display_label(26, Color(0.6, 1.0, 0.65))
+	title.text = "Dev  (Ctrl+Alt+D)"
+	col.add_child(title)
+	for row in [["count", "Enemy count", DEV_COUNT], ["hp", "Enemy health", DEV_HP], ["boss_hp", "Boss health", DEV_HP]]:
+		var key: String = row[0]
+		var steps: Array = row[2]
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		col.add_child(h)
+		var lab := _label(20, CREAM)
+		lab.text = row[1]
+		lab.custom_minimum_size = Vector2(170, 0)
+		h.add_child(lab)
+		var minus := _dev_button("-")
+		minus.pressed.connect(func(): _dev_step(key, steps, -1))
+		h.add_child(minus)
+		var v := _display_label(24, DEFEND_GOLD)
+		v.custom_minimum_size = Vector2(90, 0)
+		v.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		h.add_child(v)
+		_dev_values[key] = v
+		var plus := _dev_button("+")
+		plus.pressed.connect(func(): _dev_step(key, steps, 1))
+		h.add_child(plus)
+	var reset := _dev_button("Reset all to x1")
+	reset.pressed.connect(func():
+		var g := _dev_game()
+		if g:
+			for k in ["count", "hp", "boss_hp"]:
+				g.defend_dev_set(k, 1.0)
+		_dev_refresh())
+	col.add_child(reset)
+	_dev_note = _label(15, Color(0.85, 0.9, 1.0, 0.85))
+	_dev_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dev_note.custom_minimum_size = Vector2(400, 0)
+	col.add_child(_dev_note)
+	_dev_panel.visible = false
+
+
+func _dev_button(text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE # (never takes the keyboard: Space still jumps, Enter does nothing here)
+	b.add_theme_font_size_override("font_size", 20)
+	b.custom_minimum_size = Vector2(44, 36)
+	return b
+
+
+func _dev_step(key: String, steps: Array, dir: int) -> void:
+	var g := _dev_game()
+	if g == null:
+		return
+	var now := float(g.defend_dev_get().get(key, 1.0))
+	var i := 0
+	for k in steps.size():
+		if absf(float(steps[k]) - now) < absf(float(steps[i]) - now):
+			i = k
+	g.defend_dev_set(key, float(steps[clampi(i + dir, 0, steps.size() - 1)]))
+	_dev_refresh()
+
+
+func _dev_refresh() -> void:
+	var g := _dev_game()
+	if g == null or _dev_panel == null:
+		return
+	var d: Dictionary = g.defend_dev_get()
+	for k in _dev_values:
+		(_dev_values[k] as Label).text = "x%s" % str(snappedf(float(d.get(k, 1.0)), 0.01))
+	var where := "" if bool(d.get("defend", false)) else "\nOnly Defend Town Hall reads these."
+	_dev_note.text = "Count: from the next group spawned (alive cap %d). Health: monsters spawned from now on.%s" % [int(d.get("cap", 40)), where]
+
+
+## Defend Town Hall's turret view (section 14, item 16): the crosshair in the middle of the screen. state: 0 plain,
+## 1 on a monster the turret can hit (red), 2 the point out of its reach (dim).
+class Crosshair extends Control:
+	var state := 0
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var col := Color(1.0, 0.96, 0.88)
+		if state == 1:
+			col = Color(1.0, 0.36, 0.3)
+		elif state == 2:
+			col = Color(0.75, 0.75, 0.85, 0.45)
+		var ink := Color(0.08, 0.03, 0.12, 0.8 if state != 2 else 0.35)
+		var gap := 7.0 if state != 1 else 5.0
+		var arm := 11.0
+		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			draw_line(c + d * gap, c + d * (gap + arm), ink, 5.0)
+		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			draw_line(c + d * gap, c + d * (gap + arm), col, 2.5)
+		draw_circle(c, 3.2, ink)
+		draw_circle(c, 2.0, col)
+
+
+var _crosshair: Crosshair
+
+
+func defend_crosshair(on: bool, state: int) -> void:
+	if _crosshair == null:
+		_crosshair = Crosshair.new()
+		_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_crosshair.anchor_left = 0.5
+		_crosshair.anchor_right = 0.5
+		_crosshair.anchor_top = 0.5
+		_crosshair.anchor_bottom = 0.5
+		_crosshair.offset_left = -24
+		_crosshair.offset_right = 24
+		_crosshair.offset_top = -24
+		_crosshair.offset_bottom = 24
+		_root.add_child(_crosshair)
+	_crosshair.visible = on
+	_crosshair.state = state
+	_crosshair.queue_redraw()

@@ -22,8 +22,8 @@
 //             from each spawn point to the porch and the time it takes at each monster's speed.
 //   build     the rules (tier prices, refunds, the flinch rule, the overlap rule); placement on the map (the crescent
 //             road and a hedge refused, a Blaster over a hedge's corner slides clear, the porch deck takes a Blaster with
-//             +15% range but no trap or barricade, the rebuilt flow field keeps the footpath cost); the lanes follow the
-//             footpaths through the gates; the hall menu from the door (the Goop Cauldron locked on wave 1, the tabs); a
+//             +15% range but no trap or barricade, the rebuilt flow field keeps the footpath cost); the lanes come in
+//             through the gates; the hall menu from the door (the Goop Cauldron locked on wave 1, the tabs); a
 //             Snap Trap placed on a footpath of wave 1's busiest lane with the real keys (B, the teal ghost, E), snapped
 //             along it though the kid faces 35 degrees off, and a Blaster beside the next; refusals (centres on top of each
 //             other; 0.8 m off slides; a barricade may overlap a trap); wave 1: the defenses pop monsters, the trap springs
@@ -70,6 +70,8 @@
 //             (the trap never springs), a Ghost walks straight through a Hay Barricade across its way (never hitting
 //             it), and the Ghosts' field runs through the hedges.
 //   catalogue, catalogue_look  phase 5's other nine (festival_defend_catalogue_test.cpp), on the crescent map.
+//   spread, aim  the user's asks of 2026-11-21 (festival_defend_spread_test.cpp): the march's spread and the dev
+//             menu's multipliers; the turret view's crosshair.
 //   perks, perks_look  phase 6's costume perks and the Town Hall bell (festival_defend_perks_test.cpp).
 //   busy_look (windowed) wave 10 with all thirteen defenses by the boss's avenue and The Wrapped One in among them.
 //   sfx       the sounds (docs/design/defend-sfx.md) through the test's recording hook (defend_sfx_heard_): a scripted
@@ -407,6 +409,12 @@ void FestivalGame::defend_test_start(const String &name) {
 	}
 	if (defend_night_path().begins_with("user://defend_night_") && FileAccess::file_exists(defend_night_path())) {
 		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(defend_night_path())); // (a stale night from an earlier run)
+	}
+	// The march's spread (section 14, item 14) stays on, but for the checks staged on the main flow field's exact
+	// walk from a spawn point (a trap or a turret on that lane, a leap, a Ghost's hedge, speeds measured along it):
+	// there every monster walks `flow`, from its spawn point, as before. (spread checks the spread itself.)
+	if (name == "build" || name == "look" || name == "hooks" || name == "catalogue" || name == "catalogue_look" || name == "busy_look" || name == "sfx" || name == "tiers") {
+		defend_spread_ = false;
 	}
 	if (name == "flow" || name == "flowshots") {
 		defend_first_wave_ = 4; // (as --defend-wave=4: a scripted night from wave 4, not a 15-wave playthrough; a later --defend-wave= still wins)
@@ -1033,7 +1041,7 @@ void FestivalGame::defend_test_step(float dt) {
 					const bool ptr = defend_validate(int(DefenseKind::SnapTrap), bay + Vector3(1.4f, 0, 0), 0.0f, true, at, why, slid);
 					const bool pba = defend_validate(int(DefenseKind::Barricade), bay + Vector3(1.4f, 0, 0), 0.0f, true, at, why_b, slid);
 					check(!ptr && !pba && why == "Not on the porch", vformat("a trap and a barricade are refused on the porch (%s / %s)", why, why_b));
-					// Every rebuild keeps the footpaths' cost (the monsters' preference for them).
+					// Every rebuild keeps the footpaths' cost layer (now the same as the grass: section 14, item 14).
 					int path_cells = 0;
 					for (float c : D.flow_cost) {
 						path_cells += c == DEFEND_PATH_COST ? 1 : 0;
@@ -1098,9 +1106,10 @@ void FestivalGame::defend_test_step(float dt) {
 				};
 				int gate_a = -1, gate_b = -1;
 				const float share_a = on_paths(walk, gate_a), share_b = on_paths(walk_b, gate_b);
-				check(share_a > 0.6f && share_b > 0.6f && gate_a >= 0 && gate_b >= 0,
-						vformat("the lanes follow the footpaths: lane %d %.0f%% on them through gate %d, lane %d %.0f%% through gate %d", T.lane, share_a * 100.0f, gate_a, lane_b,
-								share_b * 100.0f, gate_b));
+				// (Section 14, item 14: the footpaths no longer pull them in; the hedges' gates do.)
+				check(gate_a >= 0 && gate_b >= 0,
+						vformat("the lanes come in through the hedges' gates: lane %d through gate %d (%.0f%% of it on a footpath), lane %d through gate %d (%.0f%%)", T.lane, gate_a,
+								share_a * 100.0f, lane_b, gate_b, share_b * 100.0f));
 				// The trap on a footpath of the busiest lane, out in the field (clear of the hedges, so the kid can stand
 				// back from it at an angle), out of the Blaster's reach.
 				for (size_t i = walk.size(); i-- > 1 && !found && bfound;) {
@@ -1628,6 +1637,12 @@ void FestivalGame::defend_test_step(float dt) {
 	}
 	if (T.name == "catalogue" || T.name == "catalogue_look" || T.name == "busy_look") { // (phase 5: festival_defend_catalogue_test.cpp)
 		if (defend_catalogue_test(T.name, dt, check)) {
+			finish();
+		}
+		return;
+	}
+	if (T.name == "spread" || T.name == "aim" || T.name == "aim_look") { // (the user's asks of 2026-11-21: festival_defend_spread_test.cpp)
+		if (defend_spread_test(T.name, dt, check)) {
 			finish();
 		}
 		return;

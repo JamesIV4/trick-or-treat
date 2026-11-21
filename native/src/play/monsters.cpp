@@ -792,7 +792,7 @@ void Monster::physics_step(double delta) {
 						flow_t_ -= dt;
 						if (flow_t_ <= 0.0f || Vector2(flow_wp_.x - pos.x, flow_wp_.z - pos.z).length() < 0.7f * k_) {
 							const auto &field = role().ignores_hedges && siege_->flow_phase ? siege_->flow_phase : siege_->flow; // (a Ghost: through the hedges)
-							flow_wp_ = !field ? player : field(pos, player);
+							flow_wp_ = siege_->march ? siege_->march(*this, pos, player) : !field ? player : field(pos, player);
 							flow_t_ = 0.22f + float(anim_seed_ % 5u) * 0.02f;
 						}
 					}
@@ -841,6 +841,21 @@ void Monster::physics_step(double delta) {
 							if (world_->event) {
 								world_->event("pounce", pos);
 							}
+						}
+					}
+					// The march's spread: marchers crowding this one push it aside (mostly sideways: one right behind
+					// another steps out of line rather than stopping), never a boss.
+					if (siege_->crowd && !is_boss() && state_ == State::Roam && dist > standoff) {
+						Vector3 push = siege_->crowd(*this, pos);
+						Vector3 gn(go.x, 0.0f, go.z);
+						const float gl = gn.length();
+						if (gl > 0.01f && push.length_squared() > 1e-6f) {
+							gn /= gl;
+							const float along = push.dot(gn);
+							if (along < 0.0f) {
+								push -= gn * (along * 0.7f);
+							}
+							go = (gn + push) * Math::max(gl, 1.0f);
 						}
 					}
 				}

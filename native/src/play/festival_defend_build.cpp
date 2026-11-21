@@ -151,6 +151,9 @@ bool FestivalGame::defend_manning() const {
 
 void FestivalGame::defend_forget(Monster *m) {
 	Defend &D = *defend_;
+	if (D.aim_monster == m) {
+		D.aim_monster = nullptr;
+	}
 	for (DefendItem &it : D.items) {
 		if (it.target == m) {
 			it.target = nullptr;
@@ -1180,7 +1183,13 @@ void FestivalGame::defend_fire(DefendItem &it) {
 	node->set_instance_shader_parameter("keep_visible", 1.0f);
 	if (goop) {
 		Vector3 land;
-		if (it.target && D.is_alive(it.target)) {
+		if (it.manned && D.aim_on) {
+			// The turret view (section 14, item 16): on the crosshair's point, as far as the cauldron reaches.
+			Vector3 to(D.aim_point.x - it.pos.x, 0.0f, D.aim_point.z - it.pos.z);
+			const float reach = defend_range(it.kind, it.tier, it.porch, defend_crew_pumpkin(it));
+			land = to.length() > reach ? it.pos + to.normalized() * reach : Vector3(D.aim_point.x, it.pos.y, D.aim_point.z);
+			s.flight = 0.55f + 0.35f * Math::clamp(to.length() / Math::max(reach, 1.0f), 0.0f, 1.0f);
+		} else if (it.target && D.is_alive(it.target)) {
 			s.flight = 0.9f;
 			const Vector3 v = it.target->get_velocity();
 			land = it.target->get_global_position() + Vector3(v.x, 0, v.z) * s.flight; // (led by where it is going)
@@ -1199,6 +1208,8 @@ void FestivalGame::defend_fire(DefendItem &it) {
 		Vector3 dir(std::sin(it.aim), 0, std::cos(it.aim));
 		if (it.target && D.is_alive(it.target)) {
 			dir = (it.target->target_point() - from).normalized();
+		} else if (it.manned && D.aim_on && D.aim_point.distance_to(from) > 0.5f) {
+			dir = (D.aim_point - from).normalized(); // the turret view: at the crosshair's point (it hits what it meets)
 		}
 		s.vel = dir * SHOT_SPEED;
 		s.life = defend_range(it.kind, it.tier, it.porch, defend_crew_pumpkin(it)) / SHOT_SPEED + 0.4f;
@@ -1542,6 +1553,45 @@ void FestivalGame::defend_items_step(float dt) {
 					s.vel = s.vel.lerp(to.normalized() * SHOT_SPEED, Math::min(1.0f, dt * turn));
 				}
 			}
+			if (!done && s.by_player && (!s.target || !D.is_alive(s.target))) {
+				// The kid's shot with nothing to home on (the turret view's, at the crosshair) hits the first monster it
+				// meets on its way this step.
+				const Vector3 a = s.pos, ab = s.vel * dt;
+				const float l2 = Math::max(ab.length_squared(), 1e-8f);
+				Monster *met = nullptr;
+				float best = 2.0f;
+				for (Monster *m : D.alive) {
+					if (!m->target_alive()) {
+						continue;
+					}
+					const Vector3 c = m->target_point();
+					const float t = Math::clamp((c - a).dot(ab) / l2, 0.0f, 1.0f);
+					if ((a + ab * t).distance_to(c) < m->target_radius() + 0.25f && t < best) {
+						best = t;
+						met = m;
+					}
+				}
+				if (met) {
+					const Vector3 hitp = a + ab * best;
+					if (met->siege_hit(s.damage, s.from, TURRET_KNOCK, s.by_player)) {
+						D.def_pops++;
+						if (DefendItem *o = D.item(s.owner)) {
+							o->pops++;
+						}
+					}
+					if (s.burst) {
+						for (Monster *m : std::vector<Monster *>(D.alive)) {
+							if (m != met && m->target_alive() && m->target_point().distance_to(hitp) < blaster_stats(3).burst_r && m->siege_hit(1.0f * s.power, hitp, TURRET_KNOCK, s.by_player)) {
+								D.def_pops++;
+							}
+						}
+						combat_->puff(hitp, Color(1.0f, 0.55f, 0.2f), 24, 4.0f);
+					} else {
+						combat_->puff(hitp, Color(1.0f, 0.6f, 0.25f), 6, 1.6f);
+					}
+					done = true;
+				}
+			}
 			if (!done) {
 				s.pos += s.vel * dt;
 				s.life -= dt;
@@ -1631,11 +1681,12 @@ void FestivalGame::defend_man(int id, bool on) {
 		player_->set_mounted(true); // (the car's seat: the kid sits, the wand does not fire)
 		call_audio("play_car_on");
 		Array t;
-		t.push_back(String("{move} aims, {attack} fires faster. {jump} or {interact} to get off."));
+		t.push_back(String("Aim with the mouse or the sticks, {attack} fires where the crosshair points. {jump} or {interact} to get off."));
 		call_ui("toast", t);
 		D.hush = true;
 		return;
 	}
+	defend_aim_end(); // (the usual camera back, the mouse freed, the crosshair gone)
 	if (it) {
 		it->manned = false;
 		const Vector3 back(-std::sin(it->aim), 0, -std::cos(it->aim));
@@ -1732,37 +1783,10 @@ void FestivalGame::defend_field_step(float dt) {
 				player_->set_global_position(it->model.seat->get_global_position());
 				player_->set_facing(it->aim);
 			}
+			// The turret view (section 14, item 16): the mouse and the sticks aim, the crosshair picks the point and the
+			// monster (festival_defend_aim.cpp).
+			defend_aim_step(*it, dt);
 			if (!menu_open_) {
-				const Vector2 stick = in->get_vector("move_left", "move_right", "move_forward", "move_back");
-				if (stick.length() > 0.3f) {
-					Vector3 wish(stick.x, 0, stick.y);
-					if (Camera3D *cam = get_viewport()->get_camera_3d()) {
-						const Basis cb = cam->get_global_transform().basis;
-						Vector3 fwd = -cb.get_column(2), right = cb.get_column(0);
-						fwd.y = right.y = 0.0f;
-						wish = right.normalized() * stick.x - fwd.normalized() * stick.y;
-					}
-					const float want = std::atan2(wish.x, wish.z);
-					it->aim += Math::clamp(anim::wrap_angle(want - it->aim), -dt * 4.5f, dt * 4.5f);
-				}
-				// Aim assist: the nearest monster within 20 degrees of the aim, in range.
-				it->target = nullptr;
-				float best = 0.35f;
-				for (Monster *m : D.alive) {
-					if (!defend_turret_can_hit(*it, m)) { // (range, the mortar's minimum, flyers)
-						continue;
-					}
-					const Vector3 to = m->get_global_position() - it->pos;
-					const float off = std::abs(anim::wrap_angle(std::atan2(to.x, to.z) - it->aim));
-					if (off < best) {
-						best = off;
-						it->target = m;
-					}
-				}
-				if (it->target) {
-					const Vector3 to = it->target->get_global_position() - it->pos;
-					it->aim += anim::wrap_angle(std::atan2(to.x, to.z) - it->aim) * (1.0f - std::exp(-dt * 6.0f));
-				}
 				if (!D.hush && (in->is_action_just_pressed("interact") || in->is_action_just_pressed("jump") || in->is_action_just_pressed("roll"))) {
 					defend_man(it->id, false);
 				}

@@ -538,8 +538,8 @@ void FestivalGame::defend_monsters_begin() {
 // ---------------------------------------------------------------- spawning
 Monster *FestivalGame::defend_spawn_monster(MonsterType type, MonsterTier tier, const Vector3 &at, DefendBoss boss, int avenue) {
 	Defend &D = *defend_;
-	if (D.live() >= DEFEND_MAX_ALIVE) {
-		return nullptr; // (the night is full: section 4's cap of 40 alive)
+	if (D.live() >= Math::max(D.alive_cap, DEFEND_MAX_ALIVE)) {
+		return nullptr; // (the night is full: section 4's cap of 40 alive; more with the dev menu's count multiplier)
 	}
 	if (boss != DefendBoss::None) {
 		tier = MonsterTier::Boss;
@@ -549,6 +549,7 @@ Monster *FestivalGame::defend_spawn_monster(MonsterType type, MonsterTier tier, 
 	spec.tier = tier;
 	spec.boss = boss;
 	spec.hp = boss != DefendBoss::None ? defend_boss_hp(boss, D.wave) : defend_tier_hp(tuning(type).hp, tier, D.wave);
+	spec.hp *= boss != DefendBoss::None ? defend_dev_boss_hp_ : defend_dev_hp_; // (the dev menu: section 14, item 15)
 	spec.bar = D.bar_mat;
 	const float s = tier_stats(tier).scale;
 	Vector3 p = at;
@@ -559,6 +560,14 @@ Monster *FestivalGame::defend_spawn_monster(MonsterType type, MonsterTier tier, 
 	m->set_global_position(p);
 	m->init(type, &D.world, nullptr, sub_seed(D.seed, 0x51E6E, uint64_t(D.wave), uint64_t(D.spawned)), Rect2(-1e5f, -1e5f, 2e5f, 2e5f));
 	m->set_siege(&D.siege);
+	if (D.spread && boss == DefendBoss::None) {
+		// Section 14, item 14: its own lane field and weave (from the night's seed and its spawn count).
+		Rng lr(sub_seed(D.seed, 0x1A4E2ULL, uint64_t(D.wave), uint64_t(D.spawned)));
+		const int lane = D.lanes.empty() ? -1 : int(lr.next() % uint32_t(D.lanes.size()));
+		float weave = lr.range(-1.0f, 1.0f);
+		weave = std::abs(weave) < 0.15f ? (weave < 0.0f ? -0.15f : 0.15f) : weave;
+		m->set_lane(lane, weave);
+	}
 	defend_ghost_pass(m); // (a Ghost: through the hedges and barricades)
 	if (boss != DefendBoss::None && avenue >= 0 && avenue < int(D.avenues.size())) {
 		m->set_avenue(D.avenues[size_t(avenue)]);
@@ -677,6 +686,9 @@ void FestivalGame::defend_preview() {
 		D.beacons.push_back(b);
 	}
 	D.next_line = String("Next: ") + String(defend_wave_summary(D.next).c_str());
+	if (std::abs(defend_dev_count_ - 1.0f) > 1e-3f || std::abs(defend_dev_hp_ - 1.0f) > 1e-3f || std::abs(defend_dev_boss_hp_ - 1.0f) > 1e-3f) {
+		D.next_line += vformat("   [dev: count x%.2f, HP x%.2f, boss HP x%.2f]", defend_dev_count_, defend_dev_hp_, defend_dev_boss_hp_);
+	}
 	UtilityFunctions::print(vformat("DEFEND preview wave %d: %d beacons; %s", D.wave, int(D.beacons.size()), D.next_line));
 }
 
@@ -684,6 +696,7 @@ void FestivalGame::defend_preview() {
 void FestivalGame::defend_monsters_step(float dt) {
 	(void)dt;
 	Defend &D = *defend_;
+	D.lanes_step(); // (section 14, item 14: a lane field a frame after a rebuild)
 	// Monsters out of other monsters (slime splits, brood packs), while there is room.
 	if (!D.pending.empty()) {
 		std::vector<Defend::Pending> now;

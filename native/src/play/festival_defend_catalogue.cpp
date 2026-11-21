@@ -467,8 +467,8 @@ void FestivalGame::defend_spark_discharge(DefendItem &it) {
 	defend_sfx("spark_zap"); // (once a discharge, not once an arc)
 	Monster *cur = it.target && D.is_alive(it.target) && defend_turret_can_hit(it, it.target) ? it.target : nullptr;
 	if (!cur) {
-		// (manned, nothing in reach: it crackles into the ground ahead)
-		Vector3 to = it.pos + Vector3(std::sin(it.aim), 0, std::cos(it.aim)) * 3.0f;
+		// (manned, nothing in reach: it crackles into the ground ahead, toward the crosshair)
+		Vector3 to = it.pos + Vector3(std::sin(it.aim), 0, std::cos(it.aim)) * (it.manned && D.aim_on ? Math::clamp(flat(D.aim_point, it.pos), 1.5f, 3.5f) : 3.0f);
 		to.y = streamer_->ground(to.x, to.z);
 		defend_arc(from, to);
 		it.last_chain = 0;
@@ -526,7 +526,9 @@ void FestivalGame::defend_mortar_fire(DefendItem &it) {
 	const Vector3 fwd(std::sin(it.aim), 0, std::cos(it.aim));
 	Vector3 aim;
 	const float est = 1.1f + 0.7f * Math::clamp(defend_turret_range(it) * 0.5f / 30.0f, 0.0f, 1.0f);
-	if (it.target && D.is_alive(it.target) && defend_turret_can_hit(it, it.target)) {
+	if (it.manned && D.aim_on) {
+		aim = D.aim_point; // the turret view (section 14, item 16): on the crosshair's point (clamped to its reach below)
+	} else if (it.target && D.is_alive(it.target) && defend_turret_can_hit(it, it.target)) {
 		const Vector3 v = it.target->get_velocity();
 		aim = it.target->get_global_position() + Vector3(v.x, 0, v.z) * est; // (led by where it is going)
 	} else {

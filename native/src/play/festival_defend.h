@@ -223,6 +223,16 @@ struct FestivalGame::Defend {
 	bool on_deck(const godot::Vector3 &at) const;
 	std::vector<float> flow_cost; // per walk-grid cell, set once: the footpaths count less than the grass (x DEFEND_PATH_COST)
 	std::vector<float> flow_extra; // per walk-grid cell, in cells: the barricades' extra cost (refilled on every rebuild)
+	// The march's spread (section 14, item 14): DEFEND_LANES fields like `flow`, each with its own smooth random cost
+	// laid over the grass (lane_cost, set once with flow_cost; barricades' extra on top), so each monster crosses the
+	// fields its own way and only the hedges' gates bring them together. Rebuilt with `flow`. spread off (tests that
+	// stage things on `flow`'s exact walk): every monster walks `flow`, spawns on its point, no weave, no crowding.
+	bool spread = true;
+	std::vector<FlowField> lanes;
+	std::vector<std::vector<float>> lane_cost;
+	int lanes_dirty = 0; // lanes still to rebuild since the last rebuild_flow (one a frame: lanes_step)
+	void lanes_step();
+	int alive_cap = DEFEND_MAX_ALIVE; // the alive cap (the dev menu's count multiplier raises it)
 	std::vector<godot::Vector3> spawns;
 	std::vector<float> spawn_walk; // walking metres from each spawn point to the hall's porch (along the flow field)
 	float wall_t = 0.0f; // the soft wall's toast (not again for a while)
@@ -299,6 +309,14 @@ struct FestivalGame::Defend {
 	godot::Ref<godot::StandardMaterial3D> ghost_teal, ghost_red, ring_teal, ring_red;
 	// In the field.
 	int manning = -1; // the turret's id the kid is on
+	// The turret view (section 14, item 16): where the view looks (yaw as a turret's aim: (sin, 0, cos); pitch up
+	// from level), the crosshair's point in the world, the monster under it (or nearly: the aim assist), whether the
+	// point is within the turret's reach, and the crosshair state the HUD last got (-1: hidden).
+	float view_yaw = 0.0f, view_pitch = -0.12f;
+	godot::Vector3 aim_point;
+	Monster *aim_monster = nullptr;
+	bool aim_in_range = false, aim_on = false;
+	int crosshair = -1;
 	bool hush = false; // X was just used (placed, got off, picked): it does nothing more until released
 	bool radial = false, radial_release = false;
 	int radial_item = -1, radial_sel = -1;
@@ -496,8 +514,16 @@ struct FestivalGame::Defend {
 float defend_flow_walk(const FlowField &flow, godot::Vector3 p);
 // The walk-grid cost layer for the crescent map: a metre on a footpath or an avenue counts this much of one on
 // the grass (section 2: monsters prefer the footpaths, so traps placed on them get the most use).
-constexpr float DEFEND_PATH_COST = 0.8f;
+// (Section 14, item 14: 1, the same as the grass. Monsters end up by the footpaths only because the hedges' gates
+// funnel them there; the layer stays, so a preference can come back with one number.)
+constexpr float DEFEND_PATH_COST = 1.0f;
 std::vector<float> defend_flow_cost(const NavGrid &nav, const DefendLayout &layout);
+// The march's spread: how many lane fields, and lane k's cost layer (base x a smooth random field, about 9 m across,
+// from 0.5 to 2 times; from the night's seed).
+constexpr int DEFEND_LANES = 5;
+std::vector<float> defend_lane_cost(const NavGrid &nav, const std::vector<float> &base, uint64_t seed, int k);
+// How far (metres) a marcher's waypoint swings to the side at the most (its weave), out in the fields.
+constexpr float DEFEND_WEAVE = 2.6f;
 // Section 2: a turret or device on the porch deck stands about 2 m higher than one on the lawn, which gives it
 // this much more range.
 constexpr float DEFEND_PORCH_RANGE = 1.15f;

@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/cpu_particles3d.hpp>
 #include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/label3d.hpp>
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
@@ -50,6 +51,8 @@ public:
 	void _ready() override;
 	void _process(double delta) override;
 	void _exit_tree() override;
+	// Defend Town Hall's turret view only: mouse motion while the kid is seated (nothing else reads it).
+	void _input(const godot::Ref<godot::InputEvent> &event) override;
 
 	void start_world(int64_t seed);
 	void set_seed(int64_t s) { seed_ = s; }
@@ -266,6 +269,17 @@ private:
 	int defend_candy_ = -1; // --defend-candy=N (-1: the mode's 120)
 	godot::String defend_profile_path_; // --defend-profile=<path> (default user://defend_profile.cfg)
 	bool defend_restart_ = false; // a lost night starts again (after the frame's defend step)
+	// The dev menu (Ctrl+Alt+D, hud.gd; section 14, item 15): kept here, not in Defend, so they last through retries and
+	// new nights; never saved. count: every wave's non-boss monsters x this; hp, boss_hp: hit points x these (new spawns).
+	float defend_dev_count_ = 1.0f, defend_dev_hp_ = 1.0f, defend_dev_boss_hp_ = 1.0f;
+	bool defend_dev_panel_ = false; // the panel is open (the mouse is not captured on a turret meanwhile)
+	// Defend::spread for each new night (tests staged on the main flow field's exact walk turn it off).
+	bool defend_spread_ = true;
+	godot::Dictionary defend_dev_get() const;
+	void defend_dev_set(const godot::String &key, const godot::Variant &value);
+	int defend_dev_cap() const; // the alive cap for the count multiplier (40, up to 160)
+	// The turret view (section 14, item 16): mouse motion while seated, summed until the next frame reads it.
+	godot::Vector2 aim_mouse_;
 	void defend_begin(int64_t seed);
 	void defend_stop();
 	void defend_area_loaded(Area &a);
@@ -307,6 +321,12 @@ private:
 	bool defend_move(int id);
 	int defend_sell(int id); // the refund (-1: refused)
 	void defend_man(int id, bool on);
+	// The turret view (section 14, item 16): the seated kid's aim from the mouse and sticks, the camera over the
+	// shoulder, the crosshair's point and the monster under it (festival_defend_aim.cpp).
+	void defend_aim_step(DefendItem &it, float dt);
+	void defend_aim_end(); // the view back to the usual camera, the mouse freed, the crosshair hidden
+	bool defend_aim_pick(const godot::Vector3 &from, const godot::Vector3 &dir, float max_t, Monster *&hit, float &hit_t) const;
+	bool defend_spread_test(const godot::String &name, float dt, const std::function<void(bool, const godot::String &)> &check);
 	bool defend_reset_trap(int id);
 	void defend_rebuild_nav();
 	void defend_ghost_refresh();

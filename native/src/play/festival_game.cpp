@@ -143,6 +143,8 @@ void FestivalGame::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_on_defend_start", "choice", "difficulty"), &FestivalGame::on_defend_start); // its menu card
 	ClassDB::bind_method(D_METHOD("_on_defend_choice", "id"), &FestivalGame::on_defend_choice); // its results screen
 	ClassDB::bind_method(D_METHOD("defend_menu_info"), &FestivalGame::defend_menu_info);
+	ClassDB::bind_method(D_METHOD("defend_dev_get"), &FestivalGame::defend_dev_get); // its dev menu (Ctrl+Alt+D, hud.gd)
+	ClassDB::bind_method(D_METHOD("defend_dev_set", "key", "value"), &FestivalGame::defend_dev_set);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "seed"), "set_seed", "get_seed");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lightning"), "set_lightning", "get_lightning");
 	ADD_SIGNAL(MethodInfo("world_started", PropertyInfo(Variant::INT, "seed")));

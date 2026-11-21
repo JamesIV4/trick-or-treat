@@ -48,6 +48,18 @@ public:
 	void set_auto_follow(bool on) { auto_follow_ = on; }
 	void set_shake_scale(float s) { shake_scale_ = godot::Math::clamp(s, 0.0f, 1.5f); }
 	void set_base_fov(float f) { base_fov_ = godot::Math::clamp(f, 45.0f, 80.0f); }
+	// Defend Town Hall's turret view (nothing else turns it on): over the right shoulder of `pivot` (the seated kid's
+	// head), looking along yaw (a turret's aim: (sin, 0, cos)) and pitch (radians up from level), the crosshair at
+	// the middle of the screen. It blends in and out; off, the usual camera comes back looking the same way.
+	void set_aim_view(bool on);
+	void set_aim_pose(const godot::Vector3 &pivot, float yaw, float pitch) {
+		aim_pivot_ = pivot;
+		aim_yaw_ = yaw;
+		aim_pitch_ = pitch;
+	}
+	bool aim_view() const { return aim_on_; }
+	float orbit_speed() const { return orbit_speed_; } // (the Options menu's camera speed: the turret view's too)
+	float aim_blend() const { return aim_k_; } // 0 the usual camera .. 1 the turret view
 
 protected:
 	static void _bind_methods();
@@ -70,6 +82,9 @@ private:
 	float overview_pitch_ = 0.95f;
 	float orbit_speed_ = 1.0f, shake_scale_ = 1.0f, base_fov_ = 56.0f;
 	bool invert_orbit_ = false, auto_follow_ = true;
+	bool aim_on_ = false;
+	float aim_k_ = 0.0f, aim_yaw_ = 0.0f, aim_pitch_ = 0.0f, aim_arm_ = 3.3f;
+	godot::Vector3 aim_pivot_;
 };
 
 } // namespace tot
