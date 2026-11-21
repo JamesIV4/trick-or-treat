@@ -655,7 +655,7 @@ void FestivalGame::defend_preview() {
 	if (!D.arena || D.spawns.empty()) {
 		return;
 	}
-	D.next = defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()), defend_difficulty_budget(D.difficulty));
+	D.next = defend_plan(D.wave); // (a wave written in the wave editor, if it is)
 	D.next_ok = true;
 	// A beacon on each spawn point the wave uses, in the colour of the first pack to come out of it (the nest
 	// beacon: a soft column of light seen from across the town).
@@ -686,10 +686,11 @@ void FestivalGame::defend_preview() {
 		D.beacons.push_back(b);
 	}
 	D.next_line = String("Next: ") + String(defend_wave_summary(D.next).c_str());
-	if (std::abs(defend_dev_count_ - 1.0f) > 1e-3f || std::abs(defend_dev_hp_ - 1.0f) > 1e-3f || std::abs(defend_dev_boss_hp_ - 1.0f) > 1e-3f) {
-		D.next_line += vformat("   [dev: count x%.2f, HP x%.2f, boss HP x%.2f]", defend_dev_count_, defend_dev_hp_, defend_dev_boss_hp_);
+	if (std::abs(defend_dev_count_ - DEFEND_DEV_COUNT) > 1e-3f || std::abs(defend_dev_hp_ - DEFEND_DEV_HP) > 1e-3f || std::abs(defend_dev_boss_hp_ - DEFEND_DEV_BOSS_HP) > 1e-3f ||
+			std::abs(defend_dev_ratio_ - DEFEND_SPAWN_RATIO) > 1e-3f) { // (off the defaults: say so)
+		D.next_line += vformat("   [dev: count x%.2f, HP x%.2f, boss HP x%.2f, ratio %.2f]", defend_dev_count_, defend_dev_hp_, defend_dev_boss_hp_, defend_dev_ratio_);
 	}
-	UtilityFunctions::print(vformat("DEFEND preview wave %d: %d beacons; %s", D.wave, int(D.beacons.size()), D.next_line));
+	UtilityFunctions::print(vformat("DEFEND preview wave %d%s: %d beacons; %s", D.wave, D.next.custom ? " (written in the wave editor)" : "", int(D.beacons.size()), D.next_line));
 }
 
 // ---------------------------------------------------------------- frame

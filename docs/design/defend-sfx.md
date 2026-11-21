@@ -96,7 +96,7 @@ minimum gap. `MAX_SAME` alone only restarts the oldest copy, so it would not thi
 | Name | Sound | Fire it when | Call | Gap | Replaces |
 | --- | --- | --- | --- | --- | --- |
 | `hall_hit` | A wooden knock and an iron clang | Every hit on the hall. The 1 s gap does the "one a second" rule, so `D.clang_t` can go. | `play_sfx` | 1.0 s | `play_hit(0)` in `festival_defend.cpp` |
-| `hall_alarm` | A slow alarm bell, a 2.4 s seamless **loop**, quiet so it sits under the music | `set_loop("hall_alarm", hp < 25% of max)` every frame, so a repair stops it. Call `stop_loops()` when the night is won or lost. | `set_loop` | | |
+| `hall_alarm` | **Unused since 2026-11-21** (the user asked for the persistent ding to go: defend-town-hall.md, section 14, item 18). A slow alarm bell, a 2.4 s seamless **loop**, quiet so it sits under the music | `set_loop("hall_alarm", hp < 25% of max)` every frame, so a repair stops it. Call `stop_loops()` when the night is won or lost. | `set_loop` | | |
 | `hall_bell` | A big deep bell with a slow beat | The Town Hall bell rope is pulled (the stun) | `play_sfx` | 1.0 s | |
 | `hall_door` | The double doors creaking open, then a bump | The hall doors swing open (a hired helper runs out) | `play_sfx` | 0.5 s | |
 

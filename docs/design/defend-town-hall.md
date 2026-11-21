@@ -244,9 +244,11 @@ If scope is tight, every one of these special behaviours can be cut to plain sta
 
 | Wave | Boss | Based on | HP | What makes it different |
 | --- | --- | --- | --- | --- |
-| 5 | King Pumpkin | Pumpkin Hopper | 300 | Each landing sends out a ring that springs every trap near it. |
-| 10 | The Wrapped One | Mummy | 800 | Wraps every turret within 8 m every 12 s. |
-| 15 | The Broodmother | Spider | 1,500 | Drops a pack of small spiders every 10 s. |
+| 5 | King Pumpkin | Pumpkin Hopper | 150 **[CHANGED, USER 2026-11-21]** (was 300) | Each landing sends out a ring that springs every trap near it. |
+| 10 | The Wrapped One | Mummy | 400 (was 800) | Wraps every turret within 8 m every 12 s. |
+| 15 | The Broodmother | Spider | 750 (was 1,500) | Drops a pack of small spiders every 10 s. |
+
+Boss HP is half the original table (section 14, item 17).
 
 Bosses are very large and very slow, as you asked. They walk down one of three avenues, announced
 during setup by a tall beacon. They step over barricades and flatten them. In Endless the three
@@ -307,8 +309,8 @@ instead.
 
 | Wave | Budget | New this wave | Largest tier |
 | --- | --- | --- | --- |
-| 1 | 8 | Pumpkin Hopper | Normal |
-| 2 | 14 | Gremlin | Normal |
+| 1 | 8 | Gremlin **[CHANGED, USER 2026-11-21]** | Normal |
+| 2 | 14 | Pumpkin Hopper (the harder of the two, so second) | Normal |
 | 3 | 22 | Bat | Normal |
 | 4 | 30 | Rattlebones | Big (one) |
 | 5 | 40 | **Boss: King Pumpkin** | Big |
@@ -650,7 +652,7 @@ in about 40 seconds. A few leaks hurt but do not end it.
 | Being hit, hall off screen | An arrow at the screen edge points to it | A clang per hit, limited to one a second | |
 | Being hit, player within 25 m | Bar shakes | | A small camera shake |
 | Below 50% | Bar turns orange | | Shutters hang loose, a little smoke |
-| Below 25% | Bar turns red and pulses | A slow alarm bell under the music | Lights flicker |
+| Below 25% | Bar turns red and pulses | None **[CHANGED, USER 2026-11-21]** (the alarm loop is gone: section 14, item 18) | Lights flicker |
 
 The camera is never taken away from the player.
 
@@ -1110,6 +1112,7 @@ and the tympanum's pumpkin medallion are unchanged.
       spawned. The alive cap grows with it, up to 160.
     - **Enemy health multiplier:** for monsters and bosses separately. It applies to monsters
       spawned from then on.
+    - **Spawns per health:** the ratio from item 17.
     - The values last for the session and are never saved.
 16. **Manning a turret is an over-the-shoulder view with a crosshair**, as in a third-person
     shooter.
@@ -1120,3 +1123,47 @@ and the tympanum's pumpkin medallion are unchanged.
       take the monster under the crosshair, with a small aim assist.
     - **The crosshair** turns red over a monster in reach and dims when the point is out of range.
     - This replaces section 10's "left stick aims, the camera pulls back a little".
+17. **Bosses have too much health; spawns follow health.**
+    - **Boss HP is halved** in the table (section 3): King Pumpkin 150, The Wrapped One 400, The
+      Broodmother 750. The dev menu's Boss health multiplier applies on top.
+    - **Spawns to health:** each Normal pack comes `(wave's mean HP / kind's HP / health setting)^ratio`
+      times as big, clamped to x0.25..x4. The wave's mean is the plain mean of the base HP of the
+      kinds unlocked so far.
+      - So weaker kinds come in bigger packs, and a lower health setting brings more bodies.
+      - The ratio never takes a pack below one body. Big, Huge and bosses are left as they are.
+      - A wave of one kind (wave 1) comes as planned.
+    - **The ratio is a setting** in the dev menu ("Spawns per health": 0 off up to 3). At 1, half the
+      health means twice the bodies. The default is 0.25 (item 21). The alive cap grows with the
+      health part.
+    - It applies at spawn time. The wave plans and their budgets are unchanged, but the preview counts
+      are pre-ratio.
+18. **No alarm loop when the hall is low.** The persistent bell below 25% is gone. The red pulsing bar
+    and the flickering lights stay.
+19. **Waves 1 and 2 swap their new kind:** Gremlins on wave 1, Pumpkin Hoppers on wave 2, because the
+    pumpkins are harder.
+20. **A wave editor**, to set the number and kinds of enemies in each wave. It opens from the dev menu
+    (Ctrl+Alt+D, then "Wave editor...").
+    - **What you can set:** for waves 1 to 30, the boss (or none) and a list of rows. Each row is an
+      enemy kind, a size (Normal, Big or Huge) and how many.
+    - **Waves you haven't written** show the director's plan for this night, as a place to start.
+      Changing anything writes the wave, and "Back to the director's plan" undoes it.
+    - **How a written wave plays:** it replaces the director's plan on every night. It uses that
+      wave's usual spawn points, gaps, rush and double groups.
+      - Normal rows come in packs of the wave's usual sizes, shuffled so the kinds take turns. Big and
+        Huge come one at a time.
+      - The counts are for Spooky. Cozy and Nightmare scale them (x0.75, x1.3), never below one.
+      - The dev count multiplier still applies. The spawns-per-health ratio (item 17) does not, so what
+        you write is what comes.
+    - **Saving:** every change is saved at once to `game/data/defend_waves.json`, or
+      `user://defend_waves.json` where the game folder can't be written. Kinds, sizes and bosses are
+      named in words, so the file can be edited by hand.
+    - Tests ignore the file unless they are given `--defend-waves=<path>`.
+    - If you change the coming wave during setup, its beacons and "Next:" line update straight away.
+21. **The dev menu's defaults are the user's picks:** enemy count x5, enemy health x1, boss health x0.5
+    and spawns per health 0.25.
+    - The boss multiplier applies on top of item 17's halved table, so King Pumpkin has 75 HP.
+    - At x5 the alive cap is 160.
+    - "Reset all" goes back to these values, not to x1.
+    - The "Next:" line shows the dev values only when they differ from these defaults.
+    - Tests start from x1, x1, x1 with the ratio at 0.25, because their checks count bodies and HP as
+      written. `--defend-dev=defaults` keeps the shipped values.

@@ -35,8 +35,9 @@ std::vector<MonsterType> defend_wave_types(int wave) {
 		MonsterType type;
 	};
 	static const Unlock order[] = {
-		{ 1, MonsterType::PumpkinHopper },
-		{ 2, MonsterType::Gremlin },
+		// (section 14, item 19: Gremlins first, Hoppers second; the user found the pumpkins the harder of the two)
+		{ 1, MonsterType::Gremlin },
+		{ 2, MonsterType::PumpkinHopper },
 		{ 3, MonsterType::Bat },
 		{ 4, MonsterType::Skeleton }, // Rattlebones
 		{ 6, MonsterType::Spider },
@@ -83,6 +84,8 @@ struct Counts {
 	int normal = 0, big = 0, huge = 0;
 };
 
+void schedule_groups(DefendWavePlan &p, const std::vector<DefendGroup> &packs, const std::vector<DefendGroup> &bigs, const DefendWaveRow &row, Rng &rng);
+
 void build_groups(DefendWavePlan &p, const Counts &c, const std::vector<MonsterType> &types, const std::vector<float> &weight, const DefendWaveRow &row, uint64_t seed) {
 	Rng rng(seed, 43);
 	p.groups.clear();
@@ -103,6 +106,11 @@ void build_groups(DefendWavePlan &p, const Counts &c, const std::vector<MonsterT
 		bigs.push_back(g);
 	}
 	rng.shuffle(bigs);
+	schedule_groups(p, packs, bigs, row, rng);
+}
+
+// Interleave the packs and the big ones, then say when each comes and from where (build_groups and a custom wave's).
+void schedule_groups(DefendWavePlan &p, const std::vector<DefendGroup> &packs, const std::vector<DefendGroup> &bigs, const DefendWaveRow &row, Rng &rng) {
 	// Interleave: a big one after every few packs, never the first group.
 	std::vector<DefendGroup> order;
 	const size_t every = bigs.empty() ? 0 : std::max<size_t>(1, packs.size() / (bigs.size() + 1));
@@ -173,14 +181,10 @@ int defend_stars(int reached_wave, bool won, float lowest_hall_fraction, bool re
 	return retried ? std::min(stars, 2) : stars;
 }
 
-DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues, float budget_scale) {
-	DefendWavePlan p;
+namespace {
+// The spawn points in use (a fresh few each wave), the rush and the double groups: every plan's start.
+void plan_head(DefendWavePlan &p, int wave, int spawn_points, const DefendWaveRow &row, Rng &rng) {
 	p.wave = wave;
-	// (section 4's table: wave 2 is 14, wave 4 is 30; the difficulty scales it)
-	const int budget = std::max(1, int(std::floor(defend_wave_budget(wave) * budget_scale)));
-	const DefendWaveRow row = defend_wave_row(wave);
-	Rng rng(sub_seed(seed, 0xDEF3D, uint64_t(wave)), 41);
-	// The spawn points in use: a fresh few each wave.
 	std::vector<int> all;
 	for (int i = 0; i < spawn_points; ++i) {
 		all.push_back(i);
@@ -193,6 +197,43 @@ DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int a
 	}
 	p.rush = defend_wave_rush(wave);
 	p.double_groups = defend_wave_double(wave);
+}
+
+// The boss's group (DEFEND_BOSS_AT into the wave, its escorts leading), then the plan's counts: every plan's end.
+void plan_tail(DefendWavePlan &p) {
+	if (p.boss != DefendBoss::None) {
+		DefendGroup g;
+		g.members.push_back(boss_stats(p.boss).type);
+		g.tiers.push_back(MonsterTier::Boss);
+		g.boss = p.boss;
+		g.avenue = p.boss_avenue;
+		g.at = DEFEND_BOSS_AT;
+		auto it = std::find_if(p.groups.begin(), p.groups.end(), [](const DefendGroup &x) { return x.at > DEFEND_BOSS_AT; });
+		p.groups.insert(it, g);
+	}
+	p.budget = 0;
+	p.monsters = 0;
+	for (int &n : p.by_tier) {
+		n = 0;
+	}
+	for (const DefendGroup &g : p.groups) {
+		for (size_t k = 0; k < g.members.size(); ++k) {
+			const MonsterTier t = g.tier(k);
+			p.by_tier[int(t)]++;
+			p.budget += t == MonsterTier::Boss ? 0 : tier_stats(t).cost;
+			p.monsters++;
+		}
+	}
+}
+} // namespace
+
+DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues, float budget_scale) {
+	DefendWavePlan p;
+	// (section 4's table: wave 2 is 14, wave 4 is 30; the difficulty scales it)
+	const int budget = std::max(1, int(std::floor(defend_wave_budget(wave) * budget_scale)));
+	const DefendWaveRow row = defend_wave_row(wave);
+	Rng rng(sub_seed(seed, 0xDEF3D, uint64_t(wave)), 41);
+	plan_head(p, wave, spawn_points, row, rng);
 	// A boss wave: the boss, and escorts worth half the budget.
 	p.boss = defend_wave_boss(wave);
 	int spend = budget;
@@ -250,30 +291,81 @@ DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int a
 		}
 		p.upgrades++;
 	}
-	if (p.boss != DefendBoss::None) {
-		DefendGroup g;
-		g.members.push_back(boss_stats(p.boss).type);
-		g.tiers.push_back(MonsterTier::Boss);
-		g.boss = p.boss;
-		g.avenue = p.boss_avenue;
-		g.at = DEFEND_BOSS_AT;
-		auto it = std::find_if(p.groups.begin(), p.groups.end(), [](const DefendGroup &x) { return x.at > DEFEND_BOSS_AT; });
-		p.groups.insert(it, g);
-	}
-	p.budget = 0;
-	p.monsters = 0;
-	for (const DefendGroup &g : p.groups) {
-		for (size_t k = 0; k < g.members.size(); ++k) {
-			const MonsterTier t = g.tier(k);
-			p.by_tier[int(t)]++;
-			p.budget += t == MonsterTier::Boss ? 0 : tier_stats(t).cost;
-			p.monsters++;
-		}
-	}
+	plan_tail(p);
 	if (p.boss != DefendBoss::None) {
 		p.budget = budget; // (the boss is the other half)
 	}
 	return p;
+}
+
+DefendWavePlan defend_plan_custom(const DefendWaveCustom &c, int wave, int spawn_points, uint64_t seed, int avenues, float budget_scale) {
+	DefendWavePlan p;
+	p.custom = true;
+	const DefendWaveRow row = defend_wave_row(wave);
+	Rng rng(sub_seed(seed, 0xDEF3D, uint64_t(wave)), 41);
+	plan_head(p, wave, spawn_points, row, rng);
+	p.boss = c.boss;
+	if (p.boss != DefendBoss::None) {
+		p.boss_avenue = rng.irange(0, std::max(1, avenues) - 1);
+		p.boss_hp = defend_boss_hp(p.boss, wave);
+	}
+	// Each Normal entry in packs of its kind (the row's sizes), each Big or Huge on its own; the packs shuffled so the
+	// kinds take turns, then timed and placed as a generated wave's are. The counts are for Spooky: the difficulty's
+	// budget scale goes on each (rounded, never below one for an entry that asks for any).
+	Rng grng(sub_seed(seed, 0x6A0E5, uint64_t(wave)), 43);
+	std::vector<DefendGroup> packs, bigs;
+	for (const DefendWaveEntry &e : c.entries) {
+		if (e.count <= 0 || e.tier == MonsterTier::Boss) {
+			continue;
+		}
+		int left = std::max(1, int(std::lround(float(e.count) * budget_scale)));
+		while (left > 0) {
+			DefendGroup g;
+			const int size = e.tier == MonsterTier::Normal ? std::min(left, grng.irange(row.size_lo, row.size_hi)) : 1;
+			g.members.assign(size, e.type);
+			if (e.tier != MonsterTier::Normal) {
+				g.tiers.push_back(e.tier);
+			}
+			left -= size;
+			(e.tier == MonsterTier::Normal ? packs : bigs).push_back(g);
+		}
+	}
+	grng.shuffle(packs);
+	grng.shuffle(bigs);
+	if (packs.empty() && !bigs.empty()) {
+		packs.push_back(bigs.back()); // (a wave of big ones only: one of them leads)
+		bigs.pop_back();
+	}
+	for (DefendGroup &g : packs) {
+		g.exact = true;
+	}
+	for (DefendGroup &g : bigs) {
+		g.exact = true;
+	}
+	schedule_groups(p, packs, bigs, row, grng);
+	p.peak = peak_alive(p);
+	plan_tail(p);
+	return p;
+}
+
+std::vector<DefendWaveEntry> defend_plan_entries(const DefendWavePlan &plan) {
+	// (in the order each kind and tier first comes)
+	std::vector<DefendWaveEntry> out;
+	for (const DefendGroup &g : plan.groups) {
+		if (g.boss != DefendBoss::None) {
+			continue;
+		}
+		for (size_t k = 0; k < g.members.size(); ++k) {
+			const MonsterTier t = g.tier(k);
+			auto it = std::find_if(out.begin(), out.end(), [&](const DefendWaveEntry &e) { return e.type == g.members[k] && e.tier == t; });
+			if (it == out.end()) {
+				out.push_back({ g.members[k], t, 1 });
+			} else {
+				it->count++;
+			}
+		}
+	}
+	return out;
 }
 
 std::string defend_wave_summary(const DefendWavePlan &plan) {

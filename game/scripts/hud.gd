@@ -2745,7 +2745,7 @@ func _close_menu(notify: bool) -> void:
 func _process(delta: float) -> void:
 	# (Defend Town Hall's turret view captures the mouse; any menu or the dev panel always gets the cursor back,
 	# whether or not the game's own step runs under it.)
-	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (_menu != null or (_dev_panel != null and _dev_panel.visible)):
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (_menu != null or _dev_open()):
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var typing := get_viewport().gui_get_focus_owner() is LineEdit
 	if not _photo_mode and Input.is_action_just_pressed("toggle_hud") and not typing and not _defend_build:
@@ -2825,6 +2825,8 @@ func _options_input(delta: float) -> void:
 ## (FestivalGame.defend_dev_get / defend_dev_set); nothing is saved.
 const DEV_COUNT := [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
 const DEV_HP := [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 25.0]
+## The spawns-to-health ratio (section 14, item 17): 0 off, 1 half the health brings twice the bodies.
+const DEV_RATIO := [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 var _dev_panel: PanelContainer
 var _dev_values := {} # key -> the Label showing it
 var _dev_note: Label
@@ -2842,8 +2844,15 @@ func _toggle_dev() -> void:
 	if _dev_panel == null:
 		_build_dev()
 	_dev_panel.visible = not _dev_panel.visible
-	g.defend_dev_set("panel", _dev_panel.visible)
+	if not _dev_panel.visible and _wave_panel != null:
+		_wave_panel.visible = false # (the chord closes the wave editor with the panel)
+	g.defend_dev_set("panel", _dev_open())
 	_dev_refresh()
+
+
+## The dev panel or the wave editor is up (the game lets the mouse go meanwhile).
+func _dev_open() -> bool:
+	return (_dev_panel != null and _dev_panel.visible) or (_wave_panel != null and _wave_panel.visible)
 
 
 func _build_dev() -> void:
@@ -2862,7 +2871,7 @@ func _build_dev() -> void:
 	var title := _display_label(26, Color(0.6, 1.0, 0.65))
 	title.text = "Dev  (Ctrl+Alt+D)"
 	col.add_child(title)
-	for row in [["count", "Enemy count", DEV_COUNT], ["hp", "Enemy health", DEV_HP], ["boss_hp", "Boss health", DEV_HP]]:
+	for row in [["count", "Enemy count", DEV_COUNT], ["hp", "Enemy health", DEV_HP], ["boss_hp", "Boss health", DEV_HP], ["ratio", "Spawns per health", DEV_RATIO]]:
 		var key: String = row[0]
 		var steps: Array = row[2]
 		var h := HBoxContainer.new()
@@ -2883,14 +2892,19 @@ func _build_dev() -> void:
 		var plus := _dev_button("+")
 		plus.pressed.connect(func(): _dev_step(key, steps, 1))
 		h.add_child(plus)
-	var reset := _dev_button("Reset all to x1")
+	var reset := _dev_button("Reset all")
 	reset.pressed.connect(func():
 		var g := _dev_game()
 		if g:
-			for k in ["count", "hp", "boss_hp"]:
-				g.defend_dev_set(k, 1.0)
+			var d: Dictionary = g.defend_dev_get()
+			for k in ["count", "hp", "boss_hp", "ratio"]:
+				g.defend_dev_set(k, float(d.get(k + "_default", 1.0)))
 		_dev_refresh())
 	col.add_child(reset)
+	var waves := _dev_button("Wave editor...")
+	waves.name = "WaveEditorButton"
+	waves.pressed.connect(_toggle_waves)
+	col.add_child(waves)
 	_dev_note = _label(15, Color(0.85, 0.9, 1.0, 0.85))
 	_dev_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_dev_note.custom_minimum_size = Vector2(400, 0)
@@ -2926,9 +2940,229 @@ func _dev_refresh() -> void:
 		return
 	var d: Dictionary = g.defend_dev_get()
 	for k in _dev_values:
-		(_dev_values[k] as Label).text = "x%s" % str(snappedf(float(d.get(k, 1.0)), 0.01))
+		var val := str(snappedf(float(d.get(k, 1.0)), 0.01))
+		(_dev_values[k] as Label).text = (("off" if float(d.get(k, 1.0)) <= 0.0 else val) if k == "ratio" else "x%s" % val)
 	var where := "" if bool(d.get("defend", false)) else "\nOnly Defend Town Hall reads these."
-	_dev_note.text = "Count: from the next group spawned (alive cap %d). Health: monsters spawned from now on.%s" % [int(d.get("cap", 40)), where]
+	_dev_note.text = "Count: from the next group spawned (alive cap %d). Health: monsters spawned from now on. Spawns per health: weaker kinds (and lower health) come in bigger packs; 1 = half the health, twice as many.%s" % [int(d.get("cap", 40)), where]
+
+
+## The wave editor (section 14, item 20), opened from the dev panel: each wave's boss and so many of each kind and
+## tier. A wave nobody wrote shows the director's plan for this night; changing anything writes it. Every change is
+## saved at once by the game (FestivalGame.defend_waves_get / defend_waves_set / defend_waves_reset).
+var _wave_panel: PanelContainer
+var _wave_n := 1
+var _wave_title: Label
+var _wave_state: Label
+var _wave_info: Label
+var _wave_boss: OptionButton
+var _wave_rows: VBoxContainer
+var _wave_data := {}
+
+
+func _toggle_waves() -> void:
+	var g := _dev_game()
+	if g == null:
+		return
+	if _wave_panel == null:
+		_build_waves()
+	_wave_panel.visible = not _wave_panel.visible
+	if _wave_panel.visible:
+		var cur := int(g.defend_waves_get(1).get("current", 0))
+		_wave_n = cur if cur > 0 else _wave_n
+		_wave_rebuild()
+	g.defend_dev_set("panel", _dev_open())
+
+
+func _build_waves() -> void:
+	_wave_panel = PanelContainer.new()
+	_wave_panel.name = "WaveEditor"
+	_wave_panel.add_theme_stylebox_override("panel", _box(Color(0.55, 1.0, 0.6), 16))
+	_wave_panel.anchor_left = 1.0
+	_wave_panel.anchor_right = 1.0
+	_wave_panel.anchor_top = 0.5
+	_wave_panel.anchor_bottom = 0.5
+	_wave_panel.offset_left = -700
+	_wave_panel.offset_right = -28
+	_wave_panel.offset_top = -330
+	_wave_panel.offset_bottom = 330
+	_wave_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_wave_panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	_wave_panel.add_child(col)
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 10)
+	col.add_child(top)
+	var prev := _dev_button("<")
+	prev.name = "WavePrev"
+	prev.pressed.connect(func(): _wave_go(-1))
+	top.add_child(prev)
+	_wave_title = _display_label(28, Color(0.6, 1.0, 0.65))
+	_wave_title.custom_minimum_size = Vector2(230, 0)
+	_wave_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	top.add_child(_wave_title)
+	var next := _dev_button(">")
+	next.name = "WaveNext"
+	next.pressed.connect(func(): _wave_go(1))
+	top.add_child(next)
+	var close := _dev_button("Close")
+	close.pressed.connect(_toggle_waves)
+	top.add_child(close)
+	_wave_state = _label(17, Color(0.85, 0.9, 1.0, 0.9))
+	_wave_state.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col.add_child(_wave_state)
+	var bh := HBoxContainer.new()
+	bh.add_theme_constant_override("separation", 10)
+	col.add_child(bh)
+	var bl := _label(20, CREAM)
+	bl.text = "Boss"
+	bl.custom_minimum_size = Vector2(70, 0)
+	bh.add_child(bl)
+	_wave_boss = OptionButton.new()
+	_wave_boss.name = "WaveBoss"
+	_wave_boss.focus_mode = Control.FOCUS_NONE
+	_wave_boss.add_theme_font_size_override("font_size", 18)
+	_wave_boss.item_selected.connect(func(_i): _wave_commit(false))
+	bh.add_child(_wave_boss)
+	var head := _label(16, Color(0.85, 0.9, 1.0, 0.7))
+	head.text = "Enemy                                    Size              How many"
+	col.add_child(head)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(640, 330)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(scroll)
+	_wave_rows = VBoxContainer.new()
+	_wave_rows.name = "WaveRows"
+	_wave_rows.add_theme_constant_override("separation", 6)
+	_wave_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_wave_rows)
+	var bottom := HBoxContainer.new()
+	bottom.add_theme_constant_override("separation", 10)
+	col.add_child(bottom)
+	var add := _dev_button("+ Add enemy")
+	add.name = "WaveAdd"
+	add.pressed.connect(func():
+		_wave_add_row(0, 0, 4)
+		_wave_commit(false))
+	bottom.add_child(add)
+	var revert := _dev_button("Back to the director's plan")
+	revert.name = "WaveRevert"
+	revert.pressed.connect(func():
+		var g := _dev_game()
+		if g:
+			g.defend_waves_reset(_wave_n)
+		_wave_rebuild())
+	bottom.add_child(revert)
+	_wave_info = _label(15, Color(0.85, 0.9, 1.0, 0.85))
+	_wave_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_wave_info.custom_minimum_size = Vector2(640, 0)
+	col.add_child(_wave_info)
+	_wave_panel.visible = false
+
+
+func _wave_go(dir: int) -> void:
+	_wave_n = clampi(_wave_n + dir, 1, int(_wave_data.get("max_wave", 30)))
+	_wave_rebuild()
+
+
+## The whole editor from the game's data for the wave (the rows too).
+func _wave_rebuild() -> void:
+	var g := _dev_game()
+	if g == null or _wave_panel == null:
+		return
+	_wave_data = g.defend_waves_get(_wave_n)
+	_wave_boss.clear()
+	for b in _wave_data.get("bosses", []):
+		_wave_boss.add_item(str(b))
+	_wave_boss.select(int(_wave_data.get("boss", 0)))
+	for c in _wave_rows.get_children():
+		_wave_rows.remove_child(c)
+		c.queue_free()
+	for e in _wave_data.get("entries", []):
+		_wave_add_row(int(e.get("type", 0)), int(e.get("tier", 0)), int(e.get("count", 0)))
+	_wave_refresh()
+
+
+func _wave_add_row(type: int, tier: int, count: int) -> void:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	_wave_rows.add_child(h)
+	var kind := OptionButton.new()
+	kind.name = "Kind"
+	kind.focus_mode = Control.FOCUS_NONE
+	kind.add_theme_font_size_override("font_size", 18)
+	kind.custom_minimum_size = Vector2(260, 0)
+	for t in _wave_data.get("types", []):
+		kind.add_item(str(t))
+	kind.select(type)
+	kind.item_selected.connect(func(_i): _wave_commit(false))
+	h.add_child(kind)
+	var tier_opt := OptionButton.new()
+	tier_opt.name = "Tier"
+	tier_opt.focus_mode = Control.FOCUS_NONE
+	tier_opt.add_theme_font_size_override("font_size", 18)
+	tier_opt.custom_minimum_size = Vector2(120, 0)
+	for t in _wave_data.get("tiers", []):
+		tier_opt.add_item(str(t))
+	tier_opt.select(tier)
+	tier_opt.item_selected.connect(func(_i): _wave_commit(false))
+	h.add_child(tier_opt)
+	var n := SpinBox.new()
+	n.name = "Count"
+	n.min_value = 0
+	n.max_value = int(_wave_data.get("max_count", 200))
+	n.step = 1
+	n.value = count
+	n.custom_minimum_size = Vector2(120, 0)
+	n.value_changed.connect(func(_v): _wave_commit(false))
+	h.add_child(n)
+	var x := _dev_button("x")
+	x.name = "Remove"
+	x.pressed.connect(func():
+		_wave_rows.remove_child(h)
+		h.queue_free()
+		_wave_commit(false))
+	h.add_child(x)
+
+
+## The rows as the game wants them, sent at once (the game saves and, for the coming wave, redraws its preview).
+func _wave_commit(rebuild: bool) -> void:
+	var g := _dev_game()
+	if g == null:
+		return
+	var entries := []
+	for h in _wave_rows.get_children():
+		if h.is_queued_for_deletion():
+			continue
+		var kind := h.get_node("Kind") as OptionButton
+		var tier_opt := h.get_node("Tier") as OptionButton
+		var n := h.get_node("Count") as SpinBox
+		entries.append({"type": kind.selected, "tier": tier_opt.selected, "count": int(n.value)})
+	g.defend_waves_set(_wave_n, {"boss": _wave_boss.selected, "entries": entries})
+	if rebuild:
+		_wave_rebuild()
+	else:
+		_wave_data = g.defend_waves_get(_wave_n)
+		_wave_refresh()
+
+
+func _wave_refresh() -> void:
+	var d := _wave_data
+	var endless := _wave_n > int(d.get("night_waves", 15))
+	_wave_title.text = "Wave %d%s" % [_wave_n, " (Endless)" if endless else ""]
+	var here := " This is the coming wave." if int(d.get("current", 0)) == _wave_n else ""
+	if bool(d.get("custom", false)):
+		_wave_state.text = "Written by you: this wave comes like this on every night." + here
+	else:
+		_wave_state.text = "The director's plan for this night. Change anything to write your own." + here
+	var extras := ""
+	if bool(d.get("rush", false)):
+		extras += " Rush: groups come twice as fast for the first 30 s."
+	if bool(d.get("double", false)):
+		extras += " Double groups: two at once, down two lanes."
+	_wave_info.text = "%d bodies, budget %d (the director's: %d bodies, budget %d), most alive at once about %d.%s\n%s\nCounts are for Spooky (Cozy x0.75, Nightmare x1.3). The dev menu's count multiplier still applies; the spawns-per-health ratio does not. Saved to %s." % [
+		int(d.get("bodies", 0)), int(d.get("budget", 0)), int(d.get("generated_bodies", 0)), int(d.get("generated_budget", 0)), int(d.get("peak", 0)), extras,
+		"Next: " + str(d.get("summary", "")), str(d.get("path", ""))]
 
 
 ## Defend Town Hall's turret view (section 14, item 16): the crosshair in the middle of the screen. state: 0 plain,

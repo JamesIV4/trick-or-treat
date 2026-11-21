@@ -78,10 +78,13 @@ inline DefendBoss defend_wave_boss(int wave) {
 	}
 	return DefendBoss(1 + (wave / 5 - 1) % 3);
 }
-// Endless: each cycle of three bosses comes back with 1.6 x the HP (wave 20 is King Pumpkin at 480).
+// The user found the bosses too tough (section 14, item 17, 2026-11-21): every boss has this much of the table's HP
+// (King Pumpkin 150, The Wrapped One 400, The Broodmother 750). The dev menu's Boss health multiplies on top.
+constexpr float DEFEND_BOSS_HP_SCALE = 0.5f;
+// Endless: each cycle of three bosses comes back with 1.6 x the HP (wave 20 is King Pumpkin at 240).
 inline float defend_boss_hp(DefendBoss b, int wave) {
 	const int cycle = std::max(0, (wave / 5 - 1) / 3);
-	return boss_stats(b).hp * std::pow(1.6f, float(cycle));
+	return boss_stats(b).hp * DEFEND_BOSS_HP_SCALE * std::pow(1.6f, float(cycle));
 }
 // Boss abilities (section 3).
 constexpr float BOSS_SHOCKWAVE_RADIUS = 6.0f; // King Pumpkin: each landing springs every trap this close

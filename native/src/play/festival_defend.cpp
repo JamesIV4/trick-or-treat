@@ -403,11 +403,8 @@ void FestivalGame::defend_sound_step(float dt) {
 	// once the hall has fallen or the night is won, nor under the results (defend_lost, defend_flow_cleared and
 	// defend_show_results stopped them).
 	const bool over = D.phase == Defend::LOST || D.phase == Defend::WON || D.results || (D.phase == Defend::CLEAR && D.wave == DEFEND_NIGHT_WAVES); // (lost, or won)
-	const bool alarm = !over && D.hall_hp < 0.25f * D.hall_max;
-	if (alarm != D.alarm_on) {
-		D.alarm_on = alarm;
-		defend_loop("hall_alarm", alarm);
-	}
+	// (No alarm loop below a quarter: the user asked for the persistent ding to go, 2026-11-21, section 14 item 18.
+	// The red pulsing bar and the flickering lights still say it; hall_alarm stays in audio.gd, unplayed.)
 	const bool hum = !over && D.beams_on > 0;
 	if (hum != D.hum_on) {
 		D.hum_on = hum;
@@ -704,7 +701,7 @@ void FestivalGame::defend_start_wave(bool early) {
 	D.phase = Defend::WAVE;
 	D.timer = 0.0f;
 	// The plan the preview showed (the same night and wave always give the same one).
-	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan_wave(D.wave, int(D.spawns.size()), D.seed, int(D.avenues.size()), defend_difficulty_budget(D.difficulty));
+	D.plan = D.next_ok && D.next.wave == D.wave ? D.next : defend_plan(D.wave); // (a wave written in the wave editor, if it is)
 	D.reached = Math::max(D.reached, D.wave);
 	if (!D.snapshot.is_empty()) {
 		// The night's save stays at this setup's start; quitting mid-wave and continuing from it is trying the wave again.
@@ -751,10 +748,10 @@ void FestivalGame::defend_spawn_group(const DefendGroup &g) {
 	for (size_t k = 0; k < g.members.size(); ++k) {
 		ring = Math::max(ring, 1.4f * tier_stats(g.tier(k)).scale); // (room for the biggest of them)
 	}
-	// The dev menu's count multiplier (section 14, item 15): round(size x it) bodies, the group's members by turns
-	// (a fraction rounds by chance, from the night's seed).
+	// The dev menu's count multiplier (section 14, item 15) and the spawns-to-health ratio (item 17): round(size x
+	// both) bodies, the group's members by turns (a fraction rounds by chance, from the night's seed).
 	Rng rng(sub_seed(D.seed, 0x5CA77E2ULL, uint64_t(D.wave), uint64_t(D.next_group) * 977ULL + uint64_t(D.spawned)));
-	const float want = float(g.members.size()) * Math::max(0.0f, defend_dev_count_);
+	const float want = defend_group_bodies(g, D.wave);
 	int n = int(std::floor(want));
 	n += rng.chance(want - float(n)) ? 1 : 0;
 	if (!D.spread) {
@@ -1184,11 +1181,9 @@ void FestivalGame::defend_step(float dt) {
 			D.timer += dt;
 			int live = D.live();
 			D.alive_cap = defend_dev_cap();
-			// (a group's size after the dev menu's count multiplier; a group bigger than the room left waits, but never
-			// on an empty field)
-			const auto group_size = [&](const DefendGroup &g) {
-				return g.boss != DefendBoss::None ? int(g.members.size()) : int(std::ceil(float(g.members.size()) * Math::max(0.0f, defend_dev_count_)));
-			};
+			// (a group's size after the dev menu's count multiplier and the ratio; a group bigger than the room left
+			// waits, but never on an empty field)
+			const auto group_size = [&](const DefendGroup &g) { return int(std::ceil(defend_group_bodies(g, D.wave) - 1e-4f)); };
 			while (D.next_group < D.plan.groups.size() && D.plan.groups[D.next_group].at <= D.timer &&
 					(live + group_size(D.plan.groups[D.next_group]) <= D.alive_cap || live == 0)) {
 				defend_spawn_group(D.plan.groups[D.next_group]);

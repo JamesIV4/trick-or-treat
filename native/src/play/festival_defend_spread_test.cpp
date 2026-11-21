@@ -17,12 +17,24 @@
 //           the point is on the ground, the crosshair plain, and the next ember flies at that point. Off the seat:
 //           the usual camera, the crosshair hidden. A Goop Cauldron's glob lands on the crosshair's point, and a
 //           Gumball Mortar's volley aims at it.
+//   waves   The wave editor (item 20), on its own --defend-waves file: an unwritten wave 1 shows the director's plan
+//           (Gremlins only: item 19); written in words and numbers (an unknown kind dropped) it becomes the preview,
+//           its groups those kinds only and marked exact; the file has it in words and reads back the same; Cozy
+//           scales the counts; the ratio leaves written groups be; the wave spawns exactly what was written and
+//           clears; Back to the director's undoes it. Then hud.gd's editor from the dev panel: it opens on the coming
+//           wave with a row per entry, + Add enemy and a row's count write the wave, Back undoes it, and Ctrl+Alt+D
+//           closes the lot.
 
 #include "play/festival_defend.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/control.hpp>
+#include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/json.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/spin_box.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
@@ -160,6 +172,7 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 			case 0: {
 				D.ignore_player = true;
 				D.invulnerable = true;
+				defend_dev_set("ratio", 0.0f); // (the groups below are counted as written; the ratio has its own checks, phase 3)
 				// The footpaths cost what the grass does.
 				bool flat_cost = !D.flow_cost.empty();
 				for (float c : D.flow_cost) {
@@ -373,17 +386,53 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 				D.boss = nullptr;
 				defend_dev_set("hp", 1.0f);
 				defend_dev_set("boss_hp", 1.0f);
+				// The spawns-to-health ratio (section 14, item 17), at 1 on wave 6 (Hoppers 2, Gremlins 1, Bats 1,
+				// Rattlebones 3, Spiders 2, Mummies 5 HP: a mean of 2.33).
+				check(std::abs(float(defend_dev_get().get("ratio_default", 0.0f)) - 0.25f) < 1e-4f && std::abs(float(defend_dev_get().get("count_default", 0.0f)) - 5.0f) < 1e-4f &&
+								std::abs(float(defend_dev_get().get("boss_hp_default", 0.0f)) - 0.5f) < 1e-4f && std::abs(defend_dev_count_ - 1.0f) < 1e-4f,
+						"the shipped defaults are count x5, boss health x0.5 and ratio 0.25 (item 21), and a test starts from count x1");
+				defend_dev_set("ratio", 1.0f);
+				D.wave = 6;
+				const auto pack = [&](MonsterType t, int n) {
+					DefendGroup g = group_of(4, n);
+					std::fill(g.members.begin(), g.members.end(), t);
+					return g;
+				};
+				const auto bodies = [&](const DefendGroup &g) {
+					clear_all();
+					D.next_group = 0;
+					defend_spawn_group(g);
+					const int got = D.live();
+					clear_all();
+					return got;
+				};
+				const int gremlins = bodies(pack(MonsterType::Gremlin, 4)), hoppers = bodies(pack(MonsterType::PumpkinHopper, 4)), mummies = bodies(pack(MonsterType::Mummy, 4));
+				check(std::abs(defend_dev_ratio_ - 1.0f) < 1e-4f && gremlins >= 9 && gremlins <= 10 && hoppers >= 4 && hoppers <= 5 && mummies >= 1 && mummies <= 2,
+						vformat("ratio 1 on wave 6: a pack of 4 Gremlins (1 HP) comes as %d, Hoppers (2 HP) %d, Mummies (5 HP) %d", gremlins, hoppers, mummies));
+				DefendGroup big = pack(MonsterType::Gremlin, 1);
+				big.tiers.push_back(MonsterTier::Big);
+				check(bodies(big) == 1 && bodies(pack(MonsterType::Mummy, 1)) == 1, "a Big stays one body, and the ratio never takes a pack of one below one");
+				defend_dev_set("hp", 0.5f);
+				const int half = bodies(pack(MonsterType::PumpkinHopper, 4));
+				check(half >= 9 && half <= 10 && defend_dev_cap() == 80, vformat("health x0.5 at ratio 1: the Hopper pack comes as %d (twice), the alive cap %d", half, defend_dev_cap()));
+				defend_dev_set("hp", 1.0f);
+				defend_dev_set("ratio", 0.0f);
+				const int flat = bodies(pack(MonsterType::Gremlin, 4));
+				defend_dev_set("ratio", 2.0f);
+				const int steep = bodies(pack(MonsterType::Gremlin, 4));
+				check(flat == 4 && steep == 16, vformat("the ratio is a setting: 0 leaves the Gremlins' pack at %d, 2 makes it %d (x4, the clamp)", flat, steep));
+				defend_dev_set("ratio", float(defend_dev_get().get("ratio_default", 0.0f)));
 				// A whole wave at count x3 (wave 3: no boss), a stand-in popping whatever reaches the hall.
 				defend_dev_set("count", 3.0f);
 				D.wave = 3;
 				D.next_ok = false;
 				S.spawned0 = D.spawned;
 				defend_start_wave(false);
-				int n = 0;
+				float n = 0.0f;
 				for (const DefendGroup &g : D.plan.groups) {
-					n += int(g.members.size());
+					n += defend_group_bodies(g, D.wave);
 				}
-				S.want = n * 3;
+				S.want = int(std::lround(n));
 				Engine::get_singleton()->set_time_scale(4.0);
 				S.t = 0.0f;
 				S.phase = 4;
@@ -400,8 +449,8 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 				}
 				Engine::get_singleton()->set_time_scale(1.0);
 				const int got = D.spawned - S.spawned0;
-				check(D.phase != Defend::WAVE && got >= S.want - 2 && got <= S.want + 2,
-						vformat("a whole wave 3 at count x3 spawns %d bodies (%d wanted, 3 x its plan) and clears (%.0f s)", got, S.want, S.t));
+				check(D.phase != Defend::WAVE && got >= S.want - 3 && got <= S.want + 3,
+						vformat("a whole wave 3 at count x3 spawns %d bodies (%d wanted: 3 x its plan, with the ratio) and clears (%.0f s)", got, S.want, S.t));
 				check(D.max_live <= D.alive_cap, vformat("never more alive than the raised cap (most %d, cap %d)", D.max_live, D.alive_cap));
 				defend_dev_set("count", 1.0f);
 				dev_chord();
@@ -430,6 +479,180 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 				Control *panel = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_dev_panel"))) : nullptr;
 				check(panel && !panel->is_visible() && !defend_dev_panel_, "Ctrl+Alt+D again closes it");
 				defend_dev_set("count", 1.0f);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ---------------------------------------------------------------- waves (the wave editor: section 14, item 20)
+	if (name == "waves") {
+		const String path = "user://defend_waves_test.json";
+		const auto file_wave = [&](int wave) {
+			const Variant v = JSON::parse_string(FileAccess::get_file_as_string(path));
+			const Dictionary waves = v.get_type() == Variant::DICTIONARY ? Dictionary(Dictionary(v).get("waves", Dictionary())) : Dictionary();
+			return Dictionary(waves.get(String::num_int64(wave), Dictionary()));
+		};
+		switch (S.phase) {
+			case 0: {
+				D.ignore_player = true;
+				D.invulnerable = true;
+				defend_waves_path_ = path;
+				if (FileAccess::file_exists(path)) {
+					DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(path));
+				}
+				defend_waves_loaded_ = false;
+				// Wave 1 unwritten: the director's plan (Gremlins only since item 19), its entries adding up to its bodies.
+				Dictionary g1 = defend_waves_get(1);
+				const Array gen = g1.get("generated_entries", Array());
+				int sum = 0;
+				bool gremlins = !gen.is_empty();
+				for (int64_t i = 0; i < gen.size(); ++i) {
+					const Dictionary e = gen[i];
+					sum += int(e.get("count", 0));
+					gremlins = gremlins && int(e.get("type", -1)) == int(MonsterType::Gremlin);
+				}
+				check(!bool(g1.get("custom", true)) && sum == int(g1.get("generated_bodies", -1)) && sum == D.next.monsters && !D.next.custom,
+						vformat("an unwritten wave 1 shows the director's plan: %d bodies in %d entries (the preview's %d)", sum, int(gen.size()), D.next.monsters));
+				check(gremlins, "wave 1 is Gremlins (item 19: the pumpkins moved to wave 2)");
+				// Written, in words and numbers alike (a kind it does not know is left out).
+				Dictionary w;
+				w["boss"] = "King Pumpkin";
+				Array entries;
+				for (int k = 0; k < 3; ++k) {
+					Dictionary e;
+					e["type"] = k == 0 ? Variant("Hopper") : k == 1 ? Variant(int(MonsterType::Skeleton)) : Variant("Nonsense");
+					e["tier"] = k == 1 ? "Big" : "Normal";
+					e["count"] = k == 0 ? 6 : 2;
+					entries.push_back(e);
+				}
+				w["entries"] = entries;
+				defend_waves_set(1, w);
+				check(D.next.custom && D.next.by_tier[0] == 6 && D.next.by_tier[1] == 2 && D.next.by_tier[2] == 0 && D.next.by_tier[3] == 1 && D.next.boss == DefendBoss::KingPumpkin &&
+								D.next_line.contains("King Pumpkin"),
+						vformat("wave 1 written as 6 Hoppers, 2 Big Rattlebones and King Pumpkin: the preview has Normal %d, Big %d, boss %d (\"%s\")", D.next.by_tier[0], D.next.by_tier[1],
+								D.next.by_tier[3], D.next_line));
+				bool kinds = true;
+				for (const DefendGroup &g : D.next.groups) {
+					for (size_t k = 0; k < g.members.size(); ++k) {
+						const MonsterTier t = g.tier(k);
+						kinds = kinds && (t == MonsterTier::Boss || (g.members[k] == (t == MonsterTier::Big ? MonsterType::Skeleton : MonsterType::PumpkinHopper)));
+					}
+					kinds = kinds && g.exact == (g.boss == DefendBoss::None);
+				}
+				check(kinds, vformat("its %d groups are those kinds only, each marked as written", int(D.next.groups.size())));
+				// The file: words, so it reads (and edits) by hand.
+				const Dictionary f1 = file_wave(1);
+				const Array fe = f1.get("entries", Array());
+				check(FileAccess::file_exists(path) && String(f1.get("boss", "")) == "King Pumpkin" && fe.size() == 2 &&
+								String(Dictionary(fe[1]).get("type", "")) == String(monster_name(MonsterType::Skeleton)) && String(Dictionary(fe[1]).get("tier", "")) == "Big",
+						vformat("saved at once to %s in words: %s", path, JSON::stringify(f1)));
+				// Read back from the file alone.
+				defend_waves_.clear();
+				defend_waves_loaded_ = false;
+				const Dictionary back = defend_waves_get(1);
+				const Array be = back.get("entries", Array());
+				check(bool(back.get("custom", false)) && int(back.get("boss", 0)) == int(DefendBoss::KingPumpkin) && be.size() == 2 && int(Dictionary(be[0]).get("count", 0)) == 6 &&
+								int(Dictionary(be[1]).get("type", -1)) == int(MonsterType::Skeleton),
+						"read back from the file, wave 1 is the same");
+				// Cozy scales the written counts (never below one), and the spawns-to-health ratio leaves them be.
+				const DefendWavePlan cozy = defend_plan_custom(DefendWaveCustom{ DefendBoss::None, { { MonsterType::Gremlin, MonsterTier::Normal, 6 }, { MonsterType::Bat, MonsterTier::Huge, 1 } } }, 1,
+						12, D.seed, 3, defend_difficulty_budget(0));
+				check(cozy.by_tier[0] == 5 && cozy.by_tier[2] == 1 && cozy.boss == DefendBoss::None, vformat("on Cozy (x0.75) 6 Gremlins come as %d, 1 Huge Bat as %d", cozy.by_tier[0], cozy.by_tier[2]));
+				defend_dev_set("ratio", 1.0f);
+				bool exact = true;
+				for (const DefendGroup &g : D.next.groups) {
+					exact = exact && std::abs(defend_group_bodies(g, 1) - float(g.members.size())) < 1e-4f;
+				}
+				check(exact, "at ratio 1 every written group comes at its written size");
+				// The wave itself: everything popped as soon as it is out.
+				S.spawned0 = D.spawned;
+				defend_start_wave(false);
+				Engine::get_singleton()->set_time_scale(4.0);
+				S.t = 0.0f;
+				S.phase = 1;
+				return false;
+			}
+			case 1: {
+				for (Monster *m : std::vector<Monster *>(D.alive)) {
+					if (m->target_alive()) {
+						m->siege_hit(1e6f, m->get_global_position(), 0.0f, false);
+					}
+				}
+				if (D.phase != Defend::SETUP && S.t < 120.0f) { // (on to wave 2's setup: the editor below opens on it)
+					return false;
+				}
+				Engine::get_singleton()->set_time_scale(1.0);
+				const int hoppers = D.spawned_by[int(MonsterType::PumpkinHopper)][int(MonsterTier::Normal)];
+				const int bigs = D.spawned_by[int(MonsterType::Skeleton)][int(MonsterTier::Big)];
+				const int boss = D.spawned_by[int(MonsterType::PumpkinHopper)][int(MonsterTier::Boss)];
+				check(D.phase == Defend::SETUP && D.wave == 2 && hoppers == 6 && bigs == 2 && boss == 1 && D.spawned - S.spawned0 == 9,
+						vformat("the written wave 1 spawned %d Hoppers, %d Big Rattlebones and %d boss (%d in all) and cleared (%.0f s)", hoppers, bigs, boss, D.spawned - S.spawned0, S.t));
+				// Back to the director's: gone from the file, unwritten again.
+				defend_waves_reset(1);
+				const Dictionary g1 = defend_waves_get(1);
+				check(!bool(g1.get("custom", true)) && file_wave(1).is_empty() && !defend_plan(1).custom, "back to the director's plan, wave 1 is unwritten (and gone from the file)");
+				// The editor itself (hud.gd), from the dev panel.
+				dev_chord();
+				S.phase = 2;
+				S.wait = 0.2f;
+				return false;
+			}
+			case 2: {
+				Control *panel = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_dev_panel"))) : nullptr;
+				Control *button = panel ? Object::cast_to<Control>(panel->find_child("WaveEditorButton", true, false)) : nullptr;
+				check(button != nullptr, "the dev panel has a Wave editor button");
+				if (button) {
+					button->emit_signal("pressed");
+				}
+				S.phase = 3;
+				S.wait = 0.2f;
+				return false;
+			}
+			case 3: {
+				Control *editor = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_wave_panel"))) : nullptr;
+				Control *rows = editor ? Object::cast_to<Control>(editor->find_child("WaveRows", true, false)) : nullptr;
+				const int wave = hud_ ? int(hud_->get("_wave_n")) : 0;
+				const Dictionary d = defend_waves_get(wave);
+				check(editor && editor->is_visible() && defend_dev_panel_ && wave == D.wave && rows && rows->get_child_count() == Array(d.get("entries", Array())).size(),
+						vformat("it opens on the coming wave (%d) with a row for each of its %d entries (%d rows), the mouse free", wave, int(Array(d.get("entries", Array())).size()),
+								rows ? int(rows->get_child_count()) : -1));
+				Control *add = editor ? Object::cast_to<Control>(editor->find_child("WaveAdd", true, false)) : nullptr;
+				const int before = int(Array(d.get("entries", Array())).size());
+				if (add) {
+					add->emit_signal("pressed");
+				}
+				const Dictionary after = defend_waves_get(wave);
+				check(bool(after.get("custom", false)) && int(Array(after.get("entries", Array())).size()) == before + 1 && D.next.custom && !file_wave(wave).is_empty(),
+						vformat("+ Add enemy writes wave %d with %d entries (the preview and the file follow)", wave, int(Array(after.get("entries", Array())).size())));
+				// One row's count, through its SpinBox.
+				SpinBox *count = nullptr;
+				if (rows && rows->get_child_count() > 0) {
+					count = Object::cast_to<SpinBox>(rows->get_child(0)->find_child("Count", false, false));
+				}
+				if (count) {
+					count->set_value(count->get_value() + 3.0);
+				}
+				const Dictionary bumped = defend_waves_get(wave);
+				const Array be = bumped.get("entries", Array());
+				check(count && be.size() > 0 && int(Dictionary(be[0]).get("count", 0)) == int(count->get_value()), vformat("its first row's count, set to %d, is the game's", count ? int(count->get_value()) : -1));
+				Control *revert = editor ? Object::cast_to<Control>(editor->find_child("WaveRevert", true, false)) : nullptr;
+				if (revert) {
+					revert->emit_signal("pressed");
+				}
+				check(!bool(defend_waves_get(wave).get("custom", true)) && !D.next.custom, "Back to the director's plan undoes it");
+				dev_chord();
+				S.phase = 4;
+				S.wait = 0.2f;
+				return false;
+			}
+			case 4: {
+				Control *editor = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_wave_panel"))) : nullptr;
+				Control *panel = hud_ ? Object::cast_to<Control>(Object::cast_to<Object>(hud_->get("_dev_panel"))) : nullptr;
+				check(editor && !editor->is_visible() && panel && !panel->is_visible() && !defend_dev_panel_, "Ctrl+Alt+D closes the dev panel and the wave editor with it");
+				if (FileAccess::file_exists(path)) {
+					DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(path));
+				}
 				return true;
 			}
 		}

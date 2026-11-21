@@ -145,6 +145,9 @@ void FestivalGame::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("defend_menu_info"), &FestivalGame::defend_menu_info);
 	ClassDB::bind_method(D_METHOD("defend_dev_get"), &FestivalGame::defend_dev_get); // its dev menu (Ctrl+Alt+D, hud.gd)
 	ClassDB::bind_method(D_METHOD("defend_dev_set", "key", "value"), &FestivalGame::defend_dev_set);
+	ClassDB::bind_method(D_METHOD("defend_waves_get", "wave"), &FestivalGame::defend_waves_get); // its wave editor (the dev menu)
+	ClassDB::bind_method(D_METHOD("defend_waves_set", "wave", "wave_data"), &FestivalGame::defend_waves_set);
+	ClassDB::bind_method(D_METHOD("defend_waves_reset", "wave"), &FestivalGame::defend_waves_reset);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "seed"), "set_seed", "get_seed");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lightning"), "set_lightning", "get_lightning");
 	ADD_SIGNAL(MethodInfo("world_started", PropertyInfo(Variant::INT, "seed")));
@@ -252,6 +255,8 @@ void FestivalGame::parse_cmdline() {
 			defend_candy_ = Math::max(0, int(a.substr(15).to_int()));
 		} else if (a.begins_with("--defend-profile=")) {
 			defend_profile_path_ = a.substr(17);
+		} else if (a.begins_with("--defend-waves=")) {
+			defend_waves_path_ = a.substr(15); // (the wave editor's file; default res://data/defend_waves.json)
 		} else if (a.begins_with("--defend-difficulty=")) {
 			// cozy, spooky, nightmare (or 0, 1, 2)
 			defend_flag_ = true;

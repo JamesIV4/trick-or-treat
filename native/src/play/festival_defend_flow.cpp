@@ -886,7 +886,7 @@ void FestivalGame::defend_flow_step(float dt) {
 	} else if (D.phase == Defend::WON) {
 		warn = 0;
 	}
-	// (the alarm loop below a quarter, hall_alarm: defend_sound_step, so a repair stops it)
+	// (no alarm loop below a quarter: section 14, item 18)
 	D.warn = warn;
 	// The edge arrow: the hall hit lately and off screen (its direction from the screen's middle).
 	D.arrow_on = false;

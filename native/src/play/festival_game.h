@@ -40,6 +40,7 @@ class LooseCandy;
 class RideOnCar;
 struct Area;
 struct DefendGroup;
+struct DefendWavePlan;
 struct DefendItem;
 struct DefendShot;
 struct DefendKitItem;
@@ -271,13 +272,36 @@ private:
 	bool defend_restart_ = false; // a lost night starts again (after the frame's defend step)
 	// The dev menu (Ctrl+Alt+D, hud.gd; section 14, item 15): kept here, not in Defend, so they last through retries and
 	// new nights; never saved. count: every wave's non-boss monsters x this; hp, boss_hp: hit points x these (new spawns).
-	float defend_dev_count_ = 1.0f, defend_dev_hp_ = 1.0f, defend_dev_boss_hp_ = 1.0f;
+	// The defaults are the user's picks of 2026-11-21 (section 14, item 21); Reset all goes back to them, and a test starts
+	// from x1 / x1 / x1 (with the ratio's default) unless given --defend-dev=defaults.
+	static constexpr float DEFEND_DEV_COUNT = 5.0f, DEFEND_DEV_HP = 1.0f, DEFEND_DEV_BOSS_HP = 0.5f;
+	// The spawns-to-health ratio (section 14, item 17): a Normal pack comes (wave's mean HP / its kind's HP / hp)^this
+	// times as big, so the weaker the monster, the more of them. 0: off; 1: half the health, twice the bodies.
+	static constexpr float DEFEND_SPAWN_RATIO = 0.25f;
+	float defend_dev_count_ = DEFEND_DEV_COUNT, defend_dev_hp_ = DEFEND_DEV_HP, defend_dev_boss_hp_ = DEFEND_DEV_BOSS_HP;
+	float defend_dev_ratio_ = DEFEND_SPAWN_RATIO;
 	bool defend_dev_panel_ = false; // the panel is open (the mouse is not captured on a turret meanwhile)
 	// Defend::spread for each new night (tests staged on the main flow field's exact walk turn it off).
 	bool defend_spread_ = true;
 	godot::Dictionary defend_dev_get() const;
 	void defend_dev_set(const godot::String &key, const godot::Variant &value);
-	int defend_dev_cap() const; // the alive cap for the count multiplier (40, up to 160)
+	int defend_dev_cap() const; // the alive cap for the count multiplier and the ratio (40, up to 160)
+	// The wave editor (section 14, item 20; festival_defend_waves.cpp): waves written by hand, wave number -> {boss,
+	// entries}, read from and saved to defend_waves_file() (a test reads none and saves none unless given
+	// --defend-waves=<path>). defend_plan: a wave's plan, the written one if there is one.
+	godot::Dictionary defend_waves_;
+	bool defend_waves_loaded_ = false;
+	godot::String defend_waves_path_; // --defend-waves=<path>
+	godot::String defend_waves_file() const;
+	void defend_waves_load();
+	bool defend_waves_save();
+	godot::Dictionary defend_waves_get(int wave);
+	void defend_waves_set(int wave, const godot::Dictionary &wave_data);
+	void defend_waves_reset(int wave);
+	void defend_waves_changed(int wave);
+	DefendWavePlan defend_plan(int wave);
+	float defend_dev_ratio_mult(const DefendGroup &g, int wave) const; // a group's size x this for the ratio (1: a Big, Huge or boss)
+	float defend_group_bodies(const DefendGroup &g, int wave) const; // a group's bodies wanted: count x ratio (a boss group: its size)
 	// The turret view (section 14, item 16): mouse motion while seated, summed until the next frame reads it.
 	godot::Vector2 aim_mouse_;
 	void defend_begin(int64_t seed);

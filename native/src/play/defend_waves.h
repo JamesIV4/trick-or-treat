@@ -61,6 +61,7 @@ struct DefendGroup {
 	float at = 0.0f; // seconds into the wave
 	DefendBoss boss = DefendBoss::None; // a boss group: members[0] is the boss, walking avenue `avenue`
 	int avenue = -1;
+	bool exact = false; // from the wave editor: the spawns-to-health ratio leaves it as written (the count multiplier does not)
 	MonsterTier tier(size_t k) const { return k < tiers.size() ? tiers[k] : MonsterTier::Normal; }
 };
 
@@ -76,11 +77,30 @@ struct DefendWavePlan {
 	int by_tier[4] = {}; // bodies per tier
 	int peak = 0; // the most alive at once the plan expects (DEFEND_PLAN_LIFETIME each)
 	int upgrades = 0; // bigger tiers bought to stay under DEFEND_PLAN_ALIVE
+	bool custom = false; // from the wave editor (defend_plan_custom)
 };
 // The wave's groups, drawn from `seed` (the same night and wave give the same plan). `spawn_points`: how
 // many the arena has; `avenues`: how many boss avenues (a boss wave picks one); `budget_scale`: the
 // difficulty's budget multiplier (section 12: Cozy 0.75, Spooky 1, Nightmare 1.3).
 DefendWavePlan defend_plan_wave(int wave, int spawn_points, uint64_t seed, int avenues = 3, float budget_scale = 1.0f);
+
+// The wave editor (section 14, item 20): a wave written by hand, as so many of each kind and tier, and its boss.
+struct DefendWaveEntry {
+	MonsterType type = MonsterType::PumpkinHopper;
+	MonsterTier tier = MonsterTier::Normal; // Normal, Big or Huge
+	int count = 0;
+};
+struct DefendWaveCustom {
+	DefendBoss boss = DefendBoss::None;
+	std::vector<DefendWaveEntry> entries;
+};
+// A written wave's plan: Normal entries in packs of the row's sizes, the packs shuffled so the kinds take turns, Big
+// and Huge ones each on their own, timed and placed as a generated wave is (the same spawn points, gaps, rush and
+// double groups). The counts are Spooky's; `budget_scale` scales each (never below one). No budget, no upgrades.
+DefendWavePlan defend_plan_custom(const DefendWaveCustom &c, int wave, int spawn_points, uint64_t seed, int avenues = 3, float budget_scale = 1.0f);
+// A plan as entries (each kind and tier counted, in the order they first come; the boss left out): what the editor
+// shows for a wave nobody has written.
+std::vector<DefendWaveEntry> defend_plan_entries(const DefendWavePlan &plan);
 
 // ---- Section 12: the night, its difficulty and its stars.
 constexpr int DEFEND_NIGHT_WAVES = 15; // a Night; clearing wave 15 wins it (then Endless, if wanted)

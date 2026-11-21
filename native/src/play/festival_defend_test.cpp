@@ -417,6 +417,19 @@ void FestivalGame::defend_test_start(const String &name) {
 	if (name == "build" || name == "look") {
 		defend_spread_ = false;
 	}
+	// The dev menu's shipped defaults (count x5, boss health x0.5: section 14, item 21) are the user's play settings; the
+	// checks count bodies and hit points as written, so a test starts from x1 (the ratio at its default) unless given
+	// --defend-dev=defaults.
+	bool dev_defaults = false;
+	{
+		const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+		for (int64_t i = 0; i < args.size(); ++i) {
+			dev_defaults = dev_defaults || args[i] == "--defend-dev=defaults";
+		}
+	}
+	if (!dev_defaults) {
+		defend_dev_count_ = defend_dev_hp_ = defend_dev_boss_hp_ = 1.0f;
+	}
 	{
 		const PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
 		for (int64_t i = 0; i < args.size(); ++i) {
@@ -1657,7 +1670,7 @@ void FestivalGame::defend_test_step(float dt) {
 		}
 		return;
 	}
-	if (T.name == "spread" || T.name == "aim" || T.name == "aim_look") { // (the user's asks of 2026-11-21: festival_defend_spread_test.cpp)
+	if (T.name == "spread" || T.name == "aim" || T.name == "aim_look" || T.name == "waves") { // (the user's asks of 2026-11-21: festival_defend_spread_test.cpp)
 		if (defend_spread_test(T.name, dt, check)) {
 			finish();
 		}
@@ -2008,9 +2021,10 @@ void FestivalGame::defend_test_step(float dt) {
 						vformat("HP grows 6%% a wave in whole fireballs (Gremlin 1 HP to wave 12, 2 from 13; Hopper 3 from wave 8; Big Mummy %.0f on wave 10)", defend_tier_hp(5.0f, MonsterTier::Big, 10)));
 				check(tier_stats(MonsterTier::Normal).cost == 1 && tier_stats(MonsterTier::Big).cost == 5 && tier_stats(MonsterTier::Huge).cost == 15, "tier costs 1, 5, 15");
 				check(defend_wave_boss(5) == DefendBoss::KingPumpkin && defend_wave_boss(10) == DefendBoss::WrappedOne && defend_wave_boss(15) == DefendBoss::Broodmother &&
-								defend_wave_boss(20) == DefendBoss::KingPumpkin && defend_wave_boss(4) == DefendBoss::None && std::abs(defend_boss_hp(DefendBoss::KingPumpkin, 20) - 480.0f) < 0.01f &&
-								std::abs(defend_boss_hp(DefendBoss::Broodmother, 45) - 1500.0f * 1.6f * 1.6f) < 0.1f,
-						vformat("bosses on 5, 10, 15 (and every fifth wave after), 1.6x HP each Endless cycle (King Pumpkin %.0f on 20)", defend_boss_hp(DefendBoss::KingPumpkin, 20)));
+								defend_wave_boss(20) == DefendBoss::KingPumpkin && defend_wave_boss(4) == DefendBoss::None && std::abs(defend_boss_hp(DefendBoss::KingPumpkin, 5) - 150.0f) < 0.01f &&
+								std::abs(defend_boss_hp(DefendBoss::KingPumpkin, 20) - 240.0f) < 0.01f && std::abs(defend_boss_hp(DefendBoss::Broodmother, 45) - 750.0f * 1.6f * 1.6f) < 0.1f,
+						vformat("bosses on 5, 10, 15 (and every fifth wave after), at half the table's HP (section 14, item 17), 1.6x each Endless cycle (King Pumpkin %.0f on 5, %.0f on 20)",
+								defend_boss_hp(DefendBoss::KingPumpkin, 5), defend_boss_hp(DefendBoss::KingPumpkin, 20)));
 				finish();
 				return;
 			}
@@ -3870,10 +3884,10 @@ void FestivalGame::defend_test_step(float dt) {
 				if (T.t - T.t0 < 0.5f) {
 					return;
 				}
-				const bool on = D.alarm_on && heard("hall_alarm") == 1;
+				const bool quiet = !D.alarm_on && heard("hall_alarm") == 0 && D.warn == 2;
 				D.hall_hp = D.hall_max;
 				T.hits0 = heard("hall_alarm");
-				check(on, vformat("the hall at 20%%: the alarm loop is on (%d)", heard("hall_alarm")));
+				check(quiet, vformat("the hall at 20%%: the bar warns (%d) but no alarm loop rings (section 14, item 18: heard %d)", D.warn, heard("hall_alarm")));
 				// A refused placement: a Blaster in the kit, build mode, the ghost pushed into the hall's own body.
 				wallet_ = 5000;
 				on_purchase("def:0");
@@ -3892,7 +3906,7 @@ void FestivalGame::defend_test_step(float dt) {
 				if (T.t - T.t0 < 1.0f) {
 					return;
 				}
-				check(!D.alarm_on && heard("hall_alarm") == T.hits0, "repaired, the alarm stops");
+				check(!D.alarm_on && heard("hall_alarm") == T.hits0 && D.warn == 0, "repaired, the warning clears (and still no alarm)");
 				check(D.build && !D.ghost_ok && heard("def_invalid") > 0, vformat("a red ghost (%s) plays def_invalid (%d)", D.ghost_why, heard("def_invalid")));
 				defend_build_enter(false);
 				// The loss: the hall under a quarter again (the alarm on), then it falls.
@@ -3911,9 +3925,9 @@ void FestivalGame::defend_test_step(float dt) {
 				T.stops0 = heard("stop_loops");
 				T.bells0 = heard("night_lost");
 				defend_hall_hit(D.hall, D.hall_max, MonsterType::Gremlin); // (it falls)
-				check(alarm_before && D.phase == Defend::LOST && heard("night_lost") == T.bells0 + 1 && heard("stop_loops") > T.stops0 && !D.alarm_on,
-						vformat("the hall falls: night_lost (%d) and stop_loops (%d, was %d) with the alarm on before (%s), off now", heard("night_lost"), heard("stop_loops"), T.stops0,
-								alarm_before ? "yes" : "no"));
+				check(!alarm_before && D.phase == Defend::LOST && heard("night_lost") == T.bells0 + 1 && heard("stop_loops") > T.stops0 && !D.alarm_on,
+						vformat("the hall falls: night_lost (%d) and stop_loops (%d, was %d), no alarm before (%s) or after", heard("night_lost"), heard("stop_loops"), T.stops0,
+								alarm_before ? "ringing" : "quiet"));
 				T.stops0 = heard("stop_loops");
 				T.phase = 6;
 				T.t0 = T.t;
