@@ -388,9 +388,9 @@ bool FestivalGame::defend_spread_test(const String &name, float dt, const std::f
 				defend_dev_set("boss_hp", 1.0f);
 				// The spawns-to-health ratio (section 14, item 17), at 1 on wave 6 (Hoppers 2, Gremlins 1, Bats 1,
 				// Rattlebones 3, Spiders 2, Mummies 5 HP: a mean of 2.33).
-				check(std::abs(float(defend_dev_get().get("ratio_default", 0.0f)) - 0.25f) < 1e-4f && std::abs(float(defend_dev_get().get("count_default", 0.0f)) - 5.0f) < 1e-4f &&
+				check(std::abs(float(defend_dev_get().get("ratio_default", 0.0f)) - 1.0f) < 1e-4f && std::abs(float(defend_dev_get().get("count_default", 0.0f)) - 5.0f) < 1e-4f &&
 								std::abs(float(defend_dev_get().get("boss_hp_default", 0.0f)) - 0.5f) < 1e-4f && std::abs(defend_dev_count_ - 1.0f) < 1e-4f,
-						"the shipped defaults are count x5, boss health x0.5 and ratio 0.25 (item 21), and a test starts from count x1");
+						"the shipped defaults are count x5, boss health x0.5 and ratio 1 (item 21), and a test starts from count x1");
 				defend_dev_set("ratio", 1.0f);
 				D.wave = 6;
 				const auto pack = [&](MonsterType t, int n) {

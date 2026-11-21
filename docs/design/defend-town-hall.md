@@ -1133,8 +1133,8 @@ and the tympanum's pumpkin medallion are unchanged.
       - The ratio never takes a pack below one body. Big, Huge and bosses are left as they are.
       - A wave of one kind (wave 1) comes as planned.
     - **The ratio is a setting** in the dev menu ("Spawns per health": 0 off up to 3). At 1, half the
-      health means twice the bodies. The default is 0.25 (item 21). The alive cap grows with the
-      health part.
+      health means twice the bodies. The default is 1 (item 21). The alive cap grows with the health
+      part.
     - It applies at spawn time. The wave plans and their budgets are unchanged, but the preview counts
       are pre-ratio.
 18. **No alarm loop when the hall is low.** The persistent bell below 25% is gone. The red pulsing bar
@@ -1160,10 +1160,10 @@ and the tympanum's pumpkin medallion are unchanged.
     - Tests ignore the file unless they are given `--defend-waves=<path>`.
     - If you change the coming wave during setup, its beacons and "Next:" line update straight away.
 21. **The dev menu's defaults are the user's picks:** enemy count x5, enemy health x1, boss health x0.5
-    and spawns per health 0.25.
+    and spawns per health 1. The user first picked 0.25, then chose 1 once the ratio was explained.
     - The boss multiplier applies on top of item 17's halved table, so King Pumpkin has 75 HP.
     - At x5 the alive cap is 160.
     - "Reset all" goes back to these values, not to x1.
     - The "Next:" line shows the dev values only when they differ from these defaults.
-    - Tests start from x1, x1, x1 with the ratio at 0.25, because their checks count bodies and HP as
+    - Tests start from x1, x1, x1 with the ratio at 1, because their checks count bodies and HP as
       written. `--defend-dev=defaults` keeps the shipped values.

@@ -277,7 +277,7 @@ private:
 	static constexpr float DEFEND_DEV_COUNT = 5.0f, DEFEND_DEV_HP = 1.0f, DEFEND_DEV_BOSS_HP = 0.5f;
 	// The spawns-to-health ratio (section 14, item 17): a Normal pack comes (wave's mean HP / its kind's HP / hp)^this
 	// times as big, so the weaker the monster, the more of them. 0: off; 1: half the health, twice the bodies.
-	static constexpr float DEFEND_SPAWN_RATIO = 0.25f;
+	static constexpr float DEFEND_SPAWN_RATIO = 1.0f;
 	float defend_dev_count_ = DEFEND_DEV_COUNT, defend_dev_hp_ = DEFEND_DEV_HP, defend_dev_boss_hp_ = DEFEND_DEV_BOSS_HP;
 	float defend_dev_ratio_ = DEFEND_SPAWN_RATIO;
 	bool defend_dev_panel_ = false; // the panel is open (the mouse is not captured on a turret meanwhile)
