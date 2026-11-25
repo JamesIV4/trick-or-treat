@@ -77,6 +77,10 @@ var _arrow_on := false
 var _arrow_angle := 0.0
 var _arrow_a := 0.0
 var _defend_diff := -1 # the menu card's difficulty (0 Cozy, 1 Spooky, 2 Nightmare)
+# Defend Town Hall is hidden from release builds until it is finished: no title card and no Ctrl+Alt+D dev menu.
+# The editor and debug runs (and the headless tests) still have it. Set this to true to ship the mode.
+var DEFEND_ENABLED := OS.is_debug_build()
+const DEFEND_ONLY_ACTIONS := ["interact", "build_mode", "kit_prev", "kit_next", "rotate_left", "rotate_right", "whistle"]
 # Defend Town Hall's helpers: the roster (set_helpers). (Their role radial is the build loop's, in the world.)
 var _roster_panel: PanelContainer
 var _roster_list: VBoxContainer
@@ -1727,22 +1731,25 @@ func show_main_menu(focus_id := "") -> void:
 	col.add_child(cards)
 	var treat := _mode_card("Trick or Treat", "A cozy candy hunt. No monsters, no thorns:\njust doorbells, treats and trampolines.", _candy_image(), ORANGE, 0)
 	var save := _mode_card("Save the Town", "Monsters have overrun the neighborhoods.\nDestroy their nests and free every town!", _moon_image(), Color(0.7, 0.55, 1.0), 1)
-	# The Defend card's own line: a night waiting to be continued, or the best wave so far.
-	var dinfo := _defend_info()
-	var dline := ""
-	var dsave: Dictionary = dinfo.get("save", {})
-	var dbest := 0
-	for b in dinfo.get("best", []):
-		dbest = maxi(dbest, int(b))
-	if not dsave.is_empty():
-		dline = "A night is waiting: wave %d" % int(dsave.get("wave", 1))
-	elif dbest > 0:
-		dline = "Best: wave %d%s" % [dbest, "   Endless unlocked!" if bool(dinfo.get("won", false)) else ""]
-	var defend := _mode_card("Defend Town Hall", "Monsters are marching on the Town Hall.\nBuild traps, hire friends, hold the line!", _hall_image(), DEFEND_GOLD, 2, dline)
 	cards.add_child(treat)
 	cards.add_child(save)
-	cards.add_child(defend)
-	var card_row: Array[Button] = [treat, save, defend]
+	var card_row: Array[Button] = [treat, save]
+	var defend: Button = null
+	if DEFEND_ENABLED:
+		# The Defend card's own line: a night waiting to be continued, or the best wave so far.
+		var dinfo := _defend_info()
+		var dline := ""
+		var dsave: Dictionary = dinfo.get("save", {})
+		var dbest := 0
+		for b in dinfo.get("best", []):
+			dbest = maxi(dbest, int(b))
+		if not dsave.is_empty():
+			dline = "A night is waiting: wave %d" % int(dsave.get("wave", 1))
+		elif dbest > 0:
+			dline = "Best: wave %d%s" % [dbest, "   Endless unlocked!" if bool(dinfo.get("won", false)) else ""]
+		defend = _mode_card("Defend Town Hall", "Monsters are marching on the Town Hall.\nBuild traps, hire friends, hold the line!", _hall_image(), DEFEND_GOLD, 2, dline)
+		cards.add_child(defend)
+		card_row.append(defend)
 	for i in card_row.size():
 		var c: Button = card_row[i]
 		c.focus_neighbor_left = c.get_path_to(card_row[i - 1] if i > 0 else c)
@@ -1806,7 +1813,7 @@ func show_main_menu(focus_id := "") -> void:
 	for b: Button in nav:
 		if b.get_meta("id", "") == focus_id:
 			focus = b
-	if focus_id == "defend":
+	if focus_id == "defend" and defend != null:
 		focus = defend # (back from the Defend card's night setup)
 	focus.grab_focus()
 	_menu_opened_frame = Engine.get_process_frames()
@@ -2013,6 +2020,8 @@ func _build_options() -> void:
 			head.add_child(c)
 		box.add_child(head)
 		for r: Array in Settings.REBIND:
+			if not DEFEND_ENABLED and r[0] in DEFEND_ONLY_ACTIONS:
+				continue # (Defend Town Hall is hidden from this build)
 			var h := HBoxContainer.new()
 			h.add_theme_constant_override("separation", 12)
 			var inset := Control.new()
@@ -2261,7 +2270,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and _capture.is_empty():
 		var dk := event as InputEventKey
 		var code := dk.physical_keycode if dk.physical_keycode != KEY_NONE else dk.keycode
-		if dk.pressed and not dk.echo and dk.ctrl_pressed and dk.alt_pressed and code == KEY_D:
+		if DEFEND_ENABLED and dk.pressed and not dk.echo and dk.ctrl_pressed and dk.alt_pressed and code == KEY_D:
 			get_viewport().set_input_as_handled()
 			_toggle_dev()
 			return
