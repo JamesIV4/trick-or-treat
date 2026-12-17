@@ -25,10 +25,12 @@ const DEFAULTS := {
 
 ## The browser build (Compatibility renderer, WebGL 2) starts lighter: the Low preset with Medium
 ## shadows, so Custom in the menu. Low's FXAA does not exist in a browser, so anti-aliasing starts Off.
-## Everything else defaults as on the desktop.
+## Brightness, gamma and contrast start where the user set them in the browser. The rest is as on desktop.
 const WEB_DEFAULTS := {
 	"graphics": {"preset": 4, "shadows": 2, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 0,
 		"glow": true, "dof": false, "contact_ao": false, "sharpen": true, "vignette": true, "aa": 0, "aniso": 1},
+	# The user's pick in the browser, 17 Dec 2026, on top of post_fx.gd's tone match.
+	"display": {"brightness": 1.05, "gamma": 1.15, "contrast": 0.9},
 }
 
 ## Graphics options the browser's renderer does not have (rows(), _apply_scene()).

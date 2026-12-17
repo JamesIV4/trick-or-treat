@@ -19,13 +19,19 @@ const DEPTH_AO_INTENSITY := 0.77
 ## out = lift + WEB_GAIN * in^WEB_GAMMA, then WEB_SATURATION. A grey lift matched the desktop's haze
 ## (its volumetric fog) exactly but read as low contrast, so there is none: the browser keeps deeper
 ## blacks. Now mean 0.27, RMS contrast 0.17 (desktop 0.25 and 0.12; before, 0.44 and 0.21).
-## A browser capture run can try other values: -- --web-tone=exposure,gamma,gain,saturation,glow,lift
+## A browser capture run can try other values: -- --web-tone=exposure,gamma,gain,saturation,glow,lift,emit
 const WEB_EXPOSURE := 0.55
 const WEB_GAMMA := 1.3
 const WEB_GAIN := 1.05
 const WEB_SATURATION := 0.88
-const WEB_GLOW := 1.0
+const WEB_GLOW := 0.6
 const WEB_LIFT := 0.0
+## Lit windows, lanterns and other emissive toon surfaces: their strength (toon.gdshader emit_strength)
+## is scaled by WEB_EMIT in the browser, where they burned out to white with a wide bloom. With the glow
+## at WEB_GLOW, house close-ups (seeds 101-102, lots 3 and 5) have as many pixels above 0.8 as the
+## desktop's (1.0%; 1.7% before) and the windows keep their colour.
+const WEB_EMIT := 0.45
+const TOON := preload("res://materials/toon.tres")
 
 var contact_fx: CompositorEffect
 var _sun: DirectionalLight3D
@@ -63,7 +69,7 @@ func _ready() -> void:
 	mat.set_shader_parameter("vignette_softness", VIGNETTE_SOFT)
 	mat.set_shader_parameter("vignette_color", Color(0, 0, 0))
 	if OS.has_feature("web"):
-		var tone := [WEB_EXPOSURE, WEB_GAMMA, WEB_GAIN, WEB_SATURATION, WEB_GLOW, WEB_LIFT]
+		var tone := [WEB_EXPOSURE, WEB_GAMMA, WEB_GAIN, WEB_SATURATION, WEB_GLOW, WEB_LIFT, WEB_EMIT]
 		for arg in OS.get_cmdline_user_args():
 			if arg.begins_with("--web-tone="):
 				var parts := arg.trim_prefix("--web-tone=").split(",")
@@ -74,6 +80,14 @@ func _ready() -> void:
 		mat.set_shader_parameter("tone_saturation", tone[3])
 		# A lift, if any, is tinted like the desktop's volumetric fog (its albedo, at the same luminance).
 		mat.set_shader_parameter("tone_lift", Vector3(0.90, 0.99, 1.38) * tone[5])
+		# The toon material is one resource shared by everything that uses it; scaled from its own value
+		# (kept on it) so a second scene load does not compound.
+		var toon := TOON as ShaderMaterial
+		if toon:
+			if not toon.has_meta("desktop_emit"):
+				var own: Variant = toon.get_shader_parameter("emit_strength")
+				toon.set_meta("desktop_emit", 2.6 if own == null else float(own)) # null: toon.gdshader's default
+			toon.set_shader_parameter("emit_strength", float(toon.get_meta("desktop_emit")) * tone[6])
 		if env and env.environment:
 			# From the scene's own values, kept on the resource: main.tscn's Environment is shared by
 			# every instance of the scene, so scaling it again on a reload would compound.
