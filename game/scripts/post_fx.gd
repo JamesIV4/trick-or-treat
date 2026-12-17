@@ -13,22 +13,25 @@ const VIGNETTE_SOFT := 0.45
 const DEPTH_AO_RADIUS := 0.46
 const DEPTH_AO_INTENSITY := 0.77
 ## The browser build draws with the Compatibility renderer (WebGL 2), and its picture came out far
-## brighter and flatter than the desktop's (Forward+: SSAO, SSIL, volumetric fog). Fitted 16 Dec 2026 on
-## desktop and browser captures of seeds 101-104 (play and overview), mean luminance 0.25 vs 0.44 before:
-## exposure x WEB_EXPOSURE (before the Filmic curve, so highlights still roll off), glow x WEB_GLOW, and
-## in the post shader out = lift + WEB_GAIN * in^WEB_GAMMA (lift: WEB_LIFT in the fog's colour, the haze
-## the desktop's volumetric fog gives), then WEB_SATURATION. Now 0.25 vs 0.25.
+## brighter than the desktop's (Forward+): mean luminance 0.44 against 0.25 over desktop and browser
+## captures of seeds 101-104 (play and overview), 16 Dec 2026. So the exposure is scaled by WEB_EXPOSURE
+## (before the Filmic curve, so highlights still roll off), the glow by WEB_GLOW, and the post shader maps
+## out = lift + WEB_GAIN * in^WEB_GAMMA, then WEB_SATURATION. A grey lift matched the desktop's haze
+## (its volumetric fog) exactly but read as low contrast, so there is none: the browser keeps deeper
+## blacks. Now mean 0.27, RMS contrast 0.17 (desktop 0.25 and 0.12; before, 0.44 and 0.21).
 ## A browser capture run can try other values: -- --web-tone=exposure,gamma,gain,saturation,glow,lift
 const WEB_EXPOSURE := 0.55
-const WEB_GAMMA := 1.28
-const WEB_GAIN := 0.70
-const WEB_SATURATION := 1.05
+const WEB_GAMMA := 1.3
+const WEB_GAIN := 1.05
+const WEB_SATURATION := 0.88
 const WEB_GLOW := 1.0
-const WEB_LIFT := 0.074
+const WEB_LIFT := 0.0
 
 var contact_fx: CompositorEffect
 var _sun: DirectionalLight3D
 var _rect: ColorRect
+var _effects_on := true
+var _picture_on := false
 
 
 func _ready() -> void:
@@ -69,7 +72,7 @@ func _ready() -> void:
 		mat.set_shader_parameter("tone_gamma", tone[1])
 		mat.set_shader_parameter("tone_gain", tone[2])
 		mat.set_shader_parameter("tone_saturation", tone[3])
-		# The lift is tinted like the desktop's volumetric fog (its albedo, at the same luminance).
+		# A lift, if any, is tinted like the desktop's volumetric fog (its albedo, at the same luminance).
 		mat.set_shader_parameter("tone_lift", Vector3(0.90, 0.99, 1.38) * tone[5])
 		if env and env.environment:
 			# From the scene's own values, kept on the resource: main.tscn's Environment is shared by
@@ -101,7 +104,24 @@ func set_effects(contact_ao: bool, sharpen: bool, vignette: bool) -> void:
 		var mat := _rect.material as ShaderMaterial
 		mat.set_shader_parameter("sharpen", SHARPEN if sharpen else 0.0)
 		mat.set_shader_parameter("vignette_strength", VIGNETTE if vignette else 0.0)
-		_rect.visible = sharpen or vignette or OS.has_feature("web") # the browser's tone match lives here too
+		_effects_on = sharpen or vignette
+		_update_visible()
+
+
+## Display options (scripts/settings.gd): brightness, gamma and contrast, the post shader's last step.
+func set_picture(brightness: float, gamma: float, contrast: float) -> void:
+	if _rect:
+		var mat := _rect.material as ShaderMaterial
+		mat.set_shader_parameter("user_brightness", brightness)
+		mat.set_shader_parameter("user_gamma", maxf(gamma, 0.05))
+		mat.set_shader_parameter("user_contrast", contrast)
+		_picture_on = not (is_equal_approx(brightness, 1.0) and is_equal_approx(gamma, 1.0) and is_equal_approx(contrast, 1.0))
+		_update_visible()
+
+
+# The pass runs while anything in it does: sharpen, vignette, the player's picture or the browser's tone match.
+func _update_visible() -> void:
+	_rect.visible = _effects_on or _picture_on or OS.has_feature("web")
 
 
 func _process(_delta: float) -> void:

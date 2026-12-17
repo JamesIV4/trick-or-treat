@@ -15,7 +15,7 @@ const BootScript := preload("res://scripts/boot.gd")
 
 const DEFAULTS := {
 	"display": {"window_mode": 0, "resolution": "native", "vsync": 0, "max_fps": 0,
-		"brightness": 1.0, "show_fps": false},
+		"brightness": 1.0, "gamma": 1.0, "contrast": 1.0, "show_fps": false},
 	"graphics": {"preset": 3, "shadows": 4, "ssao": 4, "ssil": 2, "ssr": 2, "volumetric_fog": 2,
 		"glow": true, "dof": true, "contact_ao": true, "sharpen": true, "vignette": true, "aa": 2, "aniso": 2},
 	"gameplay": {"auto_follow": true, "shake": 1.0, "fov": 56, "hint": true},
@@ -278,6 +278,8 @@ func rows(tab: String) -> Array:
 				# The browser owns the window and the frame sync (see _apply_display).
 				return [
 					_range("display", "brightness", "Brightness", "Makes the night lighter or darker.", 0.6, 1.4, 0.05, "%d%%", 100.0),
+					_range("display", "gamma", "Gamma", "Lower is darker in the shadows and middle tones; the brightest lights stay put.", 0.5, 1.5, 0.05, "%.2f"),
+					_range("display", "contrast", "Contrast", "Higher makes darks darker and lights lighter.", 0.5, 1.5, 0.05, "%d%%", 100.0),
 					_choice("display", "show_fps", "Show frame rate", "A small frame-rate counter in the corner.", [false, true], ["Off", "On"]),
 				]
 			return [
@@ -286,6 +288,8 @@ func rows(tab: String) -> Array:
 				_choice("display", "vsync", "VSync", "Syncs frames to the monitor: no tearing, a little more input latency.", [0, 1, 2], ["Off", "On", "Adaptive"]),
 				_choice("display", "max_fps", "Frame rate limit", "Caps the frame rate (saves power and heat).", FPS_LIMITS, fps_labels),
 				_range("display", "brightness", "Brightness", "Makes the night lighter or darker.", 0.6, 1.4, 0.05, "%d%%", 100.0),
+				_range("display", "gamma", "Gamma", "Lower is darker in the shadows and middle tones; the brightest lights stay put.", 0.5, 1.5, 0.05, "%.2f"),
+				_range("display", "contrast", "Contrast", "Higher makes darks darker and lights lighter.", 0.5, 1.5, 0.05, "%d%%", 100.0),
 				_choice("display", "show_fps", "Show frame rate", "A small frame-rate counter in the corner.", [false, true], ["Off", "On"]),
 			]
 		"Graphics":
@@ -483,9 +487,6 @@ func _apply_scene() -> void:
 		env.ssr_max_steps = 24 if int(g["ssr"]) == 1 else 48
 		env.volumetric_fog_enabled = vfog > 0
 		env.glow_enabled = bool(g["glow"])
-		var bright := float(get_value("display", "brightness"))
-		env.adjustment_enabled = not is_equal_approx(bright, 1.0)
-		env.adjustment_brightness = bright
 		var lens := we.camera_attributes as CameraAttributesPractical
 		if lens:
 			lens.dof_blur_far_enabled = bool(g["dof"])
@@ -493,6 +494,9 @@ func _apply_scene() -> void:
 	var post := scene.get_node_or_null("PostFX")
 	if post and post.has_method("set_effects"):
 		post.set_effects(bool(g["contact_ao"]), bool(g["sharpen"]), bool(g["vignette"]))
+		# Brightness, gamma and contrast are the post shader's last step (both renderers have it).
+		post.set_picture(float(get_value("display", "brightness")), float(get_value("display", "gamma")),
+			float(get_value("display", "contrast")))
 	_apply_camera()
 
 

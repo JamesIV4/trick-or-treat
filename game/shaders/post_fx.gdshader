@@ -15,6 +15,11 @@ uniform float tone_gamma = 1.0;
 uniform float tone_gain = 1.0;
 uniform float tone_saturation = 1.0;
 uniform vec3 tone_lift = vec3(0.0); // a haze in the fog's colour, as the desktop's volumetric fog gives
+// The player's Display options (scripts/settings.gd): out = brightness * ((in^(1/gamma) - 0.25) * contrast + 0.25).
+// Contrast turns about 0.25, the middle of this night's picture, so it changes contrast more than brightness.
+uniform float user_gamma = 1.0;
+uniform float user_contrast = 1.0;
+uniform float user_brightness = 1.0;
 
 void fragment() {
 	vec2 uv = SCREEN_UV;
@@ -29,6 +34,10 @@ void fragment() {
 		c = tone_lift + tone_gain * pow(max(c, vec3(0.0)), vec3(tone_gamma));
 		float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
 		c = mix(vec3(l), c, tone_saturation);
+	}
+	if (user_gamma != 1.0 || user_contrast != 1.0 || user_brightness != 1.0) {
+		c = pow(max(c, vec3(0.0)), vec3(1.0 / user_gamma));
+		c = max((c - 0.25) * user_contrast + 0.25, vec3(0.0)) * user_brightness;
 	}
 	if (vignette_strength > 0.0) {
 		float aspect = SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x;
