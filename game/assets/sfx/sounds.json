@@ -39,5 +39,5 @@
   {"name": "car_on", "group": "Car", "when": "Getting in the car."},
   {"name": "car_off", "group": "Car", "when": "Getting out of the car."},
   {"name": "car_bump", "group": "Car", "when": "The car ramming a monster."},
-  {"name": "music_neighborhood", "group": "Music", "when": "The looping night music."}
+  {"name": "music_neighborhood", "group": "Music", "when": "The old generated night music (no longer played: the game shuffles assets/music/tracks)."}
 ]

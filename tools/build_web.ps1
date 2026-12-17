@@ -3,7 +3,11 @@ param(
     [string]$Emsdk = "$PSScriptRoot\..\builds\tools\emsdk",
     [string]$SCons = "$env:LOCALAPPDATA\Programs\Python\Python313\Scripts\scons.exe",
     [string]$OutputDirectory = "$PSScriptRoot\..\builds\web\export",
-    [int]$Jobs = [Environment]::ProcessorCount
+    [int]$Jobs = [Environment]::ProcessorCount,
+    # The threaded template: Godot mixes audio on its own thread (a long frame no longer cuts the
+    # music) and WorkerThreadPool runs in parallel. Needs a cross-origin isolated page (COOP/COEP),
+    # which OpenGame gives a release it sees using threads.
+    [switch]$Threads
 )
 # Web (browser) build for OpenGame: opengame.json runs this as its build command.
 #
@@ -21,11 +25,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $work = Join-Path $root 'builds\web'
-$nativeWork = Join-Path $work 'native'
 $stage = Join-Path $work 'project'
 $log = Join-Path $work 'build.log'
-$template = Join-Path $env:APPDATA 'Godot\export_templates\4.7.stable\web_dlink_nothreads_release.zip'
-$wasmName = 'totnative.web.template_release.wasm32.nothreads.wasm'
+if ($Threads) {
+    # Its own object tree: SCons would otherwise rebuild everything on each switch of variant.
+    $nativeWork = Join-Path $work 'native-threads'
+    $template = Join-Path $env:APPDATA 'Godot\export_templates\4.7.stable\web_dlink_release.zip'
+    $wasmName = 'totnative.web.template_release.wasm32.wasm'
+} else {
+    $nativeWork = Join-Path $work 'native'
+    $template = Join-Path $env:APPDATA 'Godot\export_templates\4.7.stable\web_dlink_nothreads_release.zip'
+    $wasmName = 'totnative.web.template_release.wasm32.nothreads.wasm'
+}
 
 foreach ($required in @($Godot, $SCons, (Join-Path $Emsdk 'emsdk_env.bat'), $template)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required tool not found: $required" }
@@ -98,6 +109,12 @@ try {
     # page go fullscreen on the player's first click (the page has its own Fullscreen button).
     $projectText = [regex]::Replace($projectText, '(?m)^\[rendering\]\r?$', "[rendering]`n`nrenderer/rendering_method.web=`"gl_compatibility`"")
     $projectText = [regex]::Replace($projectText, '(?m)^\[display\]\r?$', "[display]`n`nwindow/size/mode.web=0")
+    if ($Threads) {
+        # The threaded build mixes audio on its own thread, so the big buffer that carries the
+        # single-threaded mixer over long frames would only make the music's ducks and fades late.
+        if (([regex]::Matches($projectText, '(?m)^driver/output_latency\.web=300\r?$')).Count -ne 1) { throw "Expected audio/driver/output_latency.web=300 in $projectFile." }
+        $projectText = [regex]::Replace($projectText, '(?m)^driver/output_latency\.web=300(\r?)$', 'driver/output_latency.web=50$1')
+    }
     [IO.File]::WriteAllText($projectFile, $projectText, (New-Object Text.UTF8Encoding($false)))
     $extension = Join-Path $stage 'native\totnative.gdextension'
     $extensionText = [IO.File]::ReadAllText($extension).TrimEnd()
@@ -113,7 +130,7 @@ dedicated_server=false
 custom_features=""
 export_filter="all_resources"
 include_filter="*.json"
-exclude_filter=""
+exclude_filter="assets/music/neighborhood.wav"
 export_path=""
 patches=PackedStringArray()
 encryption_include_filters=""
@@ -139,6 +156,7 @@ html/focus_canvas_on_start=true
 html/experimental_virtual_keyboard=false
 progressive_web_app/enabled=false
 '@
+    if ($Threads) { $presets = $presets.Replace('variant/thread_support=false', 'variant/thread_support=true') }
     [IO.File]::WriteAllText((Join-Path $stage 'export_presets.cfg'), $presets.Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
 
     Write-Host 'Building the native extension for wasm32...'
@@ -170,7 +188,7 @@ progressive_web_app/enabled=false
     }
     $revision = & git -C $bindings rev-parse HEAD
     if ($revision -ne '507ed9d840c01a3c5b2a39af8bb4000bfac30bf5') { throw "Unexpected godot-cpp revision in $bindings`: $revision" }
-    $sconsLine = "`"$SCons`" platform=web arch=wasm32 threads=no target=template_release custom_api_file=extension_api.json `"project_dir=$stage`" -j$Jobs"
+    $sconsLine = "`"$SCons`" platform=web arch=wasm32 threads=$(if ($Threads) { 'yes' } else { 'no' }) target=template_release custom_api_file=extension_api.json `"project_dir=$stage`" -j$Jobs"
     Push-Location $nativeWork
     try {
         Invoke-Logged "call `"$(Join-Path $Emsdk 'emsdk_env.bat')`" >nul 2>&1 && $sconsLine" 'Native wasm build failed.'

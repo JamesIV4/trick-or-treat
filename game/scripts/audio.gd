@@ -1,9 +1,9 @@
 extends Node
-## Plays the FM-rendered sound effects (art/tools/make_sfx.py) and the looping neighborhood music
-## (art/tools/make_music.py). Any sound can be replaced without touching code: a file named after it
-## in res://assets/sfx_custom/ (.ogg, .wav or .mp3; the music is music_neighborhood) wins over the
-## generated one, and mix.json there holds per-sound volume trims in dB. The Sound Board editor
-## panel (addons/sound_board) manages both.
+## Plays the FM-rendered sound effects (art/tools/make_sfx.py) and the night's music (MUSIC_TRACKS,
+## brought in by art/tools/import_music.py). Any sound effect can be replaced without touching code:
+## a file named after it in res://assets/sfx_custom/ (.ogg, .wav or .mp3) wins over the generated
+## one, and mix.json there holds per-sound volume trims in dB ("music" trims every track). The
+## Sound Board editor panel (addons/sound_board) manages both.
 
 const SFX := ["candy", "chocolate", "lollipop", "golden", "combo", "treats", "jump", "flap", "bounce",
 	"land", "pound", "step_a", "step_b", "doorbell", "cleared", "night_bell", "thunder",
@@ -29,6 +29,17 @@ const MAX_SAME := {
 }
 const DEFAULT_MAX_SAME := 5
 const PICKUP_GAP := 0.07
+# The night's music: these tracks in a shuffled order, every one played before any repeats and never
+# the same one twice in a row. While a track plays, the next one is already loaded onto a second
+# player, so it starts the moment the current one ends. (The old generated tune,
+# assets/music/neighborhood.wav, is no longer played or exported.)
+const MUSIC_TRACKS := [
+	"res://assets/music/tracks/track_1.ogg", "res://assets/music/tracks/track_2.ogg",
+	"res://assets/music/tracks/track_3.ogg", "res://assets/music/tracks/track_4.ogg",
+	"res://assets/music/tracks/track_5.ogg", "res://assets/music/tracks/track_6.ogg",
+	"res://assets/music/tracks/track_7.ogg", "res://assets/music/tracks/track_8.ogg",
+]
+const MUSIC_DB := -9.0
 
 var _streams := {}
 var _pool: Array[AudioStreamPlayer] = []
@@ -37,7 +48,18 @@ var _voice_prio: Array[int] = []
 var _voice_t: Array[float] = [] # when it started (seconds)
 var _last_pickup := -1.0
 var _last_rank := 0
-var _music: AudioStreamPlayer
+var _music: AudioStreamPlayer # the track playing now; ducks and fades act on this one
+var _music_next: AudioStreamPlayer # holds the next track, loaded before it is needed
+var _next_path := "" # the track on _music_next, or still loading for it
+var _next_loading := false
+var _next_t0 := 0
+var _music_on := false # between start_music and stop_music, a finished track hands over to the next
+var _music_fade: Tween
+var _music_tail := -1.0 # tests (--music-tail=S): every track starts S seconds before its end
+var _music_waiting := false # web: the night's first track waits for the frame rate to settle
+var _calm_frames := 0
+var _wait_frames := 0
+var _logged_mixer := false
 var _mix := {} # sound name -> volume trim (dB) from the Sound Board
 
 
@@ -63,19 +85,12 @@ func _ready() -> void:
 		var limiter := AudioEffectHardLimiter.new()
 		limiter.ceiling_db = -0.5
 		AudioServer.add_bus_effect(0, limiter)
-	_music = AudioStreamPlayer.new()
-	_music.bus = "Music"
-	_music.volume_db = -9.0
-	add_child(_music)
-	var m := sound_stream("music_neighborhood")
-	if m is AudioStreamWAV:
-		m.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		m.loop_begin = 0
-		m.loop_end = int(m.get_length() * m.mix_rate)
-	elif m is AudioStreamOggVorbis or m is AudioStreamMP3:
-		m.loop = true
-	_music.stream = m
-	_music.volume_db = -9.0 + float(_mix.get("music_neighborhood", 0.0))
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--music-tail="):
+			_music_tail = arg.get_slice("=", 1).to_float()
+	_music = _make_music_player()
+	_music_next = _make_music_player()
+	_warm_next_track() # the night's first track, ready by the time the world starts
 
 
 ## The stream a sound plays: a custom file if one has been assigned, else the generated one.
@@ -84,15 +99,114 @@ static func sound_stream(name: String) -> AudioStream:
 		var custom := CUSTOM_DIR + name + "." + ext
 		if ResourceLoader.exists(custom):
 			return load(custom)
-	var path := "res://assets/music/neighborhood.wav" if name == "music_neighborhood" else "res://assets/sfx/%s.wav" % name
+	var path := "res://assets/sfx/%s.wav" % name
 	return load(path) if ResourceLoader.exists(path) else null
 
 
 func _exit_tree() -> void:
+	# A track loaded for a night that never came goes back on top of the shuffle.
+	if _next_path != "":
+		var bag: Array = Engine.get_meta("music_bag", [])
+		bag.push_back(_next_path)
+		Engine.set_meta("music_bag", bag)
+		if _next_loading:
+			ResourceLoader.load_threaded_get(_next_path)
 	# Let go of every playing stream before teardown (otherwise they are reported as leaked at exit).
-	for p in _pool + [_music]:
+	for p in _pool + [_music, _music_next]:
 		p.stop()
 		p.stream = null
+
+
+func _make_music_player() -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.bus = "Music"
+	p.volume_db = _music_db()
+	# In the browser Godot plays sounds as Web Audio samples by default. A sample is decoded whole, in
+	# one go, on the page's only thread when it first plays (measured: a 110-130 ms freeze per track),
+	# and no script call releases a decoded sample (about 35 MB per track; 290 MB of JS heap after
+	# seven tracks). So the music streams: Godot decodes it a little at a time in its own mixer, and the
+	# next track is warmed by loading it ahead. The threaded web build (build_web.ps1 -Threads) mixes
+	# on its own thread, so a long frame never reaches the music. Without threads the mixer runs on the
+	# page's main thread between frames, and a bigger output buffer (audio/driver/output_latency.web
+	# in project.godot) carries it over frames up to about 300 ms.
+	if OS.has_feature("web"):
+		if not _logged_mixer:
+			_logged_mixer = true
+			print("music: streamed, %s" % ("mixed on its own thread" if OS.has_feature("threads") else "mixed between frames (no threads)"))
+		p.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+	p.finished.connect(_on_music_finished.bind(p))
+	add_child(p)
+	return p
+
+
+func _music_db() -> float:
+	return MUSIC_DB + float(_mix.get("music", 0.0))
+
+
+## The next track in the shuffled order. The order is kept on Engine, so it carries over the scene
+## reload between nights.
+static func _draw_track() -> String:
+	var bag: Array = Engine.get_meta("music_bag", [])
+	if bag.is_empty():
+		bag = MUSIC_TRACKS.duplicate()
+		bag.shuffle()
+		if bag.size() > 1 and bag.back() == Engine.get_meta("music_last", ""):
+			bag.push_front(bag.pop_back()) # never the same track twice in a row
+	var path: String = bag.pop_back()
+	Engine.set_meta("music_bag", bag)
+	Engine.set_meta("music_last", path)
+	return path
+
+
+## Starts loading the next track in the background; _process hands it to the idle player.
+func _warm_next_track() -> void:
+	_next_path = _draw_track()
+	_next_t0 = Time.get_ticks_usec()
+	_next_loading = ResourceLoader.load_threaded_request(_next_path, "AudioStream") == OK
+	set_process(true)
+
+
+func _process(delta: float) -> void:
+	if _music_waiting:
+		_calm_frames = _calm_frames + 1 if delta < 0.1 else 0
+		_wait_frames += 1
+		if _calm_frames >= 20 or _wait_frames >= 240:
+			_music_waiting = false
+			_play_next_track()
+	if _next_loading and ResourceLoader.load_threaded_get_status(_next_path) != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		_finish_warming()
+	if not _next_loading and not _music_waiting:
+		set_process(false)
+
+
+## Puts the next track on the idle player.
+func _finish_warming() -> void:
+	var stream: AudioStream = ResourceLoader.load_threaded_get(_next_path) if _next_loading else load(_next_path)
+	_next_loading = false
+	_music_next.stream = stream
+	print("music: next %s ready (loaded in %.0f ms)" % [_next_path.get_file(), (Time.get_ticks_usec() - _next_t0) / 1000.0])
+
+
+func _on_music_finished(player: AudioStreamPlayer) -> void:
+	if player == _music and _music_on:
+		_play_next_track()
+
+
+## Swaps to the waiting player and starts its track, then starts readying the one after.
+func _play_next_track() -> void:
+	if _next_loading:
+		_finish_warming() # the track ended before the next had finished loading: wait for it here
+	print("music: playing %s" % _next_path.get_file())
+	var p := _music_next
+	_music_next = _music
+	_music = p
+	_music.volume_db = _music_db()
+	var from := 0.0
+	if _music_tail > 0.0 and _music.stream:
+		from = maxf(0.0, _music.stream.get_length() - _music_tail)
+	_music.play(from)
+	_next_path = ""
+	_warm_next_track.call_deferred()
 
 
 func _play(name: String, pitch := 1.0, volume_db := 0.0) -> void:
@@ -145,15 +259,50 @@ func start_music() -> void:
 	# Trailer clips recorded one shot at a time get one continuous music bed laid under them later.
 	if OS.get_cmdline_user_args().has("--cine-no-music"):
 		return
-	if _music.stream and not _music.playing:
-		_music.volume_db = -9.0 + float(_mix.get("music_neighborhood", 0.0))
-		_music.play()
+	_music_on = true
+	if _music_fade:
+		_music_fade.kill() # a fade-out still running: the music carries on instead
+		_music_fade = null
+	if _music.playing or _music_waiting:
+		_music.volume_db = _music_db()
+	elif OS.has_feature("web") and not OS.has_feature("threads"):
+		# The page's frames come in 200-500 ms lumps for a moment after a world is built, and without
+		# threads the web mixer runs between frames: a track begun then stutters. It waits for 20 steady
+		# frames. (The threaded build mixes on its own thread and starts at once.)
+		_music_waiting = true
+		_calm_frames = 0
+		_wait_frames = 0
+		set_process(true)
+	else:
+		_play_next_track()
+	# Tests (--music-restart=S): S seconds in, end the night's music and reload the scene once, the way
+	# a new night does, to check the fade-out and the hand-over to the next night's first track.
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--music-stall="): # tests: hold the main thread 1.5 s, S seconds in
+			await get_tree().create_timer(arg.get_slice("=", 1).to_float()).timeout
+			print("music: test: stalling the main thread for 1500 ms")
+			OS.delay_msec(1500)
+		if arg.begins_with("--music-restart=") and not Engine.has_meta("music_restart_done"):
+			Engine.set_meta("music_restart_done", true)
+			await get_tree().create_timer(arg.get_slice("=", 1).to_float()).timeout
+			print("music: test: stopping for a new night")
+			stop_music()
+			await get_tree().create_timer(2.0).timeout
+			get_tree().reload_current_scene()
 
 
 func stop_music() -> void:
-	var tw := create_tween()
-	tw.tween_property(_music, "volume_db", -40.0, 1.5)
-	tw.tween_callback(_music.stop)
+	_music_on = false # the track fading out hands over to nothing
+	_music_waiting = false
+	if _music_fade:
+		_music_fade.kill()
+	_music_fade = create_tween()
+	_music_fade.tween_property(_music, "volume_db", -40.0, 1.5)
+	_music_fade.tween_callback(_stop_music_now)
+
+
+func _stop_music_now() -> void:
+	_music.stop()
 
 
 ## Pickups play on their own two voices, at most one every PICKUP_GAP seconds (a bigger treat
@@ -188,8 +337,8 @@ func play_doorbell() -> void:
 
 
 func play_cleared() -> void:
-	_music.volume_db = -16.0
-	create_tween().tween_property(_music, "volume_db", -9.0, 2.0).set_delay(1.0)
+	_music.volume_db = _music_db() - 7.0
+	create_tween().tween_property(_music, "volume_db", _music_db(), 2.0).set_delay(1.0)
 	_play("cleared")
 
 
@@ -278,8 +427,8 @@ func play_spawn() -> void:
 
 
 func play_freed() -> void:
-	_music.volume_db = -18.0
-	create_tween().tween_property(_music, "volume_db", -9.0, 2.5).set_delay(1.2)
+	_music.volume_db = _music_db() - 9.0
+	create_tween().tween_property(_music, "volume_db", _music_db(), 2.5).set_delay(1.2)
 	_play("freed", 1.0, 0.0)
 
 

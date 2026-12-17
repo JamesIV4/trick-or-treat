@@ -6,7 +6,7 @@
   "genre": "platformer",
   "kind": "game",
   "build": {
-    "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_web.ps1",
+    "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_web.ps1 -Threads",
     "output": "builds/web/export"
   },
   "controls": "auto",
@@ -15,6 +15,7 @@
   },
   "requires": {
     "renderer": "webgl2",
-    "desktopOnly": true
+    "desktopOnly": true,
+    "threads": true
   }
 }

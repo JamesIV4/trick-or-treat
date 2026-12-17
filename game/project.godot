@@ -19,6 +19,10 @@ config/windows_native_icon="res://icon.ico"
 boot_splash/bg_color=Color(0.025, 0.03, 0.075, 1)
 boot_splash/show_image=false
 
+[audio]
+
+driver/output_latency.web=300
+
 [autoload]
 
 Boot="*res://scripts/boot.gd"

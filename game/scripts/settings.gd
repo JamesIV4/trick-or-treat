@@ -38,6 +38,9 @@ const WEB_DEFAULTS := {
 ## Graphics options the browser's renderer does not have (rows(), _apply_scene()). Its volumetric fog
 ## is post_fx.gd's cheap haze instead: Off or On.
 const WEB_HIDDEN := ["ssao", "contact_ao", "ssil", "ssr"]
+## Each bus's level at 100% on its slider. With the new music the user liked the effects at 60%
+## against full music (17 Dec 2026) and asked for that balance as the new 100%.
+const BUS_SHARE := {"SFX": 0.6}
 
 ## Low, Medium, High, Highest. Highest is the game as designed (the old fixed configuration).
 const GFX_PRESETS := [
@@ -545,7 +548,7 @@ func _apply_audio() -> void:
 			continue
 		var v := float(get_value("audio", pair[1])) / 100.0
 		AudioServer.set_bus_mute(idx, v <= 0.001)
-		AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(v, 0.001)))
+		AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(v * BUS_SHARE.get(pair[0], 1.0), 0.001)))
 
 
 # ---------------------------------------------------------------- bindings
