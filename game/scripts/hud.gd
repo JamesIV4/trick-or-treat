@@ -758,6 +758,11 @@ func _font(path: String, weight: int) -> Font:
 
 
 # ---------------------------------------------------------------- main menu and pause
+
+## "Quit game" for the menus: not in a browser, where quitting only stops the engine in its tab.
+func _quit_entry() -> Array:
+	return [] if OS.has_feature("web") else [["quit", "Quit game"]]
+
 ## The title screen over the live world: the game's name, the two modes as big cards, and quit.
 func show_main_menu(focus_id := "") -> void:
 	_close_menu(false)
@@ -814,7 +819,7 @@ func show_main_menu(focus_id := "") -> void:
 	col.add_child(row)
 	var latest := Saves.latest()
 	var buttons: Array[Button] = []
-	for entry in [["continue", "Continue"], ["load", "Load game"], ["options", "Options"], ["quit", "Quit game"]]:
+	for entry in [["continue", "Continue"], ["load", "Load game"], ["options", "Options"]] + _quit_entry():
 		var id: String = entry[0]
 		if id == "continue" and latest == "":
 			continue
@@ -935,7 +940,7 @@ func open_pause(focus_id := "resume", remember_frame := true) -> void:
 	_menu.offset_left = -270
 	_menu.offset_right = 270
 	var focus: Button = null
-	for entry in [["resume", "Resume"], ["photo", "Photo mode"], ["save", "Save game"], ["load", "Load game"], ["options", "Options"], ["new_night", "New night"], ["main_menu", "Main menu"], ["quit", "Quit game"]]:
+	for entry in [["resume", "Resume"], ["photo", "Photo mode"], ["save", "Save game"], ["load", "Load game"], ["options", "Options"], ["new_night", "New night"], ["main_menu", "Main menu"]] + _quit_entry():
 		var b := _menu_button()
 		b.text = entry[1]
 		b.alignment = HORIZONTAL_ALIGNMENT_CENTER

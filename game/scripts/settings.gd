@@ -23,6 +23,17 @@ const DEFAULTS := {
 	"audio": {"master": 100, "music": 100, "sfx": 100},
 }
 
+## The browser build (Compatibility renderer, WebGL 2) starts lighter: the Low preset with Medium
+## shadows, so Custom in the menu. Low's FXAA does not exist in a browser, so anti-aliasing starts Off.
+## Everything else defaults as on the desktop.
+const WEB_DEFAULTS := {
+	"graphics": {"preset": 4, "shadows": 2, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 0,
+		"glow": true, "dof": false, "contact_ao": false, "sharpen": true, "vignette": true, "aa": 0, "aniso": 1},
+}
+
+## Graphics options the browser's renderer does not have (rows(), _apply_scene()).
+const WEB_HIDDEN := ["ssao", "contact_ao", "ssil", "ssr", "volumetric_fog"]
+
 ## Low, Medium, High, Highest. Highest is the game as designed (the old fixed configuration).
 const GFX_PRESETS := [
 	{"shadows": 1, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 0, "glow": true, "dof": false,
@@ -93,6 +104,8 @@ func _ready() -> void:
 	if not pads.is_empty():
 		method = "pad"
 		_pad_name = Input.get_joy_name(pads[0])
+	# The buses come from res://default_bus_layout.tres: the web build plays sounds as Web Audio
+	# samples, which only reach buses that exist at startup (made here, they stayed silent).
 	for bus in ["Music", "SFX"]:
 		if AudioServer.get_bus_index(bus) < 0:
 			AudioServer.add_bus()
@@ -155,7 +168,13 @@ func _process(delta: float) -> void:
 
 # ---------------------------------------------------------------- values
 func get_value(section: String, key: String) -> Variant:
-	return _cfg.get_value(section, key, DEFAULTS[section][key])
+	return _cfg.get_value(section, key, default_value(section, key))
+
+
+func default_value(section: String, key: String) -> Variant:
+	if OS.has_feature("web") and WEB_DEFAULTS.has(section) and WEB_DEFAULTS[section].has(key):
+		return WEB_DEFAULTS[section][key]
+	return DEFAULTS[section][key]
 
 
 func set_value(section: String, key: String, value: Variant) -> void:
@@ -248,6 +267,12 @@ func rows(tab: String) -> Array:
 			var fps_labels := []
 			for f: int in FPS_LIMITS:
 				fps_labels.append("Unlimited" if f == 0 else ("Monitor (%d Hz)" % _refresh_rate() if f < 0 else "%d" % f))
+			if OS.has_feature("web"):
+				# The browser owns the window and the frame sync (see _apply_display).
+				return [
+					_range("display", "brightness", "Brightness", "Makes the night lighter or darker.", 0.6, 1.4, 0.05, "%d%%", 100.0),
+					_choice("display", "show_fps", "Show frame rate", "A small frame-rate counter in the corner.", [false, true], ["Off", "On"]),
+				]
 			return [
 				_choice("display", "window_mode", "Window mode", "Borderless fullscreen switches apps instantly. Exclusive fullscreen can have a little less latency.", [0, 1, 2], ["Borderless fullscreen", "Exclusive fullscreen", "Windowed"]),
 				_choice("display", "resolution", "Resolution", "The window's size in windowed mode. Fullscreen always uses the screen's own resolution.", res_values, res_labels),
@@ -259,7 +284,7 @@ func rows(tab: String) -> Array:
 		"Graphics":
 			var levels := ["Off", "Low", "Medium", "High", "Ultra"]
 			var three := ["Off", "Low", "High"]
-			return [
+			var graphics := [
 				_choice("graphics", "preset", "Preset", "Sets everything below at once. Highest is the game as it was made to look. Change anything below for a custom mix.", [0, 1, 2, 3, 4], ["Low", "Medium", "High", "Highest", "Custom"]),
 				_choice("graphics", "shadows", "Shadows", "Moonlight shadows: their sharpness and how far they reach.", [0, 1, 2, 3, 4], levels),
 				_choice("graphics", "ssao", "Ambient occlusion", "Soft shading where things meet (SSAO).", [0, 1, 2, 3, 4], levels),
@@ -274,6 +299,14 @@ func rows(tab: String) -> Array:
 				_choice("graphics", "sharpen", "Sharpen", "A light sharpening pass.", [true, false], on_off),
 				_choice("graphics", "vignette", "Vignette", "Darkened screen corners.", [true, false], on_off),
 			]
+			if OS.has_feature("web"):
+				# The browser's renderer has no SSIL, reflections, volumetric fog, contact shading, FXAA or TAA,
+				# and its SSAO blackened the night (post_fx.gd turns it off): leave them out.
+				graphics = graphics.filter(func(r: Dictionary) -> bool: return r["key"] not in WEB_HIDDEN)
+				var aa: Dictionary = graphics[graphics.find_custom(func(r: Dictionary) -> bool: return r["key"] == "aa")]
+				aa["values"] = [0, 2, 3, 4] # no FXAA or TAA in a browser
+				aa["labels"] = ["Off", "MSAA 2x", "MSAA 4x", "MSAA 8x"]
+			return graphics
 		"Audio":
 			return [
 				_range("audio", "master", "Master volume", "Everything.", 0, 100, 5, "%d%%"),
@@ -331,6 +364,14 @@ func _place_window(size: Vector2i) -> void:
 
 
 func _apply_display() -> void:
+	if OS.has_feature("web"):
+		# In a browser the page owns the window: the game fills its canvas, the page has the Fullscreen
+		# button (a fullscreen request from the game would fire on the player's next click), and the browser
+		# paces the frames.
+		var cap := int(get_value("display", "max_fps"))
+		Engine.max_fps = 0 if cap < 0 else cap
+		_apply_fps_counter()
+		return
 	var modes := [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN, DisplayServer.WINDOW_MODE_WINDOWED]
 	var mode: int = modes[clampi(int(get_value("display", "window_mode")), 0, 2)]
 	var screen := _screen_size()
@@ -352,6 +393,10 @@ func _apply_display() -> void:
 	DisplayServer.window_set_vsync_mode(vsyncs[clampi(int(get_value("display", "vsync")), 0, 2)])
 	var fps := int(get_value("display", "max_fps"))
 	Engine.max_fps = _refresh_rate() if fps < 0 else fps
+	_apply_fps_counter()
+
+
+func _apply_fps_counter() -> void:
 	var show_fps := bool(get_value("display", "show_fps"))
 	if show_fps and _fps == null:
 		var layer := CanvasLayer.new()
@@ -386,7 +431,8 @@ func _apply_scene() -> void:
 	var aa := int(g["aa"])
 	var msaa := [Viewport.MSAA_DISABLED, Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_8X, Viewport.MSAA_DISABLED]
 	root.msaa_3d = msaa[clampi(aa, 0, 5)]
-	root.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if aa == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	if not OS.has_feature("web"): # FXAA needs Forward+ or Mobile
+		root.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if aa == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
 	root.use_taa = aa == 5
 	if "anisotropic_filtering_level" in root:
 		root.set("anisotropic_filtering_level", clampi(int(g["aniso"]), 0, 4))
@@ -424,7 +470,7 @@ func _apply_scene() -> void:
 	var we := scene.get_node_or_null("WorldEnvironment") as WorldEnvironment
 	if we and we.environment:
 		var env := we.environment
-		env.ssao_enabled = ssao > 0
+		env.ssao_enabled = ssao > 0 and not OS.has_feature("web") # see WEB_HIDDEN
 		env.ssil_enabled = ssil > 0
 		env.ssr_enabled = int(g["ssr"]) > 0
 		env.ssr_max_steps = 24 if int(g["ssr"]) == 1 else 48
@@ -626,8 +672,13 @@ func key_label(action: String, with_mouse := false) -> String:
 		if ev is InputEventKey and key == "":
 			var k := ev as InputEventKey
 			var code := k.keycode
-			if k.physical_keycode != KEY_NONE and DisplayServer.get_name() != "headless":
-				code = DisplayServer.keyboard_get_keycode_from_physical(k.physical_keycode)
+			if k.physical_keycode != KEY_NONE:
+				if DisplayServer.get_name() != "headless" and not OS.has_feature("web"):
+					code = DisplayServer.keyboard_get_keycode_from_physical(k.physical_keycode)
+				elif code == KEY_NONE:
+					# A browser cannot map the player's layout (and headless runs have none): name the
+					# key by its US position, which is where the default bindings put it.
+					code = k.physical_keycode
 			key = OS.get_keycode_string(code)
 			key = {"Escape": "Esc", "PageUp": "Page Up", "PageDown": "Page Down"}.get(key, key)
 		elif ev is InputEventMouseButton and mouse == "":

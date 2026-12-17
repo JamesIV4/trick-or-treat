@@ -98,7 +98,9 @@ void FestivalCamera::_process(double delta) {
 	// The player's orbit input turns the camera, and it stays where they leave it.
 	float orbit = in->get_axis("cam_left", "cam_right");
 	if (in->is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) {
-		orbit += Math::clamp(in->get_last_mouse_velocity().x * 0.0015f, -2.0f, 2.0f);
+		// Dragging left or right turns the camera the opposite way by default (the user's call,
+		// 16 Dec 2026); "Invert camera turning" in Options flips it back, with the keys and the stick.
+		orbit -= Math::clamp(in->get_last_mouse_velocity().x * 0.0015f, -2.0f, 2.0f);
 	}
 	orbit *= orbit_speed_ * (invert_orbit_ ? -1.0f : 1.0f);
 	if (std::abs(orbit) > 0.05f) {

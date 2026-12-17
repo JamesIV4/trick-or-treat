@@ -50,3 +50,4 @@ art/team/world/**/*.out
 art/team/world/stage0/**/*.png
 art/team/world/stage0/geo*/
 art/team/world/houses/*.png
+.opengame/

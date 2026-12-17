@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "Halloween: Trick or Treat!",
+  "tagline": "auto",
+  "description": "auto",
+  "genre": "platformer",
+  "kind": "game",
+  "build": {
+    "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_web.ps1",
+    "output": "builds/web/export"
+  },
+  "controls": "auto",
+  "players": {
+    "mode": "single"
+  },
+  "requires": {
+    "renderer": "webgl2",
+    "desktopOnly": true
+  }
+}

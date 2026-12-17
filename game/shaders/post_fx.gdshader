@@ -9,6 +9,12 @@ uniform float vignette_strength = 0.0;
 uniform float vignette_radius = 0.85;
 uniform float vignette_softness = 0.45;
 uniform vec4 vignette_color : source_color = vec4(0.0, 0.0, 0.0, 1.0);
+// The browser build's tone match (scripts/post_fx.gd WEB_*): out = lift + gain * in^gamma, then the
+// saturation. Identity (0, 1, 1, 1) everywhere else.
+uniform float tone_gamma = 1.0;
+uniform float tone_gain = 1.0;
+uniform float tone_saturation = 1.0;
+uniform vec3 tone_lift = vec3(0.0); // a haze in the fog's colour, as the desktop's volumetric fog gives
 
 void fragment() {
 	vec2 uv = SCREEN_UV;
@@ -18,6 +24,11 @@ void fragment() {
 		vec3 blur = (texture(screen_tex, uv + vec2(px.x, 0.0)).rgb + texture(screen_tex, uv - vec2(px.x, 0.0)).rgb
 			+ texture(screen_tex, uv + vec2(0.0, px.y)).rgb + texture(screen_tex, uv - vec2(0.0, px.y)).rgb) * 0.25;
 		c += (c - blur) * sharpen;
+	}
+	if (tone_gamma != 1.0 || tone_gain != 1.0 || tone_saturation != 1.0 || tone_lift != vec3(0.0)) {
+		c = tone_lift + tone_gain * pow(max(c, vec3(0.0)), vec3(tone_gamma));
+		float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+		c = mix(vec3(l), c, tone_saturation);
 	}
 	if (vignette_strength > 0.0) {
 		float aspect = SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x;

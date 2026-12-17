@@ -12,6 +12,19 @@ const VIGNETTE_RADIUS := 1.0
 const VIGNETTE_SOFT := 0.45
 const DEPTH_AO_RADIUS := 0.46
 const DEPTH_AO_INTENSITY := 0.77
+## The browser build draws with the Compatibility renderer (WebGL 2), and its picture came out far
+## brighter and flatter than the desktop's (Forward+: SSAO, SSIL, volumetric fog). Fitted 16 Dec 2026 on
+## desktop and browser captures of seeds 101-104 (play and overview), mean luminance 0.25 vs 0.44 before:
+## exposure x WEB_EXPOSURE (before the Filmic curve, so highlights still roll off), glow x WEB_GLOW, and
+## in the post shader out = lift + WEB_GAIN * in^WEB_GAMMA (lift: WEB_LIFT in the fog's colour, the haze
+## the desktop's volumetric fog gives), then WEB_SATURATION. Now 0.25 vs 0.25.
+## A browser capture run can try other values: -- --web-tone=exposure,gamma,gain,saturation,glow,lift
+const WEB_EXPOSURE := 0.55
+const WEB_GAMMA := 1.28
+const WEB_GAIN := 0.70
+const WEB_SATURATION := 1.05
+const WEB_GLOW := 1.0
+const WEB_LIFT := 0.074
 
 var contact_fx: CompositorEffect
 var _sun: DirectionalLight3D
@@ -46,6 +59,24 @@ func _ready() -> void:
 	mat.set_shader_parameter("vignette_radius", VIGNETTE_RADIUS)
 	mat.set_shader_parameter("vignette_softness", VIGNETTE_SOFT)
 	mat.set_shader_parameter("vignette_color", Color(0, 0, 0))
+	if OS.has_feature("web"):
+		var tone := [WEB_EXPOSURE, WEB_GAMMA, WEB_GAIN, WEB_SATURATION, WEB_GLOW, WEB_LIFT]
+		for arg in OS.get_cmdline_user_args():
+			if arg.begins_with("--web-tone="):
+				var parts := arg.trim_prefix("--web-tone=").split(",")
+				for i in mini(parts.size(), tone.size()):
+					tone[i] = parts[i].to_float()
+		mat.set_shader_parameter("tone_gamma", tone[1])
+		mat.set_shader_parameter("tone_gain", tone[2])
+		mat.set_shader_parameter("tone_saturation", tone[3])
+		# The lift is tinted like the desktop's volumetric fog (its albedo, at the same luminance).
+		mat.set_shader_parameter("tone_lift", Vector3(0.90, 0.99, 1.38) * tone[5])
+		if env and env.environment:
+			env.environment.tonemap_exposure *= tone[0]
+			env.environment.glow_intensity *= tone[4]
+			# SSAO tuned for Forward+ (intensity 16) blackened everything in WebGL: off in the browser
+			# (settings.gd keeps it off and leaves it out of the Options).
+			env.environment.ssao_enabled = false
 	rect.material = mat
 	layer.add_child(rect)
 	# Quality settings from the preset that are server-side (SSAO Ultra at full resolution).
@@ -64,7 +95,7 @@ func set_effects(contact_ao: bool, sharpen: bool, vignette: bool) -> void:
 		var mat := _rect.material as ShaderMaterial
 		mat.set_shader_parameter("sharpen", SHARPEN if sharpen else 0.0)
 		mat.set_shader_parameter("vignette_strength", VIGNETTE if vignette else 0.0)
-		_rect.visible = sharpen or vignette
+		_rect.visible = sharpen or vignette or OS.has_feature("web") # the browser's tone match lives here too
 
 
 func _process(_delta: float) -> void:
