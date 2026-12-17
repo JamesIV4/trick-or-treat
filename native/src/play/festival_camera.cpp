@@ -3,6 +3,7 @@
 #include "play/dragon_controller.h"
 
 #include <godot_cpp/classes/character_body3d.hpp>
+#include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
@@ -100,7 +101,16 @@ void FestivalCamera::_process(double delta) {
 	if (in->is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) {
 		// Dragging left or right turns the camera the opposite way by default (the user's call,
 		// 16 Dec 2026); "Invert camera turning" in Options flips it back, with the keys and the stick.
-		orbit -= Math::clamp(in->get_last_mouse_velocity().x * 0.0015f, -2.0f, 2.0f);
+		// Only this drag's own motion counts: Input's last mouse velocity still held the cursor's
+		// movement from before the button went down, so the camera swung on the click itself.
+		const Vector2 mouse = DisplayServer::get_singleton()->mouse_get_position();
+		if (dragging_ && dt > 0.0f) {
+			orbit -= Math::clamp((mouse.x - drag_last_.x) / dt * 0.0015f, -2.0f, 2.0f);
+		}
+		drag_last_ = mouse;
+		dragging_ = true;
+	} else {
+		dragging_ = false;
 	}
 	orbit *= orbit_speed_ * (invert_orbit_ ? -1.0f : 1.0f);
 	if (std::abs(orbit) > 0.05f) {

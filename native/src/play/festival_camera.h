@@ -61,6 +61,8 @@ private:
 	float dist_ = 9.5f, pitch_ = 0.62f, arm_ = 9.5f;
 	float shake_ = 0.0f, time_ = 0.0f;
 	float orbit_quiet_ = 10.0f; // seconds since the player last orbited the camera
+	bool dragging_ = false; // the right mouse button was held last frame
+	godot::Vector2 drag_last_; // where the mouse was last frame during that drag (screen pixels)
 	float follow_sign_ = 0.0f; // which way the follow turn last went
 	godot::Vector3 focus_;
 	bool overview_ = false, attract_ = false, cinematic_ = false, cine_cutout_ = false;
