@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Candy picker · Halloween: Trick or Treat!</title>
+<style>
+@font-face { font-family: Fredoka; src: url(/fonts/Fredoka-Variable.ttf); font-weight: 300 700; }
+@font-face { font-family: Nunito; src: url(/fonts/Nunito-Variable.ttf); font-weight: 200 1000; }
+:root {
+  --bg: #131126; --panel: #1d1a36; --card: #241f43; --card-off: #1a1731; --line: #3a3466;
+  --text: #f4ecff; --muted: #a79fc9; --cream: #fff1cf; --accent: #ff9a3a; --danger: #ff6b7d;
+  --t0: #ff6fc8; --t1: #c98a52; --t2: #b45cff; --t3: #ffd23a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 Nunito, system-ui, sans-serif; }
+h1, h2, .chip b, button, .tier-name { font-family: Fredoka, Nunito, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: rgba(19,17,38,.96); backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--line); padding: 12px 20px 10px; }
+.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 24px; font-weight: 600; color: var(--cream); letter-spacing: .3px; }
+h1 small { font: 500 13px Nunito, sans-serif; color: var(--muted); margin-left: 8px; }
+.spacer { flex: 1; }
+button { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 10px;
+  padding: 7px 14px; font-size: 14px; font-weight: 500; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #2a1300; font-weight: 600; }
+#status { color: var(--muted); font-size: 13px; min-width: 120px; text-align: right; }
+#status.err { color: var(--danger); }
+#status.ok { color: #7dffb0; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.chip { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--panel);
+  border: 1px solid var(--line); cursor: pointer; user-select: none; }
+.chip.on { border-color: var(--cream); background: #2c2752; }
+.chip .dot { width: 10px; height: 10px; border-radius: 50%; }
+.chip b { font-weight: 600; }
+.chip .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip.warn .n { color: var(--danger); }
+input[type=search] { background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 10px;
+  padding: 7px 12px; width: 200px; font: inherit; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--panel); padding: 7px 12px; }
+.seg button.on { background: #2c2752; color: var(--cream); }
+#warn { margin: 10px 0 0; color: var(--danger); font-size: 13px; }
+#warn:empty { display: none; }
+main { padding: 18px 20px 40px; }
+.legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 18px; }
+.legend div { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid; border-radius: 10px; padding: 8px 12px;
+  color: var(--muted); font-size: 13px; }
+.legend .tier-name { color: var(--text); font-size: 15px; display: block; margin-bottom: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--tc); border-radius: 12px;
+  overflow: hidden; display: flex; flex-direction: column; transition: opacity .15s, background .15s; }
+.card.off { background: var(--card-off); border-top-color: var(--line); }
+.card.off .thumb img { filter: saturate(.6) brightness(.72); }
+.card.off .name { color: var(--muted); }
+.thumb { position: relative; aspect-ratio: 1; background: #000; cursor: pointer; display: grid; place-items: center; }
+.thumb img { width: 100%; height: 100%; object-fit: contain; transition: transform .15s, filter .15s; }
+.thumb:hover img { transform: scale(1.06); }
+.thumb .missing { color: var(--muted); font-size: 12px; padding: 12px; text-align: center; }
+.badge { position: absolute; top: 8px; left: 8px; font: 600 11px Fredoka, sans-serif; padding: 2px 8px; border-radius: 999px;
+  background: rgba(0,0,0,.65); color: var(--cream); letter-spacing: .3px; }
+.badge.inplay { background: var(--accent); color: #2a1300; }
+.badge.classic { left: auto; right: 8px; background: rgba(255,255,255,.14); }
+.body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.name { font-weight: 700; font-size: 14px; }
+.id { color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; margin-top: -6px; }
+label.f { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+select, input[type=number] { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+  padding: 5px 7px; font: inherit; font-size: 13px; }
+select { flex: 1; min-width: 0; }
+input[type=number] { width: 78px; text-align: right; }
+input.custom { border-color: var(--accent); }
+.toggle { display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; font-size: 13px; }
+.switch { width: 38px; height: 22px; border-radius: 11px; background: #3a3466; position: relative; transition: background .15s; flex: none; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  transition: left .15s; }
+.on .switch { background: var(--accent); }
+.on .switch::after { left: 19px; }
+.empty { color: var(--muted); padding: 40px; text-align: center; }
+.zoom { position: absolute; right: 8px; bottom: 8px; width: 30px; height: 30px; padding: 0; border-radius: 8px;
+  background: rgba(0,0,0,.6); border-color: rgba(255,255,255,.2); font-size: 16px; line-height: 1; opacity: 0; transition: opacity .15s; }
+.thumb:hover .zoom { opacity: 1; }
+#zoom { position: fixed; inset: 0; background: rgba(5,4,15,.85); display: none; place-items: center; z-index: 10; cursor: zoom-out; }
+#zoom.show { display: grid; }
+#zoom img { width: min(70vmin, 512px); image-rendering: auto; border-radius: 16px; border: 1px solid var(--line); }
+#zoom div { text-align: center; margin-top: 10px; font: 600 18px Fredoka, sans-serif; color: var(--cream); }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>Candy picker<small id="sub">loading…</small></h1>
+    <div class="spacer"></div>
+    <input type="search" id="q" placeholder="Search candy…">
+    <div class="seg" id="show">
+      <button data-v="all" class="on">All</button><button data-v="in">In play</button><button data-v="out">Not in play</button>
+    </div>
+    <button id="reset" title="The game's built-in set: the nine classics and ten variety candies, values by spawn type">Built-in set</button>
+    <button id="revert" disabled>Undo changes</button>
+    <button id="save" class="primary" disabled title="Ctrl+S">Save</button>
+    <span id="status"></span>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div id="warn"></div>
+</header>
+<main>
+  <div class="legend" id="legend"></div>
+  <div class="grid" id="grid"></div>
+</main>
+<div id="zoom"><div><img alt=""><div></div></div></div>
+<script>
+const TIERS = [
+  { name: "Everyday", color: "var(--t0)", where: "Lines, arcs and clusters along front walks, driveways, yards and streets: most of the candy." },
+  { name: "Chocolate", color: "var(--t1)", where: "Jump rewards: on platforms and obstacles, at the end of jump arcs, partway up bounce-pad columns." },
+  { name: "Lollipop", color: "var(--t2)", where: "High rewards: rooftops and the tops of bounce-pad columns." },
+  { name: "Golden", color: "var(--t3)", where: "One per climbing route: the summit of a lot's rooftop climb." },
+];
+let rows = [], saved = "", tierValues = [1, 5, 25, 100], filterTier = -1, show = "all", configPath = "";
+const $ = (s) => document.querySelector(s);
+const pretty = (id) => id.replace(/^candy_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+const snapshot = () => JSON.stringify(rows.map(({ id, enabled, tier, value }) => ({ id, enabled, tier, value })));
+const dirty = () => snapshot() !== saved;
+
+function status(text, kind = "") { const s = $("#status"); s.textContent = text; s.className = kind; }
+
+async function load() {
+  const r = await fetch("/api/state");
+  apply(await r.json());
+}
+function apply(st) {
+  rows = st.candies; tierValues = st.tier_values; configPath = st.config_path;
+  saved = snapshot();
+  $("#sub").textContent = `${rows.length} candy models · saves to ${configPath}${st.config_exists ? "" : " (not written yet)"}`;
+  renderLegend(); render();
+}
+
+function renderLegend() {
+  $("#legend").innerHTML = TIERS.map((t, i) =>
+    `<div style="border-left-color:${t.color}"><span class="tier-name">${t.name} · ${tierValues[i]} pt${tierValues[i] > 1 ? "s" : ""} by default</span>${t.where}</div>`
+  ).join("") + `<div style="border-left-color:var(--muted)"><span class="tier-name">How it plays</span>Each spot picks one of the candies in play for its spawn type, evenly. The pickup sound and sparkle follow the spawn type. Spilled candy (when you are hit) uses Everyday, Chocolate and Lollipop.</div>`;
+}
+
+function counts() {
+  const n = [0, 0, 0, 0];
+  for (const r of rows) if (r.enabled) n[r.tier]++;
+  return n;
+}
+
+function renderChips() {
+  const n = counts();
+  const total = n.reduce((a, b) => a + b, 0);
+  $("#chips").innerHTML =
+    `<div class="chip ${filterTier < 0 ? "on" : ""}" data-t="-1"><b>All spawn types</b><span class="n">${total} in play</span></div>` +
+    TIERS.map((t, i) => `<div class="chip ${filterTier === i ? "on" : ""} ${n[i] ? "" : "warn"}" data-t="${i}"><span class="dot" style="background:${t.color}"></span><b>${t.name}</b><span class="n">${n[i]} in play</span></div>`).join("");
+  const missing = TIERS.filter((t, i) => !n[i]).map((t) => t.name);
+  $("#warn").textContent = missing.length ? `Nothing in play for ${missing.join(", ")}: the game falls back to its classic candy there.` : "";
+  $("#save").disabled = !dirty();
+  $("#revert").disabled = !dirty();
+  document.title = (dirty() ? "• " : "") + "Candy picker · Halloween: Trick or Treat!";
+}
+
+function visible(r) {
+  const q = $("#q").value.trim().toLowerCase();
+  if (q && !r.id.includes(q.replace(/\s+/g, "_")) && !pretty(r.id).toLowerCase().includes(q)) return false;
+  if (filterTier >= 0 && r.tier !== filterTier) return false;
+  if (show === "in" && !r.enabled) return false;
+  if (show === "out" && r.enabled) return false;
+  return true;
+}
+
+function card(r, i) {
+  const t = TIERS[r.tier];
+  const custom = r.value !== tierValues[r.tier];
+  return `<div class="card ${r.enabled ? "" : "off"}" style="--tc:${t.color}" data-i="${i}">
+    <div class="thumb" data-act="toggle" title="Click to put in play or take out">
+      ${r.thumb ? `<img loading="lazy" src="/thumbs/${r.id}.png" alt="${pretty(r.id)}">` : `<div class="missing">No thumbnail yet<br>(tools\\candy_thumbs.ps1)</div>`}
+      <span class="badge ${r.enabled ? "inplay" : ""}">${r.enabled ? "In play" : "Not in play"}</span>
+      ${r.classic ? `<span class="badge classic" title="One of the nine classic candies">Classic</span>` : ""}
+      ${r.thumb ? `<button class="zoom" data-act="zoom" title="Enlarge">&#x2922;</button>` : ""}
+    </div>
+    <div class="body">
+      <div class="name">${pretty(r.id)}</div>
+      <div class="id">${r.id}</div>
+      <div class="toggle ${r.enabled ? "on" : ""}" data-act="toggle"><span>In play</span><span class="switch"></span></div>
+      <label class="f">Spawns as
+        <select data-act="tier">${TIERS.map((x, k) => `<option value="${k}" ${k === r.tier ? "selected" : ""}>${x.name}</option>`).join("")}</select>
+      </label>
+      <label class="f">Points
+        <input type="number" min="1" max="100000" step="1" value="${r.value}" data-act="value" class="${custom ? "custom" : ""}"
+          title="${custom ? `Custom: ${t.name} candy is worth ${tierValues[r.tier]} by default` : `The default for ${t.name}`}">
+      </label>
+    </div>
+  </div>`;
+}
+
+function render() {
+  const list = rows.map((r, i) => [r, i]).filter(([r]) => visible(r));
+  $("#grid").innerHTML = list.length ? list.map(([r, i]) => card(r, i)).join("") : `<div class="empty">No candy matches.</div>`;
+  renderChips();
+}
+
+function rerenderCard(i) {
+  const el = document.querySelector(`.card[data-i="${i}"]`);
+  if (!el) return;
+  if (!visible(rows[i])) { el.remove(); renderChips(); return; }
+  el.outerHTML = card(rows[i], i);
+  renderChips();
+}
+
+$("#grid").addEventListener("click", (e) => {
+  const act = e.target.closest("[data-act]");
+  const c = e.target.closest(".card");
+  if (!act || !c) return;
+  const i = +c.dataset.i, r = rows[i];
+  if (act.dataset.act === "zoom") {
+    $("#zoom img").src = `/thumbs/${r.id}.png`;
+    $("#zoom div div").textContent = `${pretty(r.id)} · ${TIERS[r.tier].name} · ${r.value} pt${r.value > 1 ? "s" : ""}`;
+    $("#zoom").classList.add("show");
+  } else if (act.dataset.act === "toggle") {
+    r.enabled = !r.enabled;
+    rerenderCard(i);
+  }
+});
+$("#zoom").addEventListener("click", () => $("#zoom").classList.remove("show"));
+$("#grid").addEventListener("change", (e) => {
+  const act = e.target.dataset.act;
+  const c = e.target.closest(".card");
+  if (!c) return;
+  const i = +c.dataset.i, r = rows[i];
+  if (act === "tier") {
+    const was = r.tier;
+    r.tier = +e.target.value;
+    if (r.value === tierValues[was]) r.value = tierValues[r.tier]; // a default value follows the spawn type
+  } else if (act === "value") {
+    const v = Math.round(+e.target.value);
+    r.value = Number.isFinite(v) && v >= 1 ? Math.min(v, 100000) : tierValues[r.tier];
+  } else return;
+  rerenderCard(i);
+});
+$("#chips").addEventListener("click", (e) => {
+  const c = e.target.closest(".chip");
+  if (!c) return;
+  filterTier = +c.dataset.t;
+  render();
+});
+$("#show").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  show = b.dataset.v;
+  document.querySelectorAll("#show button").forEach((x) => x.classList.toggle("on", x === b));
+  render();
+});
+$("#q").addEventListener("input", render);
+$("#revert").addEventListener("click", () => {
+  const old = JSON.parse(saved);
+  rows.forEach((r, i) => Object.assign(r, old[i]));
+  render(); status("Changes undone");
+});
+$("#reset").addEventListener("click", () => {
+  rows.forEach((r) => Object.assign(r, { enabled: r.default.enabled, tier: r.default.tier, value: r.default.value }));
+  render(); status("Built-in set (not saved yet)");
+});
+async function save() {
+  if (!dirty()) return;
+  status("Saving…");
+  try {
+    const r = await fetch("/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: snapshot().replace(/^/, '{"candies":') + "}" });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || r.statusText);
+    apply(j.state);
+    status("Saved. Restart the game to see it.", "ok");
+  } catch (err) {
+    status("Not saved: " + err.message, "err");
+  }
+}
+$("#save").addEventListener("click", save);
+addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
+  if (e.key === "Escape") $("#zoom").classList.remove("show");
+});
+addEventListener("beforeunload", (e) => { if (dirty()) { e.preventDefault(); e.returnValue = ""; } });
+load().catch((err) => status("Could not load: " + err.message, "err"));
+</script>
+</body>
+</html>

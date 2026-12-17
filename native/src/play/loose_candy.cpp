@@ -67,21 +67,20 @@ void LooseCandy::spill(const Vector3 &from, int value, bool spilled) {
 	if (value <= 0 || meshes_.empty()) {
 		return;
 	}
-	// Break the value into at most a dozen pieces.
+	// Break the value into at most a dozen pieces (each worth what its kind is worth: the candy
+	// config can set any value per candy).
 	std::vector<int> kinds;
 	int left = value;
 	while (left > 0 && kinds.size() < 12) {
 		const int remaining_slots = 12 - int(kinds.size());
+		int tier = 0;
 		if (left >= 25 && left > remaining_slots * 5) {
-			kinds.push_back(candy_kind_of_tier(2, rng_.next()));
-			left -= 25;
+			tier = 2;
 		} else if (left >= 5 && left > remaining_slots) {
-			kinds.push_back(candy_kind_of_tier(1, rng_.next()));
-			left -= 5;
-		} else {
-			kinds.push_back(candy_kind_of_tier(0, rng_.next()));
-			left -= 1;
+			tier = 1;
 		}
+		kinds.push_back(candy_kind_of_tier(tier, rng_.next()));
+		left -= candy_value(kinds.back());
 	}
 	const float a0 = rng_.range(0.0f, Math_TAU);
 	for (size_t i = 0; i < kinds.size(); ++i) {

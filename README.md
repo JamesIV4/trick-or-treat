@@ -51,6 +51,21 @@ is also ignored; on a new machine, install Butler on PATH or extract the Windows
 The first push to a new channel creates a new download on itch.io; an existing manually uploaded
 file is separate and can be managed on the game's edit page.
 
+### Choose the candy
+
+Run `CandyPicker.bat` (or `py -3.13 tools\candy_picker.py`). It opens a page in your browser with a
+picture of every candy model. For each one, choose:
+- whether it is in play;
+- where it spawns: Everyday runs, Chocolate jump spots, Lollipop high spots or the Golden summit;
+- how many points it is worth.
+
+Save writes `game\assets\candy_config.json`, which the game reads when it starts. Restart the game
+(or rebuild the web build) to see the change. Each spot picks evenly among the candies in play for
+its spawn type. A spawn type with nothing in play falls back to the classic candy for it.
+
+The pictures are in `art\candy_thumbs`. Run `tools\candy_thumbs.ps1` after adding candy models to
+render the missing ones (`-Force` re-renders them all).
+
 ## Controls
 
 | Action | Keyboard | Gamepad |

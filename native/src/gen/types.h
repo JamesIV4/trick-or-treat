@@ -118,10 +118,9 @@ constexpr int CANDY_BASIC_COUNT = CANDY_CORN + 1;
 // Tier of any candy kind, classic or variety (gen/candy_kinds.cpp): 0 everyday .. 3 golden.
 int candy_tier(int kind);
 
-inline int candy_value(int kind) {
-	static const int value[4] = { 1, 5, 25, 100 };
-	return value[candy_tier(kind) & 3];
-}
+// Points for a piece of any kind (gen/candy_kinds.cpp): by tier 1 / 5 / 25 / 100, or as the candy
+// config (tools/candy_picker.py) sets it per candy.
+int candy_value(int kind);
 
 // Oriented box: collision volume and, when walkable, a platform whose top the player can stand on.
 struct OBox {

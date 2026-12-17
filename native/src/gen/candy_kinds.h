@@ -1,8 +1,10 @@
 #pragma once
-// Every kind of candy in the game: the nine classic kinds (CandyKind) first, then the ten most
-// iconic variety candies from the catalog (candy_<name> with a candy_tier and a glow colour). The tier sets
-// a candy's value and how big a fuss its pickup makes: 0 everyday, 1 chocolate-class, 2 lollipop-
-// class, 3 golden. Placement picks the tier; the kind within the tier is chosen per piece.
+// Every kind of candy in the game: the nine classic kinds (CandyKind) first, the tier markers placement
+// works with, then the candies in play. Those come from res://assets/candy_config.json (the candy
+// picker, tools/candy_picker.py: which models, each one's tier and point value) or, without it, are the
+// classics plus ten iconic variety candies from the catalog. The tier says where a candy is placed and
+// how big a fuss its pickup makes: 0 everyday, 1 chocolate-class, 2 lollipop-class, 3 golden.
+// Placement picks the tier; the kind within the tier is chosen per piece.
 
 #include <godot_cpp/variant/color.hpp>
 
