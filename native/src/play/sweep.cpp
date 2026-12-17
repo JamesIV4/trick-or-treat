@@ -1737,9 +1737,107 @@ void sweep_layout_stats(const GenContext &ctx, const InfestationLayout *inf, Dic
 	}
 }
 
-void sweep_world_stats(int64_t seed, Dictionary &st) {
+namespace {
+// The ground the streamer builds (WorldStreamer::build_chunk): WorldPlan::height on the terrain lattice, each
+// square split on its (x, z) - (x + 1, z + 1) diagonal.
+float lattice_ground(WorldPlan &plan, float x, float z) {
+	const float S = TERRAIN_LATTICE;
+	const float fx = std::floor(x / S), fz = std::floor(z / S);
+	const float u = x / S - fx, v = z / S - fz;
+	const float x0 = fx * S, z0 = fz * S;
+	const float h00 = plan.height(x0, z0), h10 = plan.height(x0 + S, z0), h01 = plan.height(x0, z0 + S), h11 = plan.height(x0 + S, z0 + S);
+	return u >= v ? h00 + (h10 - h00) * u + (h11 - h10) * v : h00 + (h11 - h01) * u + (h01 - h00) * v;
+}
+} // namespace
+
+// Country roads against the ground under them, as the streamer draws both (the road mesh of build_chunk: its
+// width and lift by distance from a settlement end; the terrain triangles): every half metre along the road, at
+// its centre and near both edges, how far the ground rises over the asphalt. `from` is how far along the road
+// from this settlement's port the samples go.
+void sweep_country_road_ground(WorldPlan &plan, const RoadPlan &road, bool from_front, float from, Dictionary &acc) {
+	const std::vector<Vector3> &pts = road.pts;
+	std::vector<float> cum(pts.size(), 0.0f);
+	for (size_t i = 1; i < pts.size(); ++i) {
+		cum[i] = cum[i - 1] + Vector2(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z).length();
+	}
+	const float total = cum.back();
+	const bool town_a = plan.settlement_mask(pts.front().x, pts.front().z) > 0.99f;
+	const bool town_b = plan.settlement_mask(pts.back().x, pts.back().z) > 0.99f;
+	auto near_end = [&](float c, float range) {
+		return Math::max(town_a ? 1.0f - Math::smoothstep(0.0f, range, c) : 0.0f, town_b ? 1.0f - Math::smoothstep(0.0f, range, total - c) : 0.0f);
+	};
+	int samples = int(acc.get("samples", 0)), buried = int(acc.get("buried", 0)), hover = int(acc.get("hover", 0));
+	float worst = float(acc.get("worst", -1e9f)), best = float(acc.get("best", 1e9f));
+	Array bands = acc.get("bands", Array());
+	if (bands.size() != 5) {
+		bands.clear();
+		for (int b = 0; b < 5; ++b) {
+			bands.push_back(0);
+		}
+	}
+	bool any = false;
+	for (size_t s = 0; s + 1 < pts.size(); ++s) {
+		const Vector3 t = pts[s + 1] - pts[s];
+		const Vector3 left = Vector3(-t.z, 0, t.x).normalized();
+		const float len = cum[s + 1] - cum[s];
+		const int steps = Math::max(1, int(len / 0.5f));
+		for (int k = 0; k < steps; ++k) {
+			const float f = float(k) / float(steps);
+			const float c = Math::lerp(cum[s], cum[s + 1], f);
+			const float along = from_front ? c : total - c; // from this settlement's port
+			if (along > from) {
+				continue;
+			}
+			const Vector3 p = pts[s].lerp(pts[s + 1], f);
+			const float half = WorldPlan::ROAD_HALF + (Road().half_road + 0.1f - WorldPlan::ROAD_HALF) * near_end(c, 10.0f);
+			const float surf = p.y + Math::lerp(0.06f, 0.015f, near_end(c, 4.0f));
+			for (float off : { -(half - 0.2f), 0.0f, half - 0.2f }) {
+				const Vector3 q = p + left * off;
+				const float poke = lattice_ground(plan, q.x, q.z) - surf;
+				++samples;
+				if (poke > worst) {
+					worst = poke;
+					acc["worst_at"] = std::round(along * 10.0f) / 10.0f;
+					acc["worst_xz"] = String::num(q.x, 1) + "," + String::num(q.z, 1);
+					// A review spot: 14 m back along the road towards the port, a little to the side, looking at it.
+					const Vector3 back = (from_front ? -t : t).normalized();
+					const Vector3 eye = q + back * 14.0f + left * 3.0f;
+					acc["worst_look"] = String::num(eye.x, 1) + "," + String::num(eye.z, 1) + "," + String::num(q.x, 1) + "," + String::num(q.z, 1);
+					acc["worst_detail"] = vformat("road %.0f m long, %.1f m off the centre, surface %.2f, ground %.2f (natural %.2f), settlement mask %.2f, road distance %.2f",
+							total, off, surf, surf + poke, plan.natural(q.x, q.z), plan.settlement_mask(q.x, q.z), plan.road_distance(q.x, q.z));
+				}
+				best = Math::min(best, poke);
+				hover += poke < -0.15f ? 1 : 0;
+				if (poke > 0.03f) {
+					++buried;
+					any = true;
+					const int b = along < 5.0f ? 0 : along < 15.0f ? 1 : along < 35.0f ? 2 : along < 60.0f ? 3 : 4;
+					bands[b] = int(bands[b]) + 1;
+				}
+			}
+		}
+	}
+	acc["samples"] = samples;
+	acc["buried"] = buried;
+	acc["hover"] = hover;
+	acc["best"] = best;
+	acc["buried_roads"] = int(acc.get("buried_roads", 0)) + (any ? 1 : 0);
+	acc["worst"] = worst;
+	acc["bands"] = bands;
+}
+
+void sweep_world_stats(int64_t seed, Dictionary &st, bool ground_checks) {
 	WorldPlan plan;
 	plan.reset(uint64_t(seed));
+	Dictionary ground; // sweep_country_road_ground over every settlement's port roads
+	// Inside every footprint: the streamer's ground against the settlement's own field, in lots (+1 m), on street
+	// corridors and elsewhere (the worst spot of each, as a lookat review spot).
+	int inside_pts = 0, inside_changed[3] = { 0, 0, 0 };
+	float inside_dh[3] = { 0.0f, 0.0f, 0.0f };
+	String inside_at[3];
+	Array exits; // per street port: how far straight on along its direction the footprint ends
+	int exits_over = 0, exit_lot_hits = 0;
+	float exit_lot_near = 1e9f;
 	static const int OPP[4] = { PORT_W, PORT_E, PORT_S, PORT_N };
 	static const int DI[4] = { 1, -1, 0, 0 }, DJ[4] = { 0, 0, 1, -1 };
 	int hoods = 0, towns = 0, woods = 0, ports = 0, matched = 0, roaded = 0, hood_ns = 0, hood_ns_open = 0;
@@ -1857,6 +1955,71 @@ void sweep_world_stats(int64_t seed, Dictionary &st) {
 					road_lot_roads += lot_hit ? 1 : 0;
 					road_corr_roads += corr_hit ? 1 : 0;
 					++roads_checked;
+					// (road(i, j, ...) runs from the lower region: this settlement is its front end going E or N.)
+					if (ground_checks) {
+						sweep_country_road_ground(plan, *cr, DI[s] + DJ[s] > 0, 80.0f, ground);
+					}
+				}
+				if (ground_checks) {
+					// Per street port: how far straight on along its direction the footprint (as WorldPlan blends it) ends.
+					for (int s = 0; s < 4; ++s) {
+						const Port &pt = r.ports[s];
+						if (!pt.valid || !pt.street) {
+							continue;
+						}
+						const float tx = std::abs(pt.dir.x) > 1e-4f ? (pt.dir.x > 0.0f ? r.x1 - pt.pos.x : pt.pos.x - r.x0) / std::abs(pt.dir.x) : 1e9f;
+						const float tz = std::abs(pt.dir.z) > 1e-4f ? (pt.dir.z > 0.0f ? r.z1 - pt.pos.z : pt.pos.z - r.z0) / std::abs(pt.dir.z) : 1e9f;
+						const float exit = Math::min(tx, tz);
+						exits.push_back(std::round(exit * 10.0f) / 10.0f);
+						exits_over += exit > PORT_RUN_ON ? 1 : 0;
+						// Would a straight, level run-on all the way out (+ 6 m) come near a lot (within a corridor's half
+						// width + the sidewalk apron)?
+						if (exit > PORT_RUN_ON) {
+							for (float along = PORT_RUN_ON; along < exit + 6.0f; along += 1.0f) {
+								const Vector3 w = pt.pos + pt.dir * along;
+								const Vector3 p(w.x - r.origin.x, 0.0f, w.z - r.origin.z);
+								float near = 1e9f;
+								for (const Lot &lot : g.lots) {
+									const Vector3 l = lot.to_local(p);
+									const float dx = Math::max(0.0f, std::abs(l.x) - lot.width * 0.5f), dz = Math::max(0.0f, Math::max(l.z, -lot.depth - l.z));
+									near = Math::min(near, Vector2(dx, dz).length());
+								}
+								if (near < Road().edge() + 2.4f || g.roads.zone(p) != RoadZone::Off) {
+									++exit_lot_hits;
+									exit_lot_near = Math::min(exit_lot_near, near);
+									break;
+								}
+							}
+						}
+					}
+				}
+				// Inside the footprint the ground the streamer builds must be the settlement's own field exactly (its lawns,
+				// props, walls and grass stand on that): every lattice vertex, sorted into lots (+1 m), street corridors and
+				// the rest.
+				if (ground_checks && r.terrain) {
+					for (float z = std::ceil(r.z0 / TERRAIN_LATTICE) * TERRAIN_LATTICE; z <= r.z1; z += TERRAIN_LATTICE) {
+						for (float x = std::ceil(r.x0 / TERRAIN_LATTICE) * TERRAIN_LATTICE; x <= r.x1; x += TERRAIN_LATTICE) {
+							const float dh = std::abs(plan.height(x, z) - (r.origin.y + r.terrain->at(x - r.origin.x, z - r.origin.z)));
+							++inside_pts;
+							if (dh <= 0.01f) {
+								continue;
+							}
+							const Vector3 p(x - r.origin.x, 0.0f, z - r.origin.z);
+							int cat = g.roads.zone(p) != RoadZone::Off ? 1 : 2;
+							for (const Lot &lot : g.lots) {
+								const Vector3 l = lot.to_local(p);
+								if (std::abs(l.x) < lot.width * 0.5f + 1.0f && l.z < 1.0f && l.z > -lot.depth - 1.0f) {
+									cat = 0;
+									break;
+								}
+							}
+							++inside_changed[cat];
+							if (dh > inside_dh[cat]) {
+								inside_dh[cat] = dh;
+								inside_at[cat] = String::num(x + 9.0f, 1) + "," + String::num(z + 9.0f, 1) + "," + String::num(x, 1) + "," + String::num(z, 1);
+							}
+						}
+					}
 				}
 			}
 			// The blended footprints of the E and N neighbours must not meet.
@@ -1893,6 +2056,34 @@ void sweep_world_stats(int64_t seed, Dictionary &st) {
 	hs.push_back(std::round(hood_d * 10.0f) / 10.0f);
 	st["world_hood_size_max"] = hs;
 	st["world_town_spots"] = town_spots;
+	if (!ground_checks) {
+		return;
+	}
+	// The first 80 m of every country road out of a settlement: samples where the ground stands over the asphalt
+	// (> 3 cm), by distance from the port (0-5, 5-15, 15-35, 35-60, 60-80 m), and the worst one; and where the
+	// asphalt's edge hangs over the ground (> 15 cm: a gap under the road), and the deepest.
+	st["world_road_ground_samples"] = ground.get("samples", 0);
+	st["world_road_buried"] = ground.get("buried", 0);
+	st["world_road_buried_roads"] = ground.get("buried_roads", 0);
+	st["world_road_buried_bands"] = ground.get("bands", Array());
+	st["world_road_poke_max"] = std::round(float(ground.get("worst", 0.0f)) * 100.0f) / 100.0f;
+	st["world_road_poke_at"] = ground.get("worst_at", 0.0f);
+	st["world_road_poke_xz"] = ground.get("worst_xz", "");
+	st["world_road_poke_look"] = ground.get("worst_look", "");
+	st["world_road_poke_detail"] = ground.get("worst_detail", "");
+	st["world_road_poke_min"] = std::round(float(ground.get("best", 0.0f)) * 100.0f) / 100.0f;
+	st["world_road_hover"] = ground.get("hover", 0);
+	st["world_footprint_ground_pts"] = inside_pts;
+	static const char *CAT[3] = { "lot", "corridor", "open" };
+	for (int c = 0; c < 3; ++c) {
+		st[String("world_footprint_changed_") + CAT[c]] = inside_changed[c];
+		st[String("world_footprint_dh_") + CAT[c]] = std::round(inside_dh[c] * 100.0f) / 100.0f;
+		st[String("world_footprint_look_") + CAT[c]] = inside_at[c];
+	}
+	st["world_port_exits"] = exits;
+	st["world_port_exits_over_run_on"] = exits_over;
+	st["world_port_exit_lot_hits"] = exit_lot_hits;
+	st["world_port_exit_lot_near"] = exit_lot_hits ? std::round(exit_lot_near * 10.0f) / 10.0f : -1.0f;
 }
 
 void sweep_geo_dump(const GenContext &ctx, const InfestationLayout &inf, const std::string &path) {

@@ -24,6 +24,8 @@ struct Port {
 	bool valid = false;
 	Vector3 pos; // world; y = road height
 	Vector3 dir; // outward, horizontal unit
+	bool street = false; // a settlement's street end (its ground runs the road on straight and level: terrain.cpp)
+	float run = 0.0f; // street ends: how far (port_run_on, gen/context.h)
 };
 
 struct RegionPlan {

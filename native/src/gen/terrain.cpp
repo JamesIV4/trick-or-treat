@@ -514,6 +514,14 @@ float soft_band(float x, float lo, float hi) {
 
 } // namespace
 
+float port_run_on(const GenContext &ctx, const Vector3 &end, const Vector3 &dir) {
+	const float x0 = ctx.bound_x0 - FOOTPRINT_PAD_X, x1 = ctx.bound_x1 + FOOTPRINT_PAD_X;
+	const float z0 = ctx.bound_z0 - FOOTPRINT_PAD_Z, z1 = ctx.bound_z1 + FOOTPRINT_PAD_Z;
+	const float tx = std::abs(dir.x) > 1e-4f ? (dir.x > 0.0f ? x1 - end.x : end.x - x0) / std::abs(dir.x) : 1e9f;
+	const float tz = std::abs(dir.z) > 1e-4f ? (dir.z > 0.0f ? z1 - end.z : end.z - z0) / std::abs(dir.z) : 1e9f;
+	return Math::max(PORT_RUN_ON, Math::min(tx, tz) + 6.0f);
+}
+
 void plan_hood_terrain(GenContext &ctx) {
 	// Stage 4c: towns too, gentler: streets <= 5%, relief 5-8.5 m, each shop a level pad at its sidewalk's
 	// higher end (a plinth below it where the street falls away: build_shop), the square a level pad of its own
@@ -845,12 +853,13 @@ void plan_hood_terrain(GenContext &ctx) {
 			if ((at_end ? R.end_kind : R.start_kind) != RoadEnd::Port || R.x_station || R.straight) {
 				continue;
 			}
-			// The country road carries on straight past a port at the port's height (WorldPlan joins it there).
+			// The country road carries on straight past a port at the port's height (WorldPlan joins it there), out
+			// of the footprint.
 			const Vector3 E = at_end ? R.pts.back() : R.pts.front();
 			Vector3 d = R.end_dir(at_end);
 			d.y = 0.0f;
 			d = d.normalized();
-			stamp_seg(E, E + d * 35.0f, R.edge(), reach);
+			stamp_seg(E, E + d * port_run_on(ctx, E, d), R.edge(), reach);
 		}
 	}
 	// Lot raster: the lot a vertex stands in, else the nearest lot within the embankment reach.

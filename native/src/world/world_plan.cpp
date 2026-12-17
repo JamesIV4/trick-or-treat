@@ -20,6 +20,14 @@ namespace {
 
 constexpr float SETTLE_BLEND = WorldPlan::BLEND; // hills -> settlement plateau
 constexpr float JUNCTION_FLAT = 9.0f, JUNCTION_BLEND = 16.0f;
+// A country road leaving a street end holds the settlement's straight, level run-on (Port::run), then eases into
+// its own line and grade over this far.
+constexpr float PORT_EASE = 25.0f;
+// Inside a settlement's footprint its own field rules the ground (its lawns, props, walls and grass stand on it; the
+// road there runs in the corridor the field stamps for it). Outside it a country road shapes the ground under and
+// beside it, fading in over this far. (It used to give way over the settlement's whole 26 m blend as well, so the
+// banks and the hills beyond buried it.)
+constexpr float CORE_FADE = 4.0f;
 
 float smooth01(float e0, float e1, float x) {
 	const float t = Math::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
@@ -204,10 +212,10 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 			plan_hood_terrain(ctx);
 			r.terrain = ctx.terrain;
 		}
-		r.x0 = r.origin.x + ctx.bound_x0 - 3.0f;
-		r.x1 = r.origin.x + ctx.bound_x1 + 3.0f;
-		r.z0 = r.origin.z + ctx.bound_z0 - 4.0f;
-		r.z1 = r.origin.z + ctx.bound_z1 + 4.0f;
+		r.x0 = r.origin.x + ctx.bound_x0 - FOOTPRINT_PAD_X;
+		r.x1 = r.origin.x + ctx.bound_x1 + FOOTPRINT_PAD_X;
+		r.z0 = r.origin.z + ctx.bound_z0 - FOOTPRINT_PAD_Z;
+		r.z1 = r.origin.z + ctx.bound_z1 + FOOTPRINT_PAD_Z;
 		r.spawn = r.origin + ctx.spawn;
 		r.spawn_yaw = ctx.spawn_yaw;
 		auto port = [&](Vector3 local, Vector3 dir) {
@@ -215,6 +223,8 @@ const RegionPlan &WorldPlan::base(int i, int j) {
 			p.valid = true;
 			p.pos = r.origin + Vector3(local.x, local.y, local.z); // y: the graded road end (Stage 3b; 0 in towns)
 			p.dir = Vector3(dir.x, 0.0f, dir.z).normalized();
+			p.street = true;
+			p.run = port_run_on(ctx, local, p.dir);
 			return p;
 		};
 		// A port at every road end that leaves the settlement, on the side it heads out of (the road
@@ -332,6 +342,27 @@ void WorldPlan::build_road(RoadPlan &road, const Port &a, const Port &b, uint64_
 		}
 		pts.swap(q);
 	}
+	// Out of a settlement the road first runs where the settlement's own ground has made room for it: straight on
+	// from the street end and level with it, out of the footprint (port_run_on: terrain.cpp stamps that corridor
+	// into the settlement's heightfield), then eases into the meander and the hills. Off that line, or above or
+	// below it, the road ran into the corridor's banks and the hill beyond (buried up to 3.6 m).
+	const float runs = (a.street ? a.run : 0.0f) + (b.street ? b.run : 0.0f);
+	const float room = runs > 0.0f ? Math::min(1.0f, len * 0.9f / runs) : 1.0f; // two long run-ons on a short road share it
+	for (const Port *e : { &a, &b }) {
+		if (!e->street) {
+			continue;
+		}
+		const float hold = e->run * room;
+		const float ease = Math::min(PORT_EASE, Math::max(len - runs * room, 0.0f) * 0.5f);
+		for (Vector3 &p : pts) {
+			const float s = (p.x - e->pos.x) * e->dir.x + (p.z - e->pos.z) * e->dir.z;
+			const float w = ease > 0.01f ? 1.0f - smooth01(hold, hold + ease, s) : (s <= hold ? 1.0f : 0.0f);
+			if (w > 0.0f) {
+				const Vector3 on = e->pos + e->dir * Math::max(s, 0.0f);
+				p = p.lerp(Vector3(on.x, e->pos.y, on.z), w);
+			}
+		}
+	}
 	road.pts = pts;
 	road.x0 = road.z0 = 1e9f;
 	road.x1 = road.z1 = -1e9f;
@@ -417,7 +448,7 @@ float WorldPlan::settlement_mask(float x, float z) {
 
 float WorldPlan::height(float x, float z) {
 	float h = natural(x, z);
-	float hood_m = 0.0f; // inside a neighbourhood its own graded roads rule (the country road starts at its port)
+	float core_m = 0.0f; // in a settlement's footprint (fading out over CORE_FADE)
 	int i, j;
 	region_of(x, z, i, j);
 	for (int di = -1; di <= 1; ++di) {
@@ -427,7 +458,11 @@ float WorldPlan::height(float x, float z) {
 			if (r.settlement()) {
 				const float dx = Math::max(0.0f, Math::max(r.x0 - x, x - r.x1));
 				const float dz = Math::max(0.0f, Math::max(r.z0 - z, z - r.z1));
-				m = 1.0f - smooth01(0.0f, SETTLE_BLEND, std::sqrt(dx * dx + dz * dz));
+				const float d = std::sqrt(dx * dx + dz * dz);
+				m = 1.0f - smooth01(0.0f, SETTLE_BLEND, d);
+				if (r.terrain) {
+					core_m = Math::max(core_m, 1.0f - smooth01(0.0f, CORE_FADE, d));
+				}
 			} else {
 				m = 1.0f - smooth01(JUNCTION_FLAT, JUNCTION_FLAT + JUNCTION_BLEND, Vector2(x - r.origin.x, z - r.origin.z).length());
 			}
@@ -435,9 +470,6 @@ float WorldPlan::height(float x, float z) {
 				// Stage 3b: a settlement's graded heightfield (towns too since Stage 4c).
 				const float target = r.terrain ? r.origin.y + r.terrain->at(x - r.origin.x, z - r.origin.z) : r.origin.y;
 				h = m >= 1.0f ? target : Math::lerp(h, target, m);
-				if (r.terrain) {
-					hood_m = Math::max(hood_m, m);
-				}
 			}
 		}
 	}
@@ -447,7 +479,7 @@ float WorldPlan::height(float x, float z) {
 	for (int k = 0; k < n; ++k) {
 		float y;
 		const float d = polyline_distance(roads[k]->pts, x, z, y);
-		const float m = (1.0f - smooth01(ROAD_HALF + 0.8f, ROAD_HALF + 9.0f, d)) * (1.0f - hood_m);
+		const float m = (1.0f - smooth01(ROAD_HALF + 0.8f, ROAD_HALF + 9.0f, d)) * (1.0f - core_m);
 		if (m > 0.0f) {
 			h = Math::lerp(h, y, m);
 		}

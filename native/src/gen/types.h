@@ -57,6 +57,10 @@ enum class SettlementKind { Neighborhood, Town };
 // settlement origin (Stage 2a: 152 m; Stage 2b: 2-3x the houses). WorldPlan::REGION is derived from it.
 constexpr float HOOD_ENVELOPE = 270.0f;
 
+// Past a street's Port end the country road runs on straight and level with the street for this far: the
+// settlement's heightfield stamps that corridor (terrain.cpp) and WorldPlan's road holds to it.
+constexpr float PORT_RUN_ON = 35.0f;
+
 // Stage 3b: the open world's terrain mesh is a lattice of this spacing in world x / z (each square split
 // on its (x, z) - (x + 1, z + 1) diagonal; WorldStreamer::STEP must match, world_plan.cpp asserts it). A
 // neighbourhood's origin sits on the lattice, so its heightfield and the terrain the player walks on are

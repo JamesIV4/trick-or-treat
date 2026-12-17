@@ -260,6 +260,23 @@ void FestivalGame::_ready() {
 		set_process(true);
 		return;
 	}
+	for (const String &a : OS::get_singleton()->get_cmdline_user_args()) {
+		if (a.begins_with("--world-sweep=")) {
+			// Headless: only the world plan around N seeds (sweep_world_stats: ports, roads, the ground along the
+			// country roads), one SWEEP_WORLD line each, then quit.
+			const int64_t base = seed_ != 0 ? seed_ : 1;
+			for (int i = 0; i < a.substr(14).to_int(); ++i) {
+				Dictionary sw;
+				sw["seed"] = base + i;
+				sweep_world_stats(base + i, sw, true);
+				sw.erase("world_town_spots");
+				UtilityFunctions::print("SWEEP_WORLD ", JSON::stringify(sw));
+			}
+			UtilityFunctions::print("WORLD_SWEEP_DONE");
+			get_tree()->quit(0);
+			return;
+		}
+	}
 	if (sweep_ > 0) {
 		// Headless validation sweep: generate N seeds (neighborhoods, then towns), print stats, quit.
 		const int64_t base = seed_ != 0 ? seed_ : 1;

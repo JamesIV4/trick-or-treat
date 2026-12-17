@@ -193,6 +193,14 @@ void assign_households(GenContext &ctx);
 // Stage 3b (neighbourhoods): grades the roads, sets each lot's pad (lot.xf.origin.y) and builds ctx.terrain.
 // Needs the lots' house plans (plan_house); runs before the first build_house.
 void plan_hood_terrain(GenContext &ctx);
+
+// The open world's footprint of a settlement: its bounds padded this much (WorldPlan's RegionPlan x0..z1).
+constexpr float FOOTPRINT_PAD_X = 3.0f, FOOTPRINT_PAD_Z = 4.0f;
+// How far the country road runs on straight and level past a street's Port end `end` (settlement-local) going
+// `dir` (horizontal unit): PORT_RUN_ON, or out past the footprint's edge (+ 6 m) where the street ends deeper
+// inside it. The settlement's heightfield stamps that corridor (terrain.cpp) and WorldPlan's road holds to it, so
+// both use this.
+float port_run_on(const GenContext &ctx, const Vector3 &end, const Vector3 &dir);
 // A lot-local rectangle laid on the ground (the terrain lattice clipped to it, lift above it): lawns, drives.
 // Flat at lift without terrain.
 void drape_lot_rect(const GenContext &ctx, MeshBuilder &m, const Lot &lot, float x0, float x1, float z0, float z1, float lift, int cell);

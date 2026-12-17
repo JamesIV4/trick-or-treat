@@ -34,7 +34,9 @@ private:
 void sweep_layout_stats(const GenContext &ctx, const InfestationLayout *inf, godot::Dictionary &st);
 // Stage 2a: the world plan around a seed (5 x 5 regions): kinds, footprint reach against the region rule,
 // neighbourhood port roads, every port matched across the boundary and joined by a country road.
-void sweep_world_stats(int64_t seed, godot::Dictionary &st);
+// ground: also the ground along every country road out of a settlement and inside every footprint (slow:
+// --world-sweep only).
+void sweep_world_stats(int64_t seed, godot::Dictionary &st, bool ground = false);
 // Stage 2a: the monsters' walk grid over the settlement just generated and A* over sample routes (chases
 // within aggro range, returns to the home nest from the area's edge): searches that hit the cap.
 class NeighborhoodGenerator;
