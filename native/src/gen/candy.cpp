@@ -921,8 +921,8 @@ void weave_street_candy(GenContext &ctx, Rng &sr, int &next_group) {
 }
 // Stage 3c: candy columns over a share (~40%) of the bounce pads: car hoods (drives and kerbs), trampolines, bouncy
 // inflatables, shop awnings. Straight up the pad's axis: three everyday pieces a plain bounce reaches, three
-// chocolates up to the full-jump bounce's ceiling (jump held on contact), and a lollipop at the very top, halfway
-// between that ceiling and the full jump + flap one, so only bounce + full jump + flap gets it. A column goes where
+// chocolates on the way up the full-jump bounce (jump held on contact), and a lollipop at the very top, just
+// under that bounce's ceiling: the full jump gets everything, no wing flap needed. A column goes where
 // the whole axis is clear (no roof, eave or canopy over it) and no other platform within a running jump's reach
 // stands high enough to take the top piece another way.
 void bounce_columns(GenContext &ctx, int &next_group) {
@@ -980,16 +980,17 @@ void bounce_columns(GenContext &ctx, int &next_group) {
 		const Vector3 axis(b.xf.origin.x, top, b.xf.origin.z);
 		const float s = b.bounce;
 		const float a1 = move::bounce_apex(s, false, false, false, true); // a plain bounce, jump not held (cut short)
-		const float a2 = move::bounce_apex(s, true, false, true); // jump held on contact, the air spin at the top
-		const float a3 = move::bounce_apex(s, true, true, false); // ... and the wing flap at the apex
-		const float h1 = a1 + move::COLLECT_HIGH - 0.35f, h2 = a2 + move::COLLECT_HIGH - 0.35f;
-		const float h_top = (a2 + a3) * 0.5f + move::COLLECT_HIGH;
+		const float a2 = move::bounce_apex(s, true, false); // jump held on contact (the full jump), nothing more
+		const float h1 = a1 + move::COLLECT_HIGH - 0.35f;
+		// The lollipop just under the full jump's reach: no wing flap (double jump) needed for it (user,
+		// 2026-12-17; it used to sit halfway to the full jump + flap reach). The chocolates step up to it.
+		const float h_top = a2 + move::COLLECT_HIGH - 0.25f;
 		std::vector<float> hs;
 		for (int k = 0; k < 3; ++k) {
 			hs.push_back(Math::lerp(1.3f, h1, float(k) / 2.0f));
 		}
 		for (int k = 0; k < 3; ++k) {
-			hs.push_back(Math::lerp(h1 + 0.6f, h2, float(k) / 2.0f));
+			hs.push_back(Math::lerp(h1 + 0.6f, h_top - 0.6f, float(k) / 2.0f));
 		}
 		hs.push_back(h_top);
 		// A column straight up, or (when a roof deck or a chimney stands within a running jump of the axis) a vertical

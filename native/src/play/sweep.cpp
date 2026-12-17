@@ -770,7 +770,7 @@ void sweep_stage3c_stats(const GenContext &ctx, Dictionary &st) {
 		st["contact_upright_max"] = r2(up_max);
 		st["contact_bad_at"] = bad_at;
 	}
-	// ---- bounce columns: share of the pads, and each top piece between the full-jump and the full-jump + flap reach
+	// ---- bounce columns: share of the pads, and each top piece within the full jump's reach (no flap needed)
 	{
 		int pads = 0, cols = 0, top_bad = 0, top_other = 0, top_leap = 0;
 		for (const OBox &b : ctx.boxes) {
@@ -800,8 +800,9 @@ void sweep_stage3c_stats(const GenContext &ctx, Dictionary &st) {
 				top = Math::max(top, pad->xf.xform(k).y);
 			}
 			const float dy = c.pos.y - top;
-			const float a2 = move::bounce_apex(pad->bounce, true, false, true), a3 = move::bounce_apex(pad->bounce, true, true, false);
-			top_bad += (dy <= a2 + move::COLLECT_HIGH + 0.15f || dy >= a3 + move::COLLECT_HIGH - 0.15f) ? 1 : 0;
+			// The top piece: within the full jump's reach (no wing flap), above a plain bounce's.
+			const float a2 = move::bounce_apex(pad->bounce, true, false), a0 = move::bounce_apex(pad->bounce, false, false);
+			top_bad += (dy > a2 + move::COLLECT_HIGH - 0.1f || dy <= a0 + move::COLLECT_HIGH) ? 1 : 0;
 			bool long_leap = false;
 			for (const OBox &b : ctx.boxes) {
 				if (!b.walkable || b.bouncy || b.top() + 3.4f + move::COLLECT_HIGH < c.pos.y - 0.2f) {

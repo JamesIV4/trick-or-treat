@@ -22,6 +22,10 @@ uniform vec3 shadow_tint : source_color = vec3(0.55, 0.65, 1.0);
 uniform float ao_strength = 0.85;
 uniform vec3 cast_shadow_tint : source_color = vec3(0.42, 0.58, 1.0);
 uniform float cast_shadow_fill = 0.32;
+// The browser build's road colour (scripts/post_fx.gd sets these there only): one material layer's
+// albedo (the asphalt's) times road_tint. Layer -1, as on the desktop, leaves everything alone.
+uniform int road_tint_layer = -1;
+uniform vec3 road_tint = vec3(1.0);
 
 instance uniform float rim_strength = 0.0;
 instance uniform vec3 rim_color : source_color = vec3(0.62, 0.76, 1.0);
@@ -65,9 +69,27 @@ instance uniform float gloss = 0.0;
 global uniform vec3 cutout_from;
 global uniform vec3 cutout_to;
 global uniform float cutout_radius;
+// The browser build's stand-in for the kid's bucket lamp (scripts/post_fx.gd keeps these current there and
+// switches the real light off; a range of 0, as on the desktop, is off): xyz its position, w its range;
+// player_lamp_light its colour (linear) times its energy.
+global uniform vec4 player_lamp;
+global uniform vec3 player_lamp_light;
+// Enemies' own copy of this material (festival_game.cpp, every monster): never dithered away near the
+// camera or by the player cutout, in a browser too, where keep_visible (an instance uniform) is not set.
+uniform bool never_cut = false;
 
 varying vec3 world_pos;
 varying float seed;
+
+vec3 lamp_light(vec3 c) {
+	c = max(c, vec3(0.0));
+	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+vec3 lamp_srgb(vec3 c) {
+	c = max(c, vec3(0.0));
+	return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
 
 float bayer4(vec2 p) {
 	ivec2 i = ivec2(mod(p, 4.0));
@@ -134,7 +156,7 @@ void vertex() {
 
 void fragment() {
 	// Only things standing up above the player's feet can occlude; the ground never cuts out.
-	if (cutout_radius > 0.0 && keep_visible < 0.5 && world_pos.y > cutout_to.y - 0.25) {
+	if (cutout_radius > 0.0 && keep_visible < 0.5 && !never_cut && world_pos.y > cutout_to.y - 0.25) {
 		vec3 seg = cutout_to - cutout_from;
 		float len = length(seg);
 		vec3 dir = seg / max(len, 0.001);
@@ -161,6 +183,9 @@ void fragment() {
 	vec2 tuv = UV / max(layer_scale[li], 0.01);
 	vec3 det = texture(albedo_array, vec3(tuv, layer)).rgb;
 	ALBEDO = tint * mix(vec3(1.0), det * 2.0, layer_strength[li]);
+	if (li == road_tint_layer) {
+		ALBEDO *= road_tint;
+	}
 	if (layer > 0.5) {
 		NORMAL_MAP = texture(normal_array, vec3(tuv, layer)).rgb;
 		NORMAL_MAP_DEPTH = layer_normal[li] * 1.4;
@@ -182,6 +207,26 @@ void fragment() {
 	EMISSION += body_flash.rgb * ((ALBEDO * 1.2 + vec3(dot(ALBEDO, vec3(0.3, 0.59, 0.11)) * 2.6 + 0.35)) * AO * flash_top + flash_edge * 2.0);
 	ALBEDO = mix(ALBEDO, vec3(1.0), body_flash.a);
 	EMISSION += body_flash.a * vec3(2.4, 2.3, 2.1);
+	// The browser's stand-in bucket lamp: the same light the real one gives through light() below (the toon
+	// ramp, Godot's omni falloff, the soft highlight), but here, where Compatibility's limit of 8 lights per
+	// object cannot drop it: among a town's lamps the kid's own light went missing from the road.
+	if (player_lamp.w > 0.0) {
+		vec3 to_lamp = (VIEW_MATRIX * vec4(player_lamp.xyz - world_pos, 0.0)).xyz;
+		float d = max(length(to_lamp), 0.0001);
+		vec3 l = to_lamp / d;
+		float nd = d / player_lamp.w;
+		nd *= nd;
+		nd = max(1.0 - nd * nd, 0.0);
+		float att = nd * nd / d;
+		float ramp = smoothstep(-ramp_soft, ramp_soft, dot(NORMAL, l));
+		float spec = pow(max(dot(NORMAL, normalize(l + VIEW)), 0.0), 24.0) * 0.18 * PI * (gloss <= -1.99 ? 0.0 : 1.0);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		// Compatibility reads ALBEDO and EMISSION as sRGB: the light is added as light.
+		EMISSION = lamp_srgb(lamp_light(EMISSION) + player_lamp_light * att * (lamp_light(ALBEDO) * ramp + spec));
+#else
+		EMISSION += player_lamp_light * att * (ALBEDO * ramp + spec);
+#endif
+	}
 	ROUGHNESS = 0.8;
 	// gloss <= -2 (eyes, cavities): no sky / environment sheen, so a dark iris or mouth stays dark.
 	SPECULAR = gloss <= -1.99 ? 0.0 : 0.3;

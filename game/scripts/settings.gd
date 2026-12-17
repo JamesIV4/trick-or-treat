@@ -24,17 +24,20 @@ const DEFAULTS := {
 }
 
 ## The browser build (Compatibility renderer, WebGL 2) starts lighter: the Low preset with Medium
-## shadows, so Custom in the menu. Low's FXAA does not exist in a browser, so anti-aliasing starts Off.
+## shadows, so Custom in the menu. Anti-aliasing starts on FXAA, post_fx.gd's own pass (the user's pick,
+## 17 Dec 2026: +0.4 ms at 1440p against MSAA 2x's +8.6 ms). The volumetric fog is post_fx.gd's haze, on.
 ## Brightness, gamma and contrast start where the user set them in the browser. The rest is as on desktop.
 const WEB_DEFAULTS := {
-	"graphics": {"preset": 4, "shadows": 2, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 0,
-		"glow": true, "dof": false, "contact_ao": false, "sharpen": true, "vignette": true, "aa": 0, "aniso": 1},
-	# The user's pick in the browser, 17 Dec 2026, on top of post_fx.gd's tone match.
-	"display": {"brightness": 1.05, "gamma": 1.15, "contrast": 0.9},
+	"graphics": {"preset": 4, "shadows": 2, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 1,
+		"glow": true, "dof": true, "contact_ao": false, "sharpen": true, "vignette": true, "aa": 1, "aniso": 1},
+	# The user's pick in the browser, 17 Dec 2026 (again with the depth of field, sky and road
+	# changes), on top of post_fx.gd's tone match. The sky's desktop match reads these too.
+	"display": {"brightness": 1.0, "gamma": 1.15, "contrast": 0.95},
 }
 
-## Graphics options the browser's renderer does not have (rows(), _apply_scene()).
-const WEB_HIDDEN := ["ssao", "contact_ao", "ssil", "ssr", "volumetric_fog"]
+## Graphics options the browser's renderer does not have (rows(), _apply_scene()). Its volumetric fog
+## is post_fx.gd's cheap haze instead: Off or On.
+const WEB_HIDDEN := ["ssao", "contact_ao", "ssil", "ssr"]
 
 ## Low, Medium, High, Highest. Highest is the game as designed (the old fixed configuration).
 const GFX_PRESETS := [
@@ -173,9 +176,9 @@ func get_value(section: String, key: String) -> Variant:
 	return _for_platform(key, _cfg.get_value(section, key, default_value(section, key)))
 
 
-## FXAA (1) and TAA (5) do not exist in a browser: there they read as Off (the Low preset's FXAA too).
+## TAA (5) does not exist in a browser: there it reads as Off. FXAA (1) there is post_fx.gd's own pass.
 func _for_platform(key: String, value: Variant) -> Variant:
-	if key == "aa" and OS.has_feature("web") and (int(value) == 1 or int(value) == 5):
+	if key == "aa" and OS.has_feature("web") and int(value) == 5: # no TAA in a browser (its FXAA is post_fx.gd's)
 		return 0
 	return value
 
@@ -313,12 +316,19 @@ func rows(tab: String) -> Array:
 				_choice("graphics", "vignette", "Vignette", "Darkened screen corners.", [true, false], on_off),
 			]
 			if OS.has_feature("web"):
-				# The browser's renderer has no SSIL, reflections, volumetric fog, contact shading, FXAA or TAA,
+				# The browser's renderer has no SSIL, reflections, volumetric fog, contact shading or TAA,
 				# and its SSAO blackened the night (post_fx.gd turns it off): leave them out.
 				graphics = graphics.filter(func(r: Dictionary) -> bool: return r["key"] not in WEB_HIDDEN)
 				var aa: Dictionary = graphics[graphics.find_custom(func(r: Dictionary) -> bool: return r["key"] == "aa")]
-				aa["values"] = [0, 2, 3, 4] # no FXAA or TAA in a browser
-				aa["labels"] = ["Off", "MSAA 2x", "MSAA 4x", "MSAA 8x"]
+				aa["values"] = [0, 1, 2, 3, 4] # no TAA in a browser; its FXAA is a post shader (post_fx.gd)
+				aa["labels"] = ["Off", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"]
+				aa["desc"] = "Smooths jagged edges. FXAA is cheapest; MSAA is sharpest."
+				var fog: Dictionary = graphics[graphics.find_custom(func(r: Dictionary) -> bool: return r["key"] == "volumetric_fog")]
+				fog["values"] = [0, 1]
+				fog["labels"] = ["Off", "On"]
+				fog["desc"] = "A blue haze over the distance (a lighter stand-in for the desktop's fog)."
+				# The browser's own depth of field (post_fx.gd) blurs the distance only.
+				graphics[graphics.find_custom(func(r: Dictionary) -> bool: return r["key"] == "dof")]["desc"] = "The soft toy-lens blur far away."
 			return graphics
 		"Audio":
 			return [
@@ -499,6 +509,10 @@ func _apply_scene() -> void:
 		# Brightness, gamma and contrast are the post shader's last step (both renderers have it).
 		post.set_picture(float(get_value("display", "brightness")), float(get_value("display", "gamma")),
 			float(get_value("display", "contrast")))
+		# The browser's FXAA: a pass in the post shader (Godot's needs Forward+ or Mobile).
+		post.set_fxaa(aa == 1 and OS.has_feature("web"))
+		# And its volumetric fog: the depth pass's haze (Compatibility has no volumetric fog).
+		post.set_web_fog(vfog > 0)
 	_apply_camera()
 
 

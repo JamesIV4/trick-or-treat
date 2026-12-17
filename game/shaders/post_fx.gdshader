@@ -20,10 +20,36 @@ uniform vec3 tone_lift = vec3(0.0); // a haze in the fog's colour, as the deskto
 uniform float user_gamma = 1.0;
 uniform float user_contrast = 1.0;
 uniform float user_brightness = 1.0;
+// The browser build's FXAA (scripts/post_fx.gd set_fxaa; Godot's own needs Forward+ or Mobile): nine
+// taps, in the spirit of Lottes' FXAA 3.11 "console" path. Edges are found from the luma of the four
+// diagonal neighbours and blurred along their own direction, at most FXAA_SPAN pixels.
+uniform bool fxaa = false;
+const float FXAA_SPAN = 8.0;
+const float FXAA_REDUCE_MUL = 1.0 / 8.0;
+const float FXAA_REDUCE_MIN = 1.0 / 128.0;
+
+vec3 fxaa_at(vec2 uv, vec2 px) {
+	const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+	vec3 m = texture(screen_tex, uv).rgb;
+	float l_nw = dot(texture(screen_tex, uv + vec2(-1.0, -1.0) * px).rgb, LUMA);
+	float l_ne = dot(texture(screen_tex, uv + vec2(1.0, -1.0) * px).rgb, LUMA);
+	float l_sw = dot(texture(screen_tex, uv + vec2(-1.0, 1.0) * px).rgb, LUMA);
+	float l_se = dot(texture(screen_tex, uv + vec2(1.0, 1.0) * px).rgb, LUMA);
+	float l_m = dot(m, LUMA);
+	float l_min = min(l_m, min(min(l_nw, l_ne), min(l_sw, l_se)));
+	float l_max = max(l_m, max(max(l_nw, l_ne), max(l_sw, l_se)));
+	vec2 dir = vec2(-((l_nw + l_ne) - (l_sw + l_se)), (l_nw + l_sw) - (l_ne + l_se));
+	float reduce = max((l_nw + l_ne + l_sw + l_se) * 0.25 * FXAA_REDUCE_MUL, FXAA_REDUCE_MIN);
+	dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-FXAA_SPAN), vec2(FXAA_SPAN)) * px;
+	vec3 a = 0.5 * (texture(screen_tex, uv + dir * (1.0 / 3.0 - 0.5)).rgb + texture(screen_tex, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+	vec3 b = a * 0.5 + 0.25 * (texture(screen_tex, uv - dir * 0.5).rgb + texture(screen_tex, uv + dir * 0.5).rgb);
+	float l_b = dot(b, LUMA);
+	return (l_b < l_min || l_b > l_max) ? a : b;
+}
 
 void fragment() {
 	vec2 uv = SCREEN_UV;
-	vec3 c = texture(screen_tex, uv).rgb;
+	vec3 c = fxaa ? fxaa_at(uv, SCREEN_PIXEL_SIZE) : texture(screen_tex, uv).rgb;
 	if (sharpen > 0.0) {
 		vec2 px = SCREEN_PIXEL_SIZE;
 		vec3 blur = (texture(screen_tex, uv + vec2(px.x, 0.0)).rgb + texture(screen_tex, uv - vec2(px.x, 0.0)).rgb

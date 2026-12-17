@@ -452,7 +452,18 @@ void FestivalGame::_ready() {
 	}
 	mworld_.combat = combat_;
 	mworld_.art = &art_;
+	// Enemies get their own copy of the toon material that the player cutout and the near-camera fade never
+	// dither away (toon.gdshader never_cut): the per-instance keep_visible the rigs set does not reach a
+	// browser build, which cannot set instance uniforms (user, 2026-12-17: "exclude enemies from the
+	// dither fadeaway when the camera gets too near", all versions).
 	mworld_.toon = gen_->get_toon_material();
+	if (Ref<ShaderMaterial> toon = mworld_.toon; toon.is_valid()) {
+		Ref<ShaderMaterial> enemy = toon->duplicate();
+		if (enemy.is_valid()) {
+			enemy->set_shader_parameter("never_cut", true);
+			mworld_.toon = enemy;
+		}
+	}
 	mworld_.player_pos = [this]() {
 		// Trailer shots: monsters mind their own business (no charging at, or shoving, the kid).
 		return cine_i_ >= 0 && !cine_aggro_ ? Vector3(0, -1000.0f, 0) : player_->get_global_position();
