@@ -168,7 +168,14 @@ func _process(delta: float) -> void:
 
 # ---------------------------------------------------------------- values
 func get_value(section: String, key: String) -> Variant:
-	return _cfg.get_value(section, key, default_value(section, key))
+	return _for_platform(key, _cfg.get_value(section, key, default_value(section, key)))
+
+
+## FXAA (1) and TAA (5) do not exist in a browser: there they read as Off (the Low preset's FXAA too).
+func _for_platform(key: String, value: Variant) -> Variant:
+	if key == "aa" and OS.has_feature("web") and (int(value) == 1 or int(value) == 5):
+		return 0
+	return value
 
 
 func default_value(section: String, key: String) -> Variant:
@@ -215,7 +222,7 @@ func _matching_preset() -> int:
 		var p: Dictionary = GFX_PRESETS[i]
 		var same := true
 		for k: String in p:
-			if get_value("graphics", k) != p[k]:
+			if get_value("graphics", k) != _for_platform(k, p[k]):
 				same = false
 				break
 		if same:

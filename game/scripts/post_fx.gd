@@ -72,8 +72,14 @@ func _ready() -> void:
 		# The lift is tinted like the desktop's volumetric fog (its albedo, at the same luminance).
 		mat.set_shader_parameter("tone_lift", Vector3(0.90, 0.99, 1.38) * tone[5])
 		if env and env.environment:
-			env.environment.tonemap_exposure *= tone[0]
-			env.environment.glow_intensity *= tone[4]
+			# From the scene's own values, kept on the resource: main.tscn's Environment is shared by
+			# every instance of the scene, so scaling it again on a reload would compound.
+			var e := env.environment
+			if not e.has_meta("desktop_exposure"):
+				e.set_meta("desktop_exposure", e.tonemap_exposure)
+				e.set_meta("desktop_glow", e.glow_intensity)
+			e.tonemap_exposure = float(e.get_meta("desktop_exposure")) * tone[0]
+			e.glow_intensity = float(e.get_meta("desktop_glow")) * tone[4]
 			# SSAO tuned for Forward+ (intensity 16) blackened everything in WebGL: off in the browser
 			# (settings.gd keeps it off and leaves it out of the Options).
 			env.environment.ssao_enabled = false
