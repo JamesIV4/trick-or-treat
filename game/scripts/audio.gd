@@ -48,7 +48,9 @@ var _voice_prio: Array[int] = []
 var _voice_t: Array[float] = [] # when it started (seconds)
 var _last_pickup := -1.0
 var _last_rank := 0
-var _music: AudioStreamPlayer # the track playing now; ducks and fades act on this one
+var _music: AudioStreamPlayer # the track playing now; the end-of-night fade acts on this one
+# The music plays at one steady volume: no sound turns it down. Its tracks were levelled against each
+# other once, with a fixed gain each, when they were imported (art/tools/import_music.py).
 var _music_next: AudioStreamPlayer # holds the next track, loaded before it is needed
 var _next_path := "" # the track on _music_next, or still loading for it
 var _next_loading := false
@@ -337,8 +339,6 @@ func play_doorbell() -> void:
 
 
 func play_cleared() -> void:
-	_music.volume_db = _music_db() - 7.0
-	create_tween().tween_property(_music, "volume_db", _music_db(), 2.0).set_delay(1.0)
 	_play("cleared")
 
 
@@ -427,8 +427,6 @@ func play_spawn() -> void:
 
 
 func play_freed() -> void:
-	_music.volume_db = _music_db() - 9.0
-	create_tween().tween_property(_music, "volume_db", _music_db(), 2.5).set_delay(1.2)
 	_play("freed", 1.0, 0.0)
 
 

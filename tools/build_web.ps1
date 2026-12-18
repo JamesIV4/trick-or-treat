@@ -109,11 +109,13 @@ try {
     # The Compatibility renderer, and a windowed start: the desktop's fullscreen start would make the
     # page go fullscreen on the player's first click (the page has its own Fullscreen button).
     # Include ETC2 alongside S3TC for phones without desktop texture compression.
-    $projectText = [regex]::Replace($projectText, '(?m)^\[rendering\]\r?$', "[rendering]`n`nrenderer/rendering_method.web=`"gl_compatibility`"`ntextures/vram_compression/import_etc2_astc=true")
+    # No MSAA in the browser (its anti-aliasing is post_fx.gd's FXAA): not even before the Options
+    # apply, on the loading screen, or in scripted runs that skip them.
+    $projectText = [regex]::Replace($projectText, '(?m)^\[rendering\]\r?$', "[rendering]`n`nrenderer/rendering_method.web=`"gl_compatibility`"`ntextures/vram_compression/import_etc2_astc=true`nanti_aliasing/quality/msaa_3d.web=0")
     $projectText = [regex]::Replace($projectText, '(?m)^\[display\]\r?$', "[display]`n`nwindow/size/mode.web=0")
     if ($Threads) {
         # The threaded build mixes audio on its own thread, so the big buffer that carries the
-        # single-threaded mixer over long frames would only make the music's ducks and fades late.
+        # single-threaded mixer over long frames would only make the music's fades late.
         if (([regex]::Matches($projectText, '(?m)^driver/output_latency\.web=300\r?$')).Count -ne 1) { throw "Expected audio/driver/output_latency.web=300 in $projectFile." }
         $projectText = [regex]::Replace($projectText, '(?m)^driver/output_latency\.web=300(\r?)$', 'driver/output_latency.web=50$1')
     }

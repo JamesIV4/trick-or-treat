@@ -17,7 +17,7 @@ const DEFAULTS := {
 	"display": {"window_mode": 0, "resolution": "native", "resolution_scale": 1.0, "vsync": 0, "max_fps": 0,
 		"brightness": 1.0, "gamma": 1.0, "contrast": 1.0, "show_fps": false},
 	"graphics": {"preset": 3, "shadows": 4, "ssao": 4, "ssil": 2, "ssr": 2, "volumetric_fog": 2,
-		"glow": true, "dof": true, "contact_ao": true, "sharpen": true, "vignette": true, "aa": 2, "aniso": 2},
+		"glow": true, "dof": true, "contact_ao": true, "sharpen": true, "vignette": true, "aa": 1, "aniso": 2},
 	"gameplay": {"auto_follow": true, "shake": 1.0, "fov": 56, "hint": true},
 	"controls": {"camera_speed": 1.0, "touch_sensitivity": 1.0, "invert_camera": false, "deadzone": 0.2, "prompts": 0},
 	"audio": {"master": 100, "music": 100, "sfx": 100},
@@ -53,11 +53,11 @@ const GFX_PRESETS := [
 	{"shadows": 1, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 0, "glow": true, "dof": false,
 		"contact_ao": false, "sharpen": true, "vignette": true, "aa": 1, "aniso": 1},
 	{"shadows": 2, "ssao": 1, "ssil": 0, "ssr": 0, "volumetric_fog": 1, "glow": true, "dof": true,
-		"contact_ao": false, "sharpen": true, "vignette": true, "aa": 2, "aniso": 2},
+		"contact_ao": false, "sharpen": true, "vignette": true, "aa": 1, "aniso": 2},
 	{"shadows": 3, "ssao": 3, "ssil": 1, "ssr": 1, "volumetric_fog": 2, "glow": true, "dof": true,
-		"contact_ao": true, "sharpen": true, "vignette": true, "aa": 2, "aniso": 2},
+		"contact_ao": true, "sharpen": true, "vignette": true, "aa": 1, "aniso": 2},
 	{"shadows": 4, "ssao": 4, "ssil": 2, "ssr": 2, "volumetric_fog": 2, "glow": true, "dof": true,
-		"contact_ao": true, "sharpen": true, "vignette": true, "aa": 2, "aniso": 2},
+		"contact_ao": true, "sharpen": true, "vignette": true, "aa": 1, "aniso": 2},
 ]
 # Moon shadow per level: atlas size, soft filter quality, max distance (m). Ultra is the original.
 const SHADOWS := [[0, 0, 0.0], [2048, 1, 40.0], [4096, 2, 55.0], [8192, 3, 70.0], [8192, 5, 70.0]]
@@ -203,10 +203,11 @@ func get_value(section: String, key: String) -> Variant:
 	return _for_platform(key, _cfg.get_value(section, key, default_value(section, key)))
 
 
-## TAA (5) does not exist in a browser: there it reads as Off. FXAA (1) there is post_fx.gd's own pass.
+## A browser has only Off and FXAA (post_fx.gd's own pass): no MSAA (the user's call, 18 Dec 2026)
+## and no TAA. An MSAA or TAA choice saved there before reads as FXAA.
 func _for_platform(key: String, value: Variant) -> Variant:
-	if key == "aa" and OS.has_feature("web") and int(value) == 5: # no TAA in a browser (its FXAA is post_fx.gd's)
-		return 0
+	if key == "aa" and OS.has_feature("web") and int(value) > 1:
+		return 1
 	return value
 
 
@@ -356,13 +357,13 @@ func rows(tab: String) -> Array:
 				_choice("graphics", "vignette", "Vignette", "Darkened screen corners.", [true, false], on_off),
 			]
 			if OS.has_feature("web"):
-				# The browser's renderer has no SSIL, reflections, volumetric fog, contact shading or TAA,
+				# The browser's renderer has no SSIL, reflections, volumetric fog, contact shading, TAA or MSAA,
 				# and its SSAO blackened the night (post_fx.gd turns it off): leave them out.
 				graphics = graphics.filter(func(r: Dictionary) -> bool: return r["key"] not in WEB_HIDDEN)
 				var aa: Dictionary = graphics[graphics.find_custom(func(r: Dictionary) -> bool: return r["key"] == "aa")]
-				aa["values"] = [0, 1, 2, 3, 4] # no TAA in a browser; its FXAA is a post shader (post_fx.gd)
-				aa["labels"] = ["Off", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"]
-				aa["desc"] = "Smooths jagged edges. FXAA is cheapest; MSAA is sharpest."
+				aa["values"] = [0, 1] # no MSAA or TAA in a browser; its FXAA is a post shader (post_fx.gd)
+				aa["labels"] = ["Off", "FXAA"]
+				aa["desc"] = "Smooths jagged edges."
 				var fog: Dictionary = graphics[graphics.find_custom(func(r: Dictionary) -> bool: return r["key"] == "volumetric_fog")]
 				fog["values"] = [0, 1]
 				fog["labels"] = ["Off", "On"]
