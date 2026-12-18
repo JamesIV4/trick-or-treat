@@ -13,7 +13,7 @@
   {"name": "step_a", "group": "Movement", "when": "Footstep (left foot)."},
   {"name": "step_b", "group": "Movement", "when": "Footstep (right foot)."},
   {"name": "doorbell", "group": "Houses", "when": "Ringing a doorbell."},
-  {"name": "treats", "group": "Houses", "when": "Treats handed out at the door (plays with the doorbell)."},
+  {"name": "treats", "group": "Houses", "when": "The front door opening as a doorbell is rung, when the treats come out (plays with the doorbell)."},
   {"name": "cleared", "group": "Houses", "when": "A house cleared: all of its candy collected (its porch lights up)."},
   {"name": "night_bell", "group": "Houses", "when": "End-of-night bell (currently not triggered anywhere)."},
   {"name": "thunder", "group": "World", "when": "Lightning strike."},

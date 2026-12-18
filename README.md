@@ -285,6 +285,9 @@ in-engine (night and studio light).
   pieces; props, candy, the dragon kid, clouds and bats come from the Blender pipeline.
 - Authored assets face Blender -Y, which is glTF/Godot +Z (`MODEL_FRONT`).
 - Audio is FM-rendered offline (`art/tools/make_sfx.py`, `make_music.py`) and played by `game/scripts/audio.gd`.
+  Recorded sounds replace some of them from `game/assets/sfx_custom/` (the candy chimes, fire and hits;
+  the doorbell, front door and house-cleared sounds come from `art/tools/import_sfx.py`), with volume
+  trims in its `mix.json`. The night's music is eight recorded tracks (`art/tools/import_music.py`).
 - Vertical slice scope: one theme (Pumpkin Patch Lane), 9 of the 12 landmarks, no hub or co-op yet.
 - Settlements sit on level plateaus that blend into the rolling hills (houses, streets and the
   platforming metrics stay exact); everything between them rolls.
