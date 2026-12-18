@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "core/rng.h"
+#include "core/mobile_rendering.h"
 #include "mesh/mesh_builder.h"
 
 using namespace godot;
@@ -825,6 +826,64 @@ void MonsterArtKit::build() {
 	}
 }
 
+// One rigid joint per vertex. Keep positions local to their original part and
+// pack the joint index into UV2.x. The palette coordinates go in UV.
+static Ref<ArrayMesh> mobile_monster_mesh(const std::vector<RigPart> &parts) {
+	if (parts.size() > 32) { // mobile_monster.gdshader has room for 32 transforms
+		return {};
+	}
+	PackedVector3Array vertices, normals;
+	PackedVector2Array palette, joints;
+	PackedInt32Array indices;
+	for (int i = 0; i < int(parts.size()); ++i) {
+		if (parts[i].mesh.is_null()) {
+			continue;
+		}
+		const Ref<ArrayMesh> mesh = parts[i].mesh;
+		if (mesh.is_null()) {
+			return {};
+		}
+		for (int s = 0; s < mesh->get_surface_count(); ++s) {
+			const Array a = mesh->surface_get_arrays(s);
+			const PackedVector3Array v = a[Mesh::ARRAY_VERTEX], n = a[Mesh::ARRAY_NORMAL];
+			const PackedVector2Array uv = a[Mesh::ARRAY_TEX_UV], uv2 = a[Mesh::ARRAY_TEX_UV2];
+			const PackedColorArray colors = a[Mesh::ARRAY_COLOR];
+			const PackedInt32Array idx = a[Mesh::ARRAY_INDEX];
+			if (n.size() != v.size() || mesh->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) {
+				return {};
+			}
+			const int base = int(vertices.size());
+			vertices.append_array(v);
+			normals.append_array(n);
+			for (int j = 0; j < v.size(); ++j) {
+				Vector2 cell = j < uv.size() ? uv[j] : Vector2();
+				if (j < uv2.size() && uv2[j] != Vector2()) {
+					cell = Vector2(uv2[j].x - std::floor(uv2[j].x), uv2[j].y);
+				}
+				palette.push_back(cell);
+				joints.push_back(Vector2(i, j < colors.size() ? colors[j].r : 1.0f));
+			}
+			for (int j = 0; j < (idx.is_empty() ? v.size() : idx.size()); ++j) {
+				indices.push_back(base + (idx.is_empty() ? j : idx[j]));
+			}
+		}
+	}
+	if (vertices.is_empty()) {
+		return {};
+	}
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = vertices;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_TEX_UV] = palette;
+	arrays[Mesh::ARRAY_TEX_UV2] = joints;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> result;
+	result.instantiate();
+	result->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	return result;
+}
+
 void MonsterArtKit::apply_assets(AssetLibrary &lib) {
 	static const char *kinds[] = { "pumpkin", "bat", "skeleton", "ghost", "gremlin", "mummy", "slime", "scarecrow", "spider", "toadstool" };
 	String rigs;
@@ -845,6 +904,9 @@ void MonsterArtKit::apply_assets(AssetLibrary &lib) {
 			a.parts = std::move(parts);
 			a.sockets = std::move(sockets);
 			a.rig_version = version;
+		}
+		if (mobile_rendering()) {
+			a.mobile_mesh = mobile_monster_mesh(a.parts);
 		}
 		rigs += vformat(" %s=%s%d(%d)", kinds[i], use ? "v" : "procedural v", a.rig_version, int(a.parts.size()));
 		const std::string nid = std::string("nest_") + kinds[i];

@@ -1,4 +1,5 @@
 #include "play/candy_field.h"
+#include "core/mobile_rendering.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/multi_mesh.hpp>
@@ -8,6 +9,7 @@
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/quad_mesh.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/math.hpp>
 
@@ -23,6 +25,8 @@ namespace tot {
 
 int CandyField::reserve_per_lot_ = 14;
 int CandyField::grows_ = 0;
+int CandyField::rebuilds_ = 0;
+uint64_t CandyField::rebuild_usec_ = 0;
 
 namespace {
 constexpr float CELL = 2.0f;
@@ -46,6 +50,7 @@ void CandyField::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("total_value"), &CandyField::total_value);
 	ClassDB::bind_method(D_METHOD("collected_value"), &CandyField::collected_value);
 	ClassDB::bind_method(D_METHOD("nearest_remaining", "from"), &CandyField::nearest_remaining);
+	ClassDB::bind_method(D_METHOD("draw_list_stats"), &CandyField::draw_list_stats);
 	ADD_SIGNAL(MethodInfo("candy_collected", PropertyInfo(Variant::INT, "kind"), PropertyInfo(Variant::INT, "value"),
 			PropertyInfo(Variant::INT, "lot"), PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::INT, "id")));
 	// Every placed piece of a lot is in the bucket (the game decides whether that clears the house).
@@ -98,6 +103,8 @@ void CandyField::add(const CandySpec &c) {
 }
 
 void CandyField::finalize() {
+	compact_ = mobile_rendering();
+	slots_dirty_ = true;
 	for (int kind = 0; kind < int(meshes_.size()); ++kind) {
 		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 		Ref<MultiMesh> mm;
@@ -179,20 +186,94 @@ void CandyField::finalize() {
 	set_process(true);
 }
 
+// A zero-scale instance still runs every vertex through the GPU. On phones draw
+// only a dense prefix around the camera, keeping logical IDs and save data intact.
+//
+// The renderer culls a MultiMesh as one object, so the prefix is also cut to the view: of the pieces
+// within 40 m, four in five were behind or beside the camera and still ran every vertex of the piece
+// and of its outline shell (seed 101's spawn: 178 drawn, 36 in view). A piece is kept while it is
+// inside the view widened by about 17 degrees (plus 2 m), and the list is made again once the camera
+// has turned 8 degrees or moved 1 m, so a piece is always written before it can come on screen. (The
+// move was 4 m at first, more than the 2 m of slack: as the camera backed away from the kid, pieces
+// close to it at the bottom of the screen came in late, their beams popping up as flashes of light.)
+void CandyField::update_draw_slots() {
+	Camera3D *camera = get_viewport()->get_camera_3d();
+	if (!camera) {
+		return;
+	}
+	const Transform3D cam = camera->get_global_transform();
+	const Vector3 center = to_local(cam.origin);
+	const Vector3 column = cam.basis.get_column(2);
+	if (!center.is_finite() || !column.is_finite() || column.length_squared() < 1e-8f) {
+		return; // a camera with no heading (mid-cut): keep the list as it is
+	}
+	const Vector3 forward = -column.normalized();
+	if (!slots_dirty_ && draw_center_.distance_squared_to(center) < 1.0f && forward.dot(draw_forward_) > 0.99f) {
+		return;
+	}
+	const uint64_t began = Time::get_singleton()->get_ticks_usec();
+	draw_center_ = center;
+	draw_forward_ = forward;
+	slots_dirty_ = false;
+	// The view's planes in the field's own space (they face outward: a point in view is behind them all).
+	const Transform3D to_field = get_global_transform().affine_inverse();
+	const TypedArray<Plane> frustum = camera->get_frustum();
+	std::vector<Plane> planes;
+	for (int i = 0; i < frustum.size(); ++i) {
+		planes.push_back(to_field.xform(Plane(frustum[i])));
+	}
+	auto in_view = [&](const Vector3 &p) {
+		const float slack = 2.0f + 0.3f * p.distance_to(center);
+		for (const Plane &pl : planes) {
+			if (pl.distance_to(p) > slack) {
+				return false;
+			}
+		}
+		return true;
+	};
+	int beams = 0;
+	for (size_t k = 0; k < slots_.size(); ++k) {
+		int count = 0;
+		for (int id : slots_[k]) {
+			Candy &c = candy_[id];
+			// (a doorbell treat still in the air is kept while either end of its arc is in view)
+			if ((!c.alive && (c.pop <= 0 || c.pop >= 1)) || c.pos.distance_squared_to(center) > 40.0f * 40.0f ||
+					!(in_view(c.pos) || (c.fly_t < 1.0f && in_view(c.fly_from)))) {
+				c.draw_slot = c.beam_slot = -1;
+				continue;
+			}
+			c.draw_slot = count++;
+			c.beam_slot = beams++;
+			// (a piece on its way to the bucket keeps the size collect() last gave it)
+			write_instance(c, c.homing ? Math::lerp(1.0f, 0.75f, Math::clamp(c.home_t * 2.0f, 0.0f, 1.0f)) : 1.0f);
+		}
+		mm_[k]->get_multimesh()->set_visible_instance_count(count);
+	}
+	if (halo_) {
+		halo_->get_multimesh()->set_visible_instance_count(beams);
+	}
+	++rebuilds_;
+	rebuild_usec_ += Time::get_singleton()->get_ticks_usec() - began;
+}
+
 void CandyField::write_instance(const Candy &c, float scale) {
+	const int slot = compact_ ? c.draw_slot : c.slot;
+	if (slot < 0) {
+		return;
+	}
 	const float s = scale * candy_scale(c.kind);
 	const float phase = float(hash64(uint64_t(c.slot) * 977 + uint64_t(c.kind)) % 1000) / 1000.0f * Math_TAU;
 	Ref<MultiMesh> mm = mm_[c.kind]->get_multimesh();
-	if (c.slot < mm->get_instance_count()) {
-		mm->set_instance_transform(c.slot, Transform3D(Basis().scaled(Vector3(s, s, s)), c.pos));
+	if (slot < mm->get_instance_count()) {
+		mm->set_instance_transform(slot, Transform3D(Basis().scaled(Vector3(s, s, s)), c.pos));
 		const Color glow = candy_glow(c.kind); // the outline shader's tint
-	mm->set_instance_custom_data(c.slot, Color(phase, glow.r, glow.g, glow.b));
+		mm->set_instance_custom_data(slot, Color(phase, glow.r, glow.g, glow.b));
 	}
 	if (!halo_) {
 		return;
 	}
 	Ref<MultiMesh> hm = halo_->get_multimesh();
-	const int id = int(&c - candy_.data());
+	const int id = compact_ ? c.beam_slot : int(&c - candy_.data());
 	if (id >= 0 && id < hm->get_instance_count()) {
 		// The column stands from about 1.5 m below the candy (the ground fades it in) up to just under
 		// it, never overlapping it. Once the candy starts flying to the bucket it fades out over 150 ms.
@@ -413,6 +494,7 @@ void CandyField::burst(const Vector3 &from, const Vector3 &toward, int lot, int 
 		slots_[kind].push_back(int(candy_.size()));
 		candy_.push_back(c);
 		flying_.push_back(int(candy_.size()) - 1);
+		slots_dirty_ = true;
 		total_++;
 		total_value_ += 1;
 		if (lot >= 0 && lot < int(treats_per_lot_.size())) {
@@ -494,6 +576,9 @@ void CandyField::_exit_tree() {
 }
 
 void CandyField::_process(double delta) {
+	if (compact_ && finalized_ && is_visible_in_tree()) {
+		update_draw_slots();
+	}
 	const float dt = float(delta);
 	time_ += dt;
 	for (size_t i = 0; i < flying_.size();) {

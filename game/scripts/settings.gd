@@ -38,6 +38,12 @@ const WEB_DEFAULTS := {
 ## Graphics options the browser's renderer does not have (rows(), _apply_scene()). Its volumetric fog
 ## is post_fx.gd's cheap haze instead: Off or On.
 const WEB_HIDDEN := ["ssao", "contact_ao", "ssil", "ssr"]
+# Keep the tone match and vignette. Avoid shadow maps, extra scene copies,
+# bloom, and the full-resolution FXAA and sharpening taps on phones.
+const MOBILE_GRAPHICS := {
+	"preset": 4, "shadows": 0, "ssao": 0, "ssil": 0, "ssr": 0, "volumetric_fog": 0,
+	"glow": false, "dof": false, "contact_ao": false, "sharpen": false, "aa": 0, "aniso": 0,
+}
 ## Each bus's level at 100% on its slider. With the new music the user liked the effects at 60%
 ## against full music (17 Dec 2026) and asked for that balance as the new 100%.
 const BUS_SHARE := {"SFX": 0.6}
@@ -111,7 +117,20 @@ func _ready() -> void:
 	if OS.has_feature("web") and not _mobile_display:
 		# Tablets can identify themselves as desktop browsers.
 		var browser := JavaScriptBridge.get_interface("window")
-		_mobile_display = browser.matchMedia("(pointer: coarse) and (hover: none)").matches
+		_mobile_display = browser.matchMedia("(pointer: coarse) and (hover: none)").matches or (
+			browser.navigator.platform == "MacIntel" and browser.navigator.maxTouchPoints > 1)
+	if OS.get_cmdline_user_args().has("--mobile-profile"):
+		_mobile_display = true
+	ProjectSettings.set_setting("game/mobile_rendering", _mobile_display)
+	if _mobile_display:
+		# Avoid running five or more physics steps per frame on slower phones.
+		Engine.physics_ticks_per_second = 60
+	# The on-device scene probe (scripts/mobile_probe.gd): only when the address or the command line asks.
+	var probe := OS.get_cmdline_user_args().has("--mobile-probe")
+	if OS.has_feature("web"):
+		probe = probe or bool(JavaScriptBridge.eval("/[?&]probe(=|&|$)/.test(window.location.search)", true))
+	if probe:
+		get_tree().root.add_child.call_deferred(load("res://scripts/mobile_probe.gd").new())
 	scripted = not OS.get_cmdline_user_args().is_empty()
 	var pads := Input.get_connected_joypads()
 	if not pads.is_empty():
@@ -176,7 +195,7 @@ func _process(delta: float) -> void:
 		_fps_t -= delta
 		if _fps_t <= 0.0:
 			_fps_t = 0.25
-			_fps.text = "%d fps" % Engine.get_frames_per_second()
+			_fps.text = "%d fps  ·  %d%%" % [Engine.get_frames_per_second(), roundi(get_tree().root.scaling_3d_scale * 100.0)]
 
 
 # ---------------------------------------------------------------- values
@@ -194,6 +213,8 @@ func _for_platform(key: String, value: Variant) -> Variant:
 func default_value(section: String, key: String) -> Variant:
 	if key == "resolution_scale" and _mobile_display:
 		return 0.5
+	if _mobile_display and section == "graphics" and MOBILE_GRAPHICS.has(key):
+		return MOBILE_GRAPHICS[key]
 	if OS.has_feature("web") and WEB_DEFAULTS.has(section) and WEB_DEFAULTS[section].has(key):
 		return WEB_DEFAULTS[section][key]
 	return DEFAULTS[section][key]
@@ -209,7 +230,11 @@ func set_value(section: String, key: String, value: Variant) -> void:
 					_cfg.set_value("graphics", k, p[k])
 		else:
 			_cfg.set_value("graphics", "preset", _matching_preset())
-	_apply(section)
+	if section == "display" and key == "resolution_scale" and not scripted:
+		# A slider drag doesn't need to reconfigure the window, shadows or effects.
+		_apply_resolution_scale()
+	else:
+		_apply(section)
 	_cfg.save(PATH)
 	changed.emit(section, key)
 	if section == "controls" and key == "prompts":
@@ -265,6 +290,7 @@ func _apply(section: String) -> void:
 ## {section, key, label, desc, min, max, step, fmt, scale}; the Controls tab's bindings follow its rows.
 func rows(tab: String) -> Array:
 	var on_off := ["On", "Off"]
+	var render_scale := _range("display", "resolution_scale", "Resolution Scale", "Lower the 3D resolution for smoother play. Menus and controls stay sharp.", 0.25, 1.0, 0.05, "%d%%", 100.0)
 	match tab:
 		"Gameplay":
 			return [
@@ -282,7 +308,6 @@ func rows(tab: String) -> Array:
 				_choice("controls", "prompts", "Button prompts", "Which keys or buttons the game shows. Auto follows whatever you used last.", [0, 1, 2, 3], ["Auto (last used)", "Keyboard", "Xbox", "PlayStation"]),
 			]
 		"Display":
-			var render_scale := _range("display", "resolution_scale", "Resolution scale", "Lower the 3D resolution for smoother play. Menus and controls stay sharp.", 0.25, 1.0, 0.05, "%d%%", 100.0)
 			var res_values := ["native"]
 			var res_labels := ["Desktop (%s)" % _res_text(_screen_size())]
 			for r: Vector2i in resolutions():
@@ -301,9 +326,9 @@ func rows(tab: String) -> Array:
 					_choice("display", "show_fps", "Show frame rate", "A small frame-rate counter in the corner.", [false, true], ["Off", "On"]),
 				]
 			return [
+				render_scale,
 				_choice("display", "window_mode", "Window mode", "Borderless fullscreen switches apps instantly. Exclusive fullscreen can have a little less latency.", [0, 1, 2], ["Borderless fullscreen", "Exclusive fullscreen", "Windowed"]),
 				_choice("display", "resolution", "Resolution", "The window's size in windowed mode. Fullscreen always uses the screen's own resolution.", res_values, res_labels),
-				render_scale,
 				_choice("display", "vsync", "VSync", "Syncs frames to the monitor: no tearing, a little more input latency.", [0, 1, 2], ["Off", "On", "Adaptive"]),
 				_choice("display", "max_fps", "Frame rate limit", "Caps the frame rate (saves power and heat).", FPS_LIMITS, fps_labels),
 				_range("display", "brightness", "Brightness", "Makes the night lighter or darker.", 0.6, 1.4, 0.05, "%d%%", 100.0),
@@ -315,6 +340,7 @@ func rows(tab: String) -> Array:
 			var levels := ["Off", "Low", "Medium", "High", "Ultra"]
 			var three := ["Off", "Low", "High"]
 			var graphics := [
+				render_scale,
 				_choice("graphics", "preset", "Preset", "Sets everything below at once. Highest is the game as it was made to look. Change anything below for a custom mix.", [0, 1, 2, 3, 4], ["Low", "Medium", "High", "Highest", "Custom"]),
 				_choice("graphics", "shadows", "Shadows", "Moonlight shadows: their sharpness and how far they reach.", [0, 1, 2, 3, 4], levels),
 				_choice("graphics", "ssao", "Ambient occlusion", "Soft shading where things meet (SSAO).", [0, 1, 2, 3, 4], levels),
@@ -400,10 +426,14 @@ func _place_window(size: Vector2i) -> void:
 	DisplayServer.window_set_position(DisplayServer.screen_get_position(screen) + (ss - size) / 2)
 
 
-func _apply_display() -> void:
+func _apply_resolution_scale() -> void:
 	var root := get_tree().root
 	root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	root.scaling_3d_scale = clampf(float(get_value("display", "resolution_scale")), 0.25, 1.0)
+
+
+func _apply_display() -> void:
+	_apply_resolution_scale()
 	if OS.has_feature("web"):
 		# In a browser the page owns the window: the game fills its canvas, the page has the Fullscreen
 		# button (a fullscreen request from the game would fire on the player's next click), and the browser
@@ -439,7 +469,7 @@ func _apply_fps_counter() -> void:
 		layer.layer = 100
 		add_child(layer)
 		_fps = Label.new()
-		_fps.add_theme_font_size_override("font_size", 18)
+		_fps.add_theme_font_size_override("font_size", 28 if _mobile_display else 18)
 		_fps.add_theme_color_override("font_color", Color(0.8, 1.0, 0.8))
 		_fps.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 		_fps.add_theme_constant_override("outline_size", 5)
@@ -447,12 +477,17 @@ func _apply_fps_counter() -> void:
 		_fps.anchor_right = 1.0
 		_fps.anchor_top = 1.0
 		_fps.anchor_bottom = 1.0
-		_fps.offset_left = -130
-		_fps.offset_top = -40
+		_fps.offset_left = -300
+		_fps.offset_top = -54
 		_fps.offset_right = -16
 		_fps.offset_bottom = -12
 		_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		layer.add_child(_fps)
+		if _mobile_display:
+			_fps.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+			_fps.offset_left = -150
+			_fps.offset_right = 150
+			_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	if _fps:
 		_fps.visible = show_fps
 
@@ -500,12 +535,20 @@ func _apply_scene() -> void:
 	if scene == null:
 		return
 	var moon := scene.get_node_or_null("Moon") as DirectionalLight3D
+	if _mobile_display:
+		var rig := scene.get_node_or_null("CameraRig")
+		if rig:
+			for child in rig.get_children():
+				if child is Camera3D:
+					child.far = 82.0
 	if moon:
 		moon.shadow_enabled = int(sh[0]) > 0
 		moon.directional_shadow_max_distance = maxf(float(sh[2]), 1.0)
 	var we := scene.get_node_or_null("WorldEnvironment") as WorldEnvironment
 	if we and we.environment:
 		var env := we.environment
+		if _mobile_display:
+			env.fog_density = 0.012
 		env.ssao_enabled = ssao > 0 and not OS.has_feature("web") # see WEB_HIDDEN
 		env.ssil_enabled = ssil > 0
 		env.ssr_enabled = int(g["ssr"]) > 0

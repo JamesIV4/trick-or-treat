@@ -144,6 +144,8 @@ private:
 	float wild_t_ = 0.0f;
 	Rng wild_rng_;
 	void update_wild(float dt);
+	void update_mobile_monsters(float dt, const godot::Vector3 &player);
+	float mobile_tick_ = 0.0f;
 	void clear_wild();
 	void update_costume_pickups(float dt);
 	void begin_teleport(const godot::Vector3 &to);

@@ -19,6 +19,8 @@ const CALLOUT_COLORS := [Color(1.0, 0.6, 0.85), Color(1.0, 0.78, 0.35), Color(0.
 
 var _root: Control
 var _touch := preload("res://scripts/touch_controls.gd").new()
+var _warmup: CanvasLayer
+var _warmed := false
 var _shop_hint: Label
 var _candy: Label
 var _candy_panel: PanelContainer
@@ -915,10 +917,33 @@ func _mode_card(title: String, pitch: String, icon: Image, accent: Color, mode: 
 	b.mouse_entered.connect(b.grab_focus)
 	b.pressed.connect(func():
 		_close_menu(false)
-		_set_play_hud(true)
-		Saves.new_game()
-		start_mode.emit(mode))
+		_start_night(mode))
 	return b
+
+
+func _start_night(mode: int) -> void:
+	await _begin_warmup()
+	_set_play_hud(true)
+	Saves.new_game()
+	start_mode.emit(mode)
+	await _finish_warmup()
+
+
+func _begin_warmup() -> void:
+	if _warmed or not Settings._mobile_display or DisplayServer.get_name() == "headless":
+		return
+	_warmup = preload("res://scripts/shader_warmup.gd").new()
+	add_child(_warmup)
+	await RenderingServer.frame_post_draw
+	await get_tree().process_frame
+
+
+func _finish_warmup() -> void:
+	if _warmup:
+		await _warmup.prepare()
+		_warmed = true
+		_warmup.queue_free()
+		_warmup = null
 
 
 func _vignette_texture() -> Texture2D:
@@ -1157,7 +1182,8 @@ func _finish_photo_mode(return_to_pause: bool) -> void:
 ## A setting row: its name on the left, the value (with a bar for sliders) between arrows on the right.
 func _option_row(row: Dictionary) -> Button:
 	var b := _menu_button()
-	b.custom_minimum_size = Vector2(0, 56)
+	var scale_row: bool = row.key == "resolution_scale"
+	b.custom_minimum_size = Vector2(0, 88 if scale_row else 56)
 	var h := HBoxContainer.new()
 	h.set_anchors_preset(Control.PRESET_FULL_RECT)
 	h.offset_left = 20
@@ -1190,7 +1216,7 @@ func _option_row(row: Dictionary) -> Button:
 		bar.min_value = float(row["min"])
 		bar.max_value = float(row["max"])
 		bar.step = 0.0
-		bar.custom_minimum_size = Vector2(260, 8)
+		bar.custom_minimum_size = Vector2(320, 16) if scale_row else Vector2(260, 8)
 		bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var bg := StyleBoxFlat.new()
@@ -1240,11 +1266,15 @@ func _option_row(row: Dictionary) -> Button:
 	b.mouse_entered.connect(b.grab_focus)
 	b.gui_input.connect(func(ev: InputEvent):
 		if key in ["touch_sensitivity", "resolution_scale"] and ((ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventMouseMotion and ev.button_mask & MOUSE_BUTTON_MASK_LEFT)):
-			var track := bar.get_global_rect().grow_individual(0, 42, 0, 16)
+			var track := bar.get_global_rect()
+			track.position.y = b.global_position.y
+			track.size.y = b.size.y
 			if track.has_point(ev.global_position):
 				var t: float = (ev.global_position.x - track.position.x) / track.size.x
-				Settings.set_value(section, key, snappedf(lerpf(bar.min_value, bar.max_value, t), row["step"]))
-				_refresh_option_rows()
+				var value := snappedf(lerpf(bar.min_value, bar.max_value, t), row["step"])
+				if not is_equal_approx(value, bar.value):
+					Settings.set_value(section, key, value)
+					_refresh_option_rows()
 				b.accept_event()
 				return
 		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
@@ -1405,10 +1435,15 @@ func _load_and_play(id: String) -> void:
 	_close_menu(false)
 	_menu_kind = ""
 	_menu_back = Callable()
+	await _begin_warmup()
 	if Saves.load_slot(id):
+		await _finish_warmup()
 		_set_play_hud(true)
 		toast("Loaded \"%s\"" % name)
 		return
+	if _warmup:
+		_warmup.queue_free()
+		_warmup = null
 	# An older version's save (the world it was made in has changed) gets its own, friendlier message.
 	var why := "That save is from an older version of the game, so it can't be loaded. Start a new night!" if Saves.last_error == "outdated" else "That save couldn't be loaded."
 	if _load_from == "main":
@@ -1792,6 +1827,9 @@ func _close_menu(notify: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	if _warmup:
+		_touch.set_playing(false)
+		return
 	_touch.set_playing(_menu == null and not _photo_mode and _candy_panel.is_visible_in_tree() and _fade.color.a < 0.5)
 	_shop_hint.visible = not _touch.enabled
 	if _touch.enabled:

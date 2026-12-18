@@ -359,8 +359,8 @@ public:
 		rig.pose(head_, Basis(Vector3(0, 1, 0), head_spin) * Basis::from_euler(anim::look_euler(face_.head)) * Basis::from_euler(p.head_rot) *
 								Basis(anim::quat_from_rotvec(loll_.x)));
 		// The squinting eye follows the big one: its pupil slides the same way (less), its glow flares with it.
-		if (squint_pupil_ >= 0 && pupil_ >= 0 && rig.node(pupil_)) {
-			const Vector3 slide = rig.node(pupil_)->get_position() - rig.rest(pupil_).origin;
+		if (squint_pupil_ >= 0 && rig.has(pupil_)) {
+			const Vector3 slide = rig.local_position(pupil_) - rig.rest(pupil_).origin;
 			const float k = rig.reach(eye_) > 1e-4f ? 0.7f * rig.reach(squint_) / rig.reach(eye_) : 0.0f;
 			rig.pose(squint_pupil_, Basis(), Vector3(slide.x * k, slide.y * k * 0.4f, 0.0f));
 			float want = GLOW_REST;

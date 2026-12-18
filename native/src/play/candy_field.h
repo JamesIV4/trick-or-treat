@@ -56,6 +56,9 @@ public:
 	// grow path) and how many times any field has had to grow a MultiMesh.
 	static void set_reserve_per_lot(int n) { reserve_per_lot_ = n; }
 	static int grow_count() { return grows_; }
+	// Test aid (tools/test_mobile_candy_view.gd): how many times the phones' compact draw lists have been made
+	// again, by every field together, and the microseconds that took.
+	godot::Vector2i draw_list_stats() const { return godot::Vector2i(rebuilds_, int(rebuild_usec_)); }
 
 	void _process(double delta) override;
 	void _exit_tree() override;
@@ -69,6 +72,7 @@ private:
 		int kind;
 		int lot;
 		int slot; // instance index in its kind's multimesh
+		int draw_slot = -1, beam_slot = -1; // compact mobile buffers, independent of pickup IDs
 		bool alive = true;
 		float fly_t = 1.0f; // < 1 while arcing out of a doorbell burst
 		godot::Vector3 fly_from;
@@ -90,6 +94,9 @@ private:
 	int64_t cell_key(int x, int z) const { return (int64_t(x) << 32) ^ int64_t(uint32_t(z)); }
 	void index_candy(int id);
 	void write_instance(const Candy &c, float scale);
+	void update_draw_slots();
+	bool compact_ = false, slots_dirty_ = true;
+	godot::Vector3 draw_center_, draw_forward_; // the camera the compact buffers were last made for
 	void spark(const godot::Vector3 &p, int kind);
 
 	std::vector<Candy> candy_;
@@ -111,7 +118,8 @@ private:
 	godot::Ref<godot::Material> candy_mat_, halo_mat_;
 	int total_ = 0, collected_ = 0, total_value_ = 0, collected_value_ = 0;
 	int capacity_extra_ = 160; // room for doorbell bursts (setup: from the lot count)
-	static int reserve_per_lot_, grows_;
+	static int reserve_per_lot_, grows_, rebuilds_;
+	static uint64_t rebuild_usec_;
 	bool finalized_ = false;
 };
 

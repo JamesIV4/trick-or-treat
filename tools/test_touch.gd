@@ -32,6 +32,26 @@ func run() -> void:
 	var start := Vector2(325, 740)
 	var look := Vector2(1210, 500)
 	assert(pad.active and not Input.emulate_mouse_from_touch)
+	# Start looking first. Simulate a browser reporting the second finger's
+	# displacement as the first finger's relative motion.
+	contact(4, look)
+	var held := look + Vector2(70, 0)
+	drag(4, held, held - look)
+	for i in 3:
+		await process_frame
+	var facing := cam.global_basis
+	contact(7, start)
+	drag(7, start + Vector2(120,0), Vector2(120,0))
+	drag(4, held, held - start)
+	assert(Input.is_action_pressed("move_right"))
+	await process_frame
+	assert(cam.global_basis.is_equal_approx(facing))
+	contact(7, start, false)
+	drag(4, held + Vector2(8,0), start - held)
+	await process_frame
+	var angle := facing.get_rotation_quaternion().angle_to(cam.global_basis.get_rotation_quaternion())
+	assert(angle > 0.001 and angle < 0.06)
+	contact(4, held, false)
 	contact(0, start)
 	assert(pad.origin == start and not Input.is_action_pressed("attack"))
 	drag(0, start + Vector2(0,-155), Vector2(0,-155))

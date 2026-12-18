@@ -142,6 +142,7 @@ private:
 	float build_ms_[13] = {}, build_max_ms_[13] = {};
 	BuildBudget budget_;
 	bool packed_ = false;
+	bool mobile_ = false;
 	std::vector<godot::Array> packed_meshes_;
 	StringsData packed_strings_;
 	struct CollisionBodies {
@@ -169,6 +170,8 @@ private:
 	godot::Node3D *lights_root_ = nullptr;
 	std::vector<LightSpec> light_list_;
 	bool build_doors(godot::Node3D *world);
+	void add_decorations(godot::Node3D *world, const godot::String &name, const godot::Ref<godot::Mesh> &mesh,
+			const std::vector<godot::Transform3D> &items, float mobile_range);
 	bool build_strings(godot::Node3D *world);
 	bool build_scatter(godot::Node3D *world);
 	void build_candy(godot::Node3D *world);

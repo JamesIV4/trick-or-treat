@@ -10,6 +10,7 @@ var active := false
 var buttons := {}
 var fingers := {}
 var origin := Vector2.ZERO
+var look_position := Vector2.ZERO
 var stick := Vector2.ZERO
 var radius := 128.0
 var camera: Node
@@ -119,6 +120,7 @@ func _input(event: InputEvent) -> void:
 					"move":
 						origin = p
 					"look":
+						look_position = p
 						camera.touch_look(Vector2.ZERO, true)
 					_:
 						Input.action_press(role)
@@ -128,8 +130,12 @@ func _input(event: InputEvent) -> void:
 			"move":
 				_move(event.position - origin)
 			"look":
+				# Browser drag deltas can include the distance to a newly added
+				# finger. Only this contact's absolute positions define the swipe.
+				var motion: Vector2 = event.position - look_position
+				look_position = event.position
 				var gain := float(Settings.get_value("controls", "touch_sensitivity"))
-				camera.touch_look(event.relative * (3.0 * gain / minf(size.x, size.y)), true)
+				camera.touch_look(motion * (3.0 * gain / minf(size.x, size.y)), true)
 	else:
 		return
 	get_viewport().set_input_as_handled()

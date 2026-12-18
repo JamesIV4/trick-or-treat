@@ -1,5 +1,6 @@
 #include "world/world_streamer.h"
 #include "core/fonts.h"
+#include "core/mobile_rendering.h"
 
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/concave_polygon_shape3d.hpp>
@@ -2006,6 +2007,7 @@ void WorldStreamer::finish_chunk(ChunkData &d) {
 		trees->add_child(c);
 	}
 	root->add_child(trees);
+	const bool mobile = mobile_rendering();
 	for (int kind = 0; kind < ForestKit::COUNT + 4; ++kind) {
 		if (d.inst[kind].empty()) {
 			continue;
@@ -2023,7 +2025,7 @@ void WorldStreamer::finish_chunk(ChunkData &d) {
 		mmi->set_material_override(toon_);
 		const bool small = kind == ForestKit::SHROOMS || kind == ForestKit::ROCK_A || kind == ForestKit::STUMP || kind == ForestKit::BUSH || kind == LEAVES;
 		mmi->set_cast_shadows_setting(small ? GeometryInstance3D::SHADOW_CASTING_SETTING_OFF : GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
-		mmi->set_visibility_range_end(small ? 90.0f : 190.0f);
+		mmi->set_visibility_range_end(mobile ? (small ? 34.0f : 78.0f) : (small ? 90.0f : 190.0f));
 		if ((kind >= ForestKit::COUNT && kind != LEAVES) || kind <= ForestKit::SPOOKY_B) {
 			mmi->set_instance_shader_parameter("wind", 0.6f);
 		}
@@ -2044,8 +2046,8 @@ void WorldStreamer::finish_chunk(ChunkData &d) {
 		mmi->set_multimesh(mm);
 		mmi->set_material_override(grass_);
 		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-		mmi->set_visibility_range_end(60.0f);
-		mmi->set_visibility_range_end_margin(10.0f);
+		mmi->set_visibility_range_end(mobile ? 30.0f : 60.0f);
+		mmi->set_visibility_range_end_margin(mobile ? 4.0f : 10.0f);
 		mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
 		root->add_child(mmi);
 	}

@@ -86,6 +86,18 @@ float wrap_angle(float a) {
 }
 
 // A soft additive column of light (fading toward the top) that marks something to destroy.
+// Phones: the infestation's own lights go out beyond about 32 m, like the neighbourhood's porch and street
+// lights (NeighborhoodGenerator::build_light_nodes). The Compatibility renderer lights every pixel of an
+// object with each light that reaches the object, and the street and the ground are single objects that
+// every nest, thorn nest, gate and cart light in the area reaches: 29 more lights in Save the Town.
+void fade_far_light(OmniLight3D *light, bool mobile) {
+	if (mobile) {
+		light->set_enable_distance_fade(true);
+		light->set_distance_fade_begin(23.0f);
+		light->set_distance_fade_length(9.0f);
+	}
+}
+
 MeshInstance3D *make_beacon(const Color &color, float y) {
 	Ref<CylinderMesh> c;
 	c.instantiate();
@@ -140,6 +152,9 @@ void Monster::init(MonsterType type, MonsterWorld *world, MonsterNest *home, uin
 	type_ = type;
 	world_ = world;
 	home_ = home;
+	if (world->mobile) {
+		add_to_group("mobile_monsters");
+	}
 	leash_ = leash;
 	rng_ = Rng(seed, 3);
 	const MonsterTuning &t = tuning(type);
@@ -163,7 +178,7 @@ void Monster::init(MonsterType type, MonsterWorld *world, MonsterNest *home, uin
 	// One code path for every monster: the art's part list becomes nodes under visual_ (toon material,
 	// rim light in the monster's colour, never dithered away by the player cutout), and the animator
 	// for this type and rig version poses them.
-	rig_.build(visual_, art.parts, &art.sockets, world->toon, t.color);
+	rig_.build(visual_, art.parts, &art.sockets, world->toon, t.color, art.mobile_mesh);
 	anim_.reset(make_animator(type, art.rig_version));
 	anim_->bind(rig_);
 	rise_time_ = Math::clamp(anim_->rise_time(), 0.1f, MONSTER_ANIM_TIME_MAX);
@@ -173,8 +188,8 @@ void Monster::init(MonsterType type, MonsterWorld *world, MonsterNest *home, uin
 	if (t.attack == MonsterTuning::THROW && world->combat) {
 		const Combat::ProjectileKind kind = type == MonsterType::Slime ? Combat::GOO : Combat::BONE;
 		const int held = anim_->thrown_part(rig_);
-		if (held >= 0 && rig_.mesh(held) && rig_.mesh(held)->get_mesh().is_valid() && !world->combat->has_projectile_look(kind)) {
-			const Ref<Mesh> src = rig_.mesh(held)->get_mesh();
+		if (rig_.has(held) && art.parts[held].mesh.is_valid() && !world->combat->has_projectile_look(kind)) {
+			const Ref<Mesh> src = art.parts[held].mesh;
 			const Transform3D recentre(Basis(), -src->get_aabb().get_center());
 			Ref<SurfaceTool> st;
 			st.instantiate();
@@ -347,6 +362,40 @@ void Monster::attack_step(float dt, const Vector3 &player) {
 	}
 }
 
+void Monster::update_mobile_activity(float distance_squared) {
+	// Wake beyond the largest aggro range, with a margin to avoid flicker.
+	const float range = resting_ ? 22.0f : 25.0f;
+	nearby_ = distance_squared <= range * range;
+	if (resting_ && nearby_) {
+		resting_ = false;
+		visual_->show();
+		set_process(true);
+		set_physics_process(true);
+		lod_check_ = 0.0f;
+		lod_dt_ = idle_time_ = 0.0f;
+		goal_t_ = repath_t_ = 0.0f;
+		cooldown_ = Math::max(cooldown_, 0.35f);
+	} else if (!nearby_ && !dead_) {
+		if (!resting_) {
+			// Let emerging, hit and airborne enemies finish their reactions.
+			if ((state_ != State::Roam && state_ != State::Recover) || (!is_on_floor() && !tuning(type_).flying)) {
+				return;
+			}
+			resting_ = true;
+			set_state(State::Roam);
+			set_velocity(Vector3());
+			accel_ = knock_ = Vector3();
+			chasing_ = false;
+			tick_smooth_.snap(get_global_position());
+			set_physics_process(false);
+			idle_time_ = 0.25f;
+		}
+		const bool distant = distance_squared > 38.0f * 38.0f;
+		visual_->set_visible(!distant);
+		set_process(!distant);
+	}
+}
+
 void Monster::_physics_process(double delta) {
 	physics_step(delta);
 	tick_smooth_.tick(get_global_position()); // where this tick left the body, for drawing between ticks
@@ -415,6 +464,9 @@ void Monster::physics_step(double delta) {
 			break;
 		case State::Recover:
 		case State::Roam: {
+			if (!nearby_) {
+				break; // settle on the floor without pathfinding or starting a new attack
+			}
 			goal_t_ -= dt;
 			if (goal_t_ <= 0.0f || Vector2(goal_.x - pos.x, goal_.z - pos.z).length() < 0.8f) {
 				goal_ = pick_goal(player, chasing);
@@ -554,9 +606,18 @@ void Monster::physics_step(double delta) {
 // Visuals only: gather what the animator needs to know (AnimInput), let it pose the parts and the
 // visual root, then fade the hit / telegraph flash. Nothing here feeds back into the AI or physics.
 void Monster::_process(double delta) {
-	const float dt = float(delta);
+	float dt = float(delta);
 	if (!visual_ || !anim_ || !world_) {
 		return;
+	}
+	if (resting_) {
+		idle_time_ += dt;
+		if (idle_time_ < 0.25f) {
+			return;
+		}
+		dt = idle_time_;
+		idle_time_ = 0.0f;
+		cooldown_ = Math::max(0.0f, cooldown_ - dt);
 	}
 	anim_t_ += dt;
 	since_hit_ += dt;
@@ -570,7 +631,8 @@ void Monster::_process(double delta) {
 		if (anim_->distance_lod()) {
 			if (const Viewport *vp = get_viewport()) {
 				if (const Camera3D *cam = vp->get_camera_3d()) {
-					far_ = cam->get_global_position().distance_squared_to(get_global_position()) > MONSTER_LOD_DISTANCE * MONSTER_LOD_DISTANCE;
+					const float range = rig_.batched() ? 17.0f : MONSTER_LOD_DISTANCE;
+					far_ = cam->get_global_position().distance_squared_to(get_global_position()) > range * range;
 				}
 			}
 		}
@@ -578,7 +640,7 @@ void Monster::_process(double delta) {
 	lod_dt_ += dt;
 	// A state "changes" also when it restarts (hit again while already hurt: its clock goes back).
 	const bool state_changed = !anim_started_ || state_ != anim_state_ || state_t_ < anim_state_t_;
-	const bool skip = far_ && !state_changed && (++lod_frame_ % 3) != 0;
+	const bool skip = far_ && !resting_ && !state_changed && (++lod_frame_ % 3) != 0;
 	if (!skip) {
 		if (state_changed) {
 			anim_prev_state_ = anim_started_ ? anim_state_ : state_;
@@ -635,15 +697,16 @@ void Monster::_process(double delta) {
 				return g;
 			};
 		}
-		in.surface = &surface_;
+		in.surface = resting_ ? nullptr : &surface_;
 		const MonsterArt &art = (*world_->art)[type_];
 		in.height = art.height;
 		in.radius = art.radius;
 		in.seed = anim_seed_;
-		in.lod = far_ ? 1 : 0;
+		in.lod = (far_ || resting_) ? 1 : 0;
 		lod_dt_ = 0.0f;
 		Transform3D root = anim_root_;
 		anim_->update(in, rig_, root);
+		rig_.upload_pose();
 		anim_root_ = root;
 	}
 	// Drawn between physics ticks (play/tick_smooth.h), every frame, also on the frames a far-away
@@ -683,6 +746,9 @@ bool Monster::take_hit(float damage, const Vector3 &from) {
 	if (dead_) {
 		return false;
 	}
+	if (resting_) {
+		update_mobile_activity(0.0f);
+	}
 	hp_ -= damage;
 	flash(Color(1.0f, 0.95f, 0.85f) * (anim_ ? anim_->hit_flash_gain() : 1.0f), true);
 	Vector3 away = get_global_position() - from;
@@ -705,6 +771,9 @@ bool Monster::take_hit(float damage, const Vector3 &from) {
 }
 
 void Monster::die(bool reward) {
+	if (resting_) {
+		update_mobile_activity(0.0f);
+	}
 	dead_ = true;
 	set_state(State::Dying);
 	set_collision_layer(0);
@@ -760,6 +829,7 @@ void MonsterNest::init(MonsterType type, MonsterWorld *world, uint64_t seed) {
 	glow_->set_param(Light3D::PARAM_RANGE, 4.0f);
 	glow_->set_param(Light3D::PARAM_ENERGY, 0.6f);
 	glow_->set_position(Vector3(0, art.nest_height * 0.6f, 0));
+	fade_far_light(glow_, world_->mobile);
 	add_child(glow_);
 	// Beacon: a soft column of the monster's colour rising out of the nest, so nests hidden behind
 	// houses can still be found from down the street.
@@ -788,23 +858,26 @@ void MonsterNest::_process(double delta) {
 		}
 		return;
 	}
-	wobble_ = Math::max(0.0f, wobble_ - dt * 3.0f);
-	const float k = std::sin(wobble_ * 25.0f) * wobble_ * 0.12f;
-	mesh_->set_scale(Vector3(1.0f + k, 1.0f - k, 1.0f + k));
+	if (wobble_ > 0.0f) {
+		wobble_ = Math::max(0.0f, wobble_ - dt * 3.0f);
+		const float k = std::sin(wobble_ * 25.0f) * wobble_ * 0.12f;
+		mesh_->set_scale(Vector3(1.0f + k, 1.0f - k, 1.0f + k));
+	}
 	if (flash_t_ > 0.0f) {
 		flash_t_ = Math::max(0.0f, flash_t_ - dt * 5.0f);
 		mesh_->set_instance_shader_parameter("hit_flash", Color(1.0f, 0.9f, 0.75f) * flash_t_ * 1.4f);
 	}
-	glow_->set_param(Light3D::PARAM_ENERGY, 0.5f + 0.25f * std::sin(timer_ * 3.0f));
 	if (dormant_) {
 		return;
 	}
 	// Stage 4c: with ~2.5x the nests an area holds, a nest only sends monsters out while the kid is within ~85 m
 	// (the ones already out stay), so the live count follows what is around the kid rather than the area's size.
 	const Vector3 me = get_global_position(), kid = world_->player_pos();
-	const bool near_kid = Vector2(me.x - kid.x, me.z - kid.z).length_squared() < 85.0f * 85.0f;
+	constexpr float radius = 85.0f;
+	const bool near_kid = Vector2(me.x - kid.x, me.z - kid.z).length_squared() < radius * radius;
 	if (alive < tuning(type_).max_alive && near_kid) {
 		timer_ -= dt;
+		glow_->set_param(Light3D::PARAM_ENERGY, 0.5f + 0.25f * std::sin(timer_ * 3.0f));
 		if (timer_ <= 0.0f) {
 			timer_ = rng_.range(5.0f, 8.0f);
 			wobble_ = 1.0f;
@@ -1252,6 +1325,7 @@ void ThornVine::make_heart() {
 	heart_light_->set_param(Light3D::PARAM_RANGE, 7.0f);
 	heart_light_->set_param(Light3D::PARAM_ENERGY, 0.7f);
 	heart_light_->set_position(Vector3(0, 1.4f, 0));
+	fade_far_light(heart_light_, world_->mobile);
 	add_child(heart_light_);
 	heart_beacon_ = make_beacon(Color(0.75f, 0.35f, 1.0f), 10.0f);
 	add_child(heart_beacon_);
@@ -2216,6 +2290,7 @@ void Infestation::build_begin(Area &area, MonsterWorld *world, Node3D *root, boo
 		gate_light_->set_param(Light3D::PARAM_RANGE, 9.0f);
 		gate_light_->set_param(Light3D::PARAM_ENERGY, 0.0f);
 		gate_light_->set_position(gate_pos_ + Vector3(-0.15f, 2.5f, 0));
+		fade_far_light(gate_light_, world->mobile);
 		root->add_child(gate_light_);
 		// The stone pillar and iron crook carrying the lantern are solid.
 		StaticBody3D *post = memnew(StaticBody3D);
@@ -2267,6 +2342,7 @@ void Infestation::build_begin(Area &area, MonsterWorld *world, Node3D *root, boo
 		lamp->set_param(Light3D::PARAM_RANGE, 5.0f);
 		lamp->set_param(Light3D::PARAM_ENERGY, 1.3f);
 		lamp->set_position(xf.xform(Vector3(-0.62f, 1.98f, 0.7f))); // the cart's hanging lantern
+		fade_far_light(lamp, world->mobile);
 		root->add_child(lamp);
 		shop_pos_ = xf.xform(Vector3(0, 0, 1.25f));
 	}

@@ -1,5 +1,5 @@
 #pragma once
-// A monster's body as posed parts: one Node3D (a MeshInstance3D when the part has a mesh) per RigPart,
+// Mobile keeps posed parts in an array. Desktop uses one Node3D per RigPart,
 // nested as the part list says, under the monster's visual root. Animators look parts up by name
 // once (slot(), -1 when the model has no such part), then pose them every frame relative to their
 // rest transform. Every call takes a slot and quietly does nothing for -1, so an animator written
@@ -10,6 +10,8 @@
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
+#include <godot_cpp/variant/packed_vector4_array.hpp>
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/string_name.hpp>
 #include <godot_cpp/variant/variant.hpp>
@@ -27,7 +29,9 @@ public:
 	// (rim light in `rim`, never dithered away by the player cutout); TINY parts cast no shadow;
 	// HIDDEN (alt_*) parts start hidden. `sockets` may be null.
 	void build(godot::Node3D *visual, const std::vector<RigPart> &parts, const std::vector<RigSocket> *sockets, const godot::Ref<godot::Material> &toon,
-			const godot::Color &rim);
+			const godot::Color &rim, const godot::Ref<godot::Mesh> &mobile_mesh);
+	bool batched() const { return pose_material_.is_valid(); }
+	void upload_pose();
 
 	// ---- lookup
 	int slot(const godot::StringName &name) const; // -1 if the model has no such part
@@ -35,8 +39,7 @@ public:
 	bool has(int slot) const { return slot >= 0 && slot < int(slots_.size()); }
 	godot::StringName name(int slot) const { return has(slot) ? slots_[slot].name : godot::StringName(); }
 	int parent(int slot) const { return has(slot) ? slots_[slot].parent : -1; }
-	godot::Node3D *node(int slot) const { return has(slot) ? slots_[slot].node : nullptr; }
-	godot::MeshInstance3D *mesh(int slot) const { return has(slot) ? slots_[slot].mesh : nullptr; }
+	godot::Vector3 local_position(int slot) const { return has(slot) ? slots_[slot].transform().origin : godot::Vector3(); }
 	godot::Node3D *visual() const { return visual_; }
 	// Rest transform in the parent part's space, the reach (pivot to farthest vertex) and that vertex.
 	godot::Transform3D rest(int slot) const { return has(slot) ? slots_[slot].rest : godot::Transform3D(); }
@@ -93,6 +96,16 @@ private:
 		godot::Node3D *node = nullptr;
 		godot::MeshInstance3D *mesh = nullptr;
 		godot::Transform3D rest;
+		godot::Transform3D local;
+		bool visible = true;
+		godot::Transform3D transform() const { return node ? node->get_transform() : local; }
+		void set_transform(const godot::Transform3D &xf) {
+			if (node) {
+				node->set_transform(xf);
+			} else {
+				local = xf;
+			}
+		}
 		godot::Vector3 tip;
 		float reach = 0.0f;
 		float soft_rigid = 0.0f;
@@ -100,6 +113,8 @@ private:
 	};
 	void widen_cull(Slot &s);
 	std::vector<Slot> slots_;
+	godot::Ref<godot::ShaderMaterial> pose_material_;
+	godot::PackedVector4Array pose_rows_;
 	std::vector<RigSocket> sockets_;
 	godot::Node3D *visual_ = nullptr;
 };

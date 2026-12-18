@@ -1,5 +1,6 @@
 #include "gen/neighborhood_generator.h"
 #include "core/fonts.h"
+#include "core/mobile_rendering.h"
 
 #include <godot_cpp/classes/box_shape3d.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
@@ -440,6 +441,12 @@ void NeighborhoodGenerator::build_thanks_sign(int lot) {
 	o->set_param(Light3D::PARAM_RANGE, 3.2f);
 	o->set_param(Light3D::PARAM_ATTENUATION, 1.4f);
 	o->set_shadow(false);
+	if (mobile_) {
+		// As the porch and street lights (build_light_nodes): every house rung adds one of these.
+		o->set_enable_distance_fade(true);
+		o->set_distance_fade_begin(23.0f);
+		o->set_distance_fade_length(9.0f);
+	}
 	root->add_child(o);
 	glow_[lot].sign = root;
 	glow_[lot].sign_rest = root->get_transform();
@@ -614,6 +621,7 @@ bool NeighborhoodGenerator::build_step(uint64_t deadline_us) {
 		const int stage = build_stage_;
 		switch (build_stage_) {
 			case BS_ROOT: {
+				mobile_ = mobile_rendering();
 				if (world_) {
 					remove_child(world_);
 					world_->queue_free();
@@ -1195,6 +1203,20 @@ bool NeighborhoodGenerator::build_props(Node3D *world) {
 		budget_.did = true;
 		const PropPlacement &pp = ctx_->props[build_i_];
 		Node3D *n = assets_->instantiate(pp.id);
+		if (mobile_) {
+			// Keep large silhouettes longer than small yard ornaments.
+			auto limit_range = [](auto &self, Node *node) -> void {
+				if (auto *mesh = Object::cast_to<MeshInstance3D>(node)) {
+					const float extent = mesh->get_aabb().size.length();
+					mesh->set_visibility_range_end(Math::clamp(27.0f + extent * 4.0f, 30.0f, 66.0f));
+					mesh->set_visibility_range_end_margin(2.0f);
+				}
+				for (int i = 0; i < node->get_child_count(); ++i) {
+					self(self, node->get_child(i));
+				}
+			};
+			limit_range(limit_range, n);
+		}
 		n->set_transform(pp.xf);
 		put(root, n);
 		if (pp.wind > 0.0f) {
@@ -1357,6 +1379,11 @@ bool NeighborhoodGenerator::build_light_nodes() {
 		o->set_param(Light3D::PARAM_RANGE, l.range);
 		o->set_param(Light3D::PARAM_ATTENUATION, 1.3f);
 		o->set_shadow(false);
+		if (mobile_) {
+			o->set_enable_distance_fade(true);
+			o->set_distance_fade_begin(23.0f);
+			o->set_distance_fade_length(9.0f);
+		}
 		root->add_child(o);
 		if (l.kind == LIGHT_PORCH && l.lot >= 0) {
 			glow_[l.lot].porch = o;
@@ -1423,7 +1450,43 @@ StringsData strings_data(const GenContext &ctx) {
 	return out;
 }
 
-// The wires, then one MultiMesh per kind, a piece of work each.
+// The renderer culls a MultiMesh as a single object. On phones, avoid drawing
+// a whole town's bulbs, bunting or leaves when only one street is visible.
+void NeighborhoodGenerator::add_decorations(Node3D *world, const String &name, const Ref<Mesh> &mesh,
+		const std::vector<Transform3D> &items, float mobile_range) {
+	auto add_batch = [&](const std::vector<Transform3D> &batch) {
+		Ref<MultiMesh> mm;
+		mm.instantiate();
+		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+		mm->set_mesh(mesh);
+		mm->set_instance_count(int(batch.size()));
+		for (int i = 0; i < int(batch.size()); ++i) {
+			mm->set_instance_transform(i, batch[i]);
+		}
+		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
+		mmi->set_name(name);
+		mmi->set_multimesh(mm);
+		mmi->set_material_override(toon_);
+		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		if (mobile_) {
+			mmi->set_visibility_range_end(mobile_range);
+			mmi->set_visibility_range_end_margin(3.0f);
+		}
+		put(world, mmi);
+	};
+	if (!mobile_) {
+		add_batch(items);
+		return;
+	}
+	std::map<std::pair<int, int>, std::vector<Transform3D>> tiles;
+	for (const Transform3D &xf : items) {
+		tiles[{ int(std::floor(xf.origin.x / 36.0f)), int(std::floor(xf.origin.z / 36.0f)) }].push_back(xf);
+	}
+	for (const auto &tile : tiles) {
+		add_batch(tile.second);
+	}
+}
+
 bool NeighborhoodGenerator::build_strings(Node3D *world) {
 	if (ctx_->strings.empty()) {
 		return true;
@@ -1453,20 +1516,7 @@ bool NeighborhoodGenerator::build_strings(Node3D *world) {
 			return false;
 		}
 		budget_.did = true;
-		Ref<MultiMesh> mm;
-		mm.instantiate();
-		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-		mm->set_mesh(k == 0 ? assets_->mesh(ids[k]) : assets_->merged_mesh(ids[k]));
-		mm->set_instance_count(int(items[k].size()));
-		for (int i = 0; i < int(items[k].size()); ++i) {
-			mm->set_instance_transform(i, items[k][i]);
-		}
-		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-		mmi->set_name(String("Strung_") + ids[k]);
-		mmi->set_multimesh(mm);
-		mmi->set_material_override(toon_);
-		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-		put(world, mmi);
+		add_decorations(world, String("Strung_") + ids[k], k == 0 ? assets_->mesh(ids[k]) : assets_->merged_mesh(ids[k]), items[k], 62.0f);
 	}
 	packed_strings_ = StringsData();
 	return true;
@@ -1558,8 +1608,8 @@ bool NeighborhoodGenerator::build_scatter(Node3D *world) {
 		mmi->set_multimesh(mm);
 		mmi->set_material_override(grass_mat_.is_valid() ? grass_mat_ : toon_);
 		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-		mmi->set_visibility_range_end(70.0f);
-		mmi->set_visibility_range_end_margin(10.0f);
+		mmi->set_visibility_range_end(mobile_ ? 28.0f : 70.0f);
+		mmi->set_visibility_range_end_margin(mobile_ ? 4.0f : 10.0f);
 		mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
 		put(world, mmi);
 	}
@@ -1593,20 +1643,7 @@ bool NeighborhoodGenerator::build_scatter(Node3D *world) {
 		if (xs.empty()) {
 			continue;
 		}
-		Ref<MultiMesh> mm;
-		mm.instantiate();
-		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-		mm->set_mesh(meshes[kind]);
-		mm->set_instance_count(int(xs.size()));
-		for (int i = 0; i < int(xs.size()); ++i) {
-			mm->set_instance_transform(i, xs[i]);
-		}
-		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-		mmi->set_name(String("Scatter") + String::num_int64(kind));
-		mmi->set_multimesh(mm);
-		mmi->set_material_override(toon_);
-		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-		put(world, mmi);
+		add_decorations(world, String("Scatter") + String::num_int64(kind), meshes[kind], xs, 40.0f);
 	}
 	return true;
 }

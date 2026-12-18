@@ -33,6 +33,7 @@ struct MonsterArt {
 	// gen/rig_part.h). Version 1 = body / part_a / part_b (procedural or a v1 glTF, animated by
 	// LegacyAnimator); version 2 = a glTF with more named parts (animated by that monster's own animator).
 	std::vector<RigPart> parts;
+	godot::Ref<godot::ArrayMesh> mobile_mesh; // shared by all instances of this species
 	std::vector<RigSocket> sockets;
 	int rig_version = 1;
 	// Collision capsule. Code-owned: set by the procedural builders, never by the art.

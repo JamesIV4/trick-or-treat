@@ -1,6 +1,7 @@
 #include "play/festival_game.h"
 #include "core/fonts.h"
 #include "core/movement.h"
+#include "core/mobile_rendering.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/camera_attributes.hpp>
@@ -469,6 +470,7 @@ void FestivalGame::_ready() {
 		};
 	}
 	mworld_.combat = combat_;
+	mworld_.mobile = mobile_rendering();
 	mworld_.art = &art_;
 	// Enemies get their own copy of the toon material that the player cutout and the near-camera fade never
 	// dither away (toon.gdshader never_cut): the per-instance keep_visible the rigs set does not reach a
@@ -554,6 +556,9 @@ void FestivalGame::_ready() {
 	mode_ = menu || !showcase_id_.is_empty() ? 0 : 1; // the showcase stage is a peaceful street: no nests, vines or roaming monsters
 	if (door_test_ && OS::get_singleton()->get_cmdline_user_args().has("--peaceful")) {
 		mode_ = 0; // --door-test in Trick or Treat
+	}
+	if (OS::get_singleton()->get_cmdline_user_args().has("--trick-or-treat")) {
+		mode_ = 0; // a review run in Trick or Treat (the profiles compare the two modes)
 	}
 	started_ = !menu;
 	in_menu_ = menu; // no area banners under the title
@@ -1684,6 +1689,23 @@ void FestivalGame::clear_wild() {
 		m->queue_free();
 	}
 	wild_.clear();
+}
+
+void FestivalGame::update_mobile_monsters(float dt, const Vector3 &player) {
+	if (!mworld_.mobile || (mobile_tick_ -= dt) > 0.0f) {
+		return;
+	}
+	mobile_tick_ = 0.15f;
+	const TypedArray<Node> group = get_tree()->get_nodes_in_group("mobile_monsters");
+	for (int i = 0; i < group.size(); ++i) {
+		Object *node = group[i];
+		Monster *m = Object::cast_to<Monster>(node);
+		if (!m || !m->target_alive() || !m->can_process()) {
+			continue;
+		}
+		const Vector3 offset = m->get_global_position() - player;
+		m->update_mobile_activity(Vector2(offset.x, offset.z).length_squared());
+	}
 }
 
 void FestivalGame::update_wild(float dt) {
@@ -2882,6 +2904,7 @@ void FestivalGame::_process(double delta) {
 	update_popups(dt);
 	update_costume_pickups(dt);
 	update_wild(dt);
+	update_mobile_monsters(dt, pp);
 	for (auto &kv : infest_) {
 		kv.second->update(dt);
 	}

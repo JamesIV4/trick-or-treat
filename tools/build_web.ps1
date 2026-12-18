@@ -4,6 +4,7 @@ param(
     [string]$SCons = "$env:LOCALAPPDATA\Programs\Python\Python313\Scripts\scons.exe",
     [string]$OutputDirectory = "$PSScriptRoot\..\builds\web\export",
     [int]$Jobs = [Environment]::ProcessorCount,
+    [switch]$Pages,
     # The threaded template: Godot mixes audio on its own thread (a long frame no longer cuts the
     # music) and WorkerThreadPool runs in parallel. Needs a cross-origin isolated page (COOP/COEP),
     # which OpenGame gives a release it sees using threads.
@@ -220,10 +221,35 @@ progressive_web_app/enabled=false
 </style>
 '@ 1
 
+    if ($Pages) {
+        # The phone test page's measuring aids (tools\web_page_probe.js): frame timing for the scene
+        # probe and a pixel-ratio trial. Nothing of it runs unless the address has ?probe or ?dpr=.
+        $pageProbe = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'web_page_probe.js'))
+        Set-Patch $html '</head>' "<script>`n$pageProbe</script>`n</head>" 1
+
+        # Pages caches each URL independently. Keep the loader, game pack and native
+        # module on one version even after a player refreshes an older installation.
+        $files = Get-ChildItem -LiteralPath $export -File | Sort-Object Name
+        $hashes = ($files | Get-FileHash -Algorithm SHA256).Hash -join ''
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $version = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($hashes))).Replace('-', '').Substring(0, 16).ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+        $bundle = Join-Path $export "game-$version"
+        New-Item -ItemType Directory -Path $bundle | Out-Null
+        foreach ($file in $files) {
+            if ($file.Name -ne 'index.html') { Move-Item -LiteralPath $file.FullName -Destination $bundle }
+        }
+        Set-Patch $html '<head>' "<head><base href=`"game-$version/`">" 1
+        New-Item -ItemType File -Path (Join-Path $export '.nojekyll') | Out-Null
+    }
+
     $output = [IO.Path]::GetFullPath($OutputDirectory)
     if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Recurse -Force }
     Move-Item -LiteralPath $export -Destination $output
-    $size = (Get-ChildItem -LiteralPath $output -File | Measure-Object -Sum Length).Sum / 1MB
+    $size = (Get-ChildItem -LiteralPath $output -File -Recurse | Measure-Object -Sum Length).Sum / 1MB
     Write-Host ('Web build ready: {0} ({1:N0} MB)' -f $output, $size)
 } finally {
     if ($lock) { Exit-GodotLock $lock }

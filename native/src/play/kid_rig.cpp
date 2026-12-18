@@ -403,6 +403,11 @@ void KidRig::adopt(Node3D *n) {
 }
 
 void KidRig::add_soft(Node3D *n, int joint, int kind) {
+#ifdef __EMSCRIPTEN__
+	// The web export strips per-instance deformation uniforms. Don't simulate
+	// cloth and bend springs or probe deformed vertices that cannot be drawn.
+	return;
+#endif
 	MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(n);
 	if (!mi || mi->get_mesh().is_null()) {
 		return;

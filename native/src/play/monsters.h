@@ -31,6 +31,7 @@ struct RegionPlan;
 
 // Everything monsters need from the game.
 struct MonsterWorld {
+	bool mobile = false;
 	Combat *combat = nullptr;
 	MonsterArtKit *art = nullptr;
 	godot::Ref<godot::Material> toon;
@@ -78,6 +79,8 @@ public:
 	bool take_hit(float damage, const godot::Vector3 &from) override;
 	// Poof away with no reward (the area was freed).
 	void vanish();
+	// Nearby monsters always simulate, regardless of how many are present.
+	void update_mobile_activity(float distance_squared);
 	MonsterType type() const { return type_; }
 	MonsterNest *home() const { return home_; }
 	std::function<void(Monster *)> on_gone;
@@ -141,6 +144,8 @@ private:
 	std::unique_ptr<MonsterAnimator> anim_;
 	float rise_time_ = MONSTER_RISE_TIME, death_time_ = MONSTER_DEATH_TIME; // from the animator, read once
 	bool chasing_ = false; // the player is inside the aggro range (as of the last physics tick)
+	bool nearby_ = true, resting_ = false;
+	float idle_time_ = 0.0f;
 	godot::Vector3 hit_dir_ = godot::Vector3(0, 0, 1); // the way the last hit pushed it (world, flat, unit)
 	float since_hit_ = 1000.0f;
 	godot::Vector3 accel_; // smoothed acceleration, world

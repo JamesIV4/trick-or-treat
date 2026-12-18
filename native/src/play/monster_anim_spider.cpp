@@ -348,8 +348,8 @@ public:
 		const Vector2 look(face_.head.x, Math::max(face_.head.y, -0.12f));
 		rig.pose(head_, Basis::from_euler(anim::look_euler(look)) * Basis::from_euler(p.head_rot));
 		for (int s = 0; s < 2; ++s) {
-			if (Node3D *pn = rig.node(pupil_[s])) {
-				Vector3 off = pn->get_position() - rig.rest(pupil_[s]).origin;
+			if (rig.has(pupil_[s])) {
+				Vector3 off = rig.local_position(pupil_[s]) - rig.rest(pupil_[s]).origin;
 				if (off.y > 0.004f) {
 					off.y = 0.004f;
 					rig.pose(pupil_[s], Basis(), off);

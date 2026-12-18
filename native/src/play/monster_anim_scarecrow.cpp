@@ -476,8 +476,8 @@ public:
 			} else {
 				spin_[s] = anim::damp(spin_[s], std::round(spin_[s] / (PI * 0.5f)) * (PI * 0.5f), 0.07f, dt);
 			}
-			if (pupil_[s] >= 0 && rig.node(pupil_[s]) && std::fabs(spin_[s]) > 1e-4f) {
-				const Vector3 slide = rig.node(pupil_[s])->get_position() - rig.rest(pupil_[s]).origin;
+			if (rig.has(pupil_[s]) && std::fabs(spin_[s]) > 1e-4f) {
+				const Vector3 slide = rig.local_position(pupil_[s]) - rig.rest(pupil_[s]).origin;
 				rig.pose(pupil_[s], Basis(Vector3(0, 0, 1), spin_[s]), slide);
 			}
 			// Brows: +Z is out of the face and +X the monster's left on both, so the inner end is -X on the left brow.
