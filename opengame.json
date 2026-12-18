@@ -15,7 +15,7 @@
   },
   "requires": {
     "renderer": "webgl2",
-    "desktopOnly": true,
+    "desktopOnly": false,
     "threads": true
   }
 }

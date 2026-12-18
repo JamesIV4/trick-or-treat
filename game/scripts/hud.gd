@@ -18,6 +18,8 @@ const CALLOUT_COLORS := [Color(1.0, 0.6, 0.85), Color(1.0, 0.78, 0.35), Color(0.
 	Color(0.75, 0.6, 1.0), Color(1.0, 0.5, 0.45), Color(1.0, 0.9, 0.35), Color(0.6, 0.85, 1.0)]
 
 var _root: Control
+var _touch := preload("res://scripts/touch_controls.gd").new()
+var _shop_hint: Label
 var _candy: Label
 var _candy_panel: PanelContainer
 var _combo: Label
@@ -81,9 +83,9 @@ func _ready() -> void:
 	_candy = _display_label(32, CREAM)
 	_candy.text = "0"
 	ccol.add_child(_candy)
-	var shop_hint := _label(15, Color(1.0, 0.8, 0.55, 0.85))
-	_prompt(shop_hint, "Shop: {shop}")
-	ccol.add_child(shop_hint)
+	_shop_hint = _label(15, Color(1.0, 0.8, 0.55, 0.85))
+	_prompt(_shop_hint, "Shop: {shop}")
+	ccol.add_child(_shop_hint)
 	# Combo meter: candy collected in quick succession (x13), beside the counter.
 	_combo = _display_label(40, Color(1.0, 0.86, 0.35))
 	_combo.add_theme_constant_override("outline_size", 10)
@@ -177,6 +179,8 @@ func _ready() -> void:
 	_fade.color = Color(0.02, 0.02, 0.08, 0.0)
 	_fade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_touch.camera = get_node("../CameraRig")
+	_root.add_child(_touch)
 	_root.add_child(_fade)
 
 	# Prompts follow the controller used last (and the Options menu's bindings).
@@ -1235,6 +1239,14 @@ func _option_row(row: Dictionary) -> Button:
 	b.focus_entered.connect(func(): _set_desc(str(row["desc"])))
 	b.mouse_entered.connect(b.grab_focus)
 	b.gui_input.connect(func(ev: InputEvent):
+		if key in ["touch_sensitivity", "resolution_scale"] and ((ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventMouseMotion and ev.button_mask & MOUSE_BUTTON_MASK_LEFT)):
+			var track := bar.get_global_rect().grow_individual(0, 42, 0, 16)
+			if track.has_point(ev.global_position):
+				var t: float = (ev.global_position.x - track.position.x) / track.size.x
+				Settings.set_value(section, key, snappedf(lerpf(bar.min_value, bar.max_value, t), row["step"]))
+				_refresh_option_rows()
+				b.accept_event()
+				return
 		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
 			step.call(-1 if left.get_global_rect().grow(16).has_point(ev.global_position) else 1)
 			b.accept_event())
@@ -1780,6 +1792,13 @@ func _close_menu(notify: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	_touch.set_playing(_menu == null and not _photo_mode and _candy_panel.is_visible_in_tree() and _fade.color.a < 0.5)
+	_shop_hint.visible = not _touch.enabled
+	if _touch.enabled:
+		_hint.hide()
+		var top := 550.0 if _root.size.y > _root.size.x else 176.0
+		_banner.position.y = top
+		_banner_sub.position.y = top + 64
 	var typing := get_viewport().gui_get_focus_owner() is LineEdit
 	if not _photo_mode and Input.is_action_just_pressed("toggle_hud") and not typing:
 		_root.visible = not _root.visible

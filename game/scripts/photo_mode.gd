@@ -81,6 +81,12 @@ func _build_overlay() -> void:
 	_state = hud._label(19, Color(0.7, 0.55, 1.0))
 	_state.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	header.add_child(_state)
+	if hud._touch.enabled:
+		var back := Button.new()
+		back.text = "Back"
+		back.custom_minimum_size = Vector2(150, 76)
+		back.pressed.connect(_exit_photo)
+		header.add_child(back)
 	content.add_child(HSeparator.new())
 	for i in 9:
 		var row := HBoxContainer.new()

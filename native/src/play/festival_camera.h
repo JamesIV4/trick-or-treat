@@ -24,6 +24,7 @@ public:
 	// Street direction (look yaw) near the player; the rig picks the end the player is heading to.
 	void set_guide_yaw(float yaw) { guide_ = yaw; }
 	void snap();
+	void touch_look(godot::Vector2 radians, bool held);
 	void shake(float amount) { shake_ = godot::Math::max(shake_, amount); }
 	void set_overview(bool on) { overview_ = on; }
 	// Main-menu backdrop: the camera slowly circles the player.
@@ -58,6 +59,8 @@ private:
 	float guide_ = 0.0f;
 	float heading_sign_ = 1.0f; // +1 looking along the street tangent, -1 the other way
 	float yaw_ = 0.0f, user_ = 0.0f;
+	float touch_pitch_ = 0.52f;
+	bool touching_ = false;
 	float dist_ = 9.5f, pitch_ = 0.62f, arm_ = 9.5f;
 	float shake_ = 0.0f, time_ = 0.0f;
 	float orbit_quiet_ = 10.0f; // seconds since the player last orbited the camera

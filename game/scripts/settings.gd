@@ -14,12 +14,12 @@ const PATH := "user://settings.cfg"
 const BootScript := preload("res://scripts/boot.gd")
 
 const DEFAULTS := {
-	"display": {"window_mode": 0, "resolution": "native", "vsync": 0, "max_fps": 0,
+	"display": {"window_mode": 0, "resolution": "native", "resolution_scale": 1.0, "vsync": 0, "max_fps": 0,
 		"brightness": 1.0, "gamma": 1.0, "contrast": 1.0, "show_fps": false},
 	"graphics": {"preset": 3, "shadows": 4, "ssao": 4, "ssil": 2, "ssr": 2, "volumetric_fog": 2,
 		"glow": true, "dof": true, "contact_ao": true, "sharpen": true, "vignette": true, "aa": 2, "aniso": 2},
 	"gameplay": {"auto_follow": true, "shake": 1.0, "fov": 56, "hint": true},
-	"controls": {"camera_speed": 1.0, "invert_camera": false, "deadzone": 0.2, "prompts": 0},
+	"controls": {"camera_speed": 1.0, "touch_sensitivity": 1.0, "invert_camera": false, "deadzone": 0.2, "prompts": 0},
 	"audio": {"master": 100, "music": 100, "sfx": 100},
 }
 
@@ -103,10 +103,15 @@ var _pad_name := ""
 var _cfg := ConfigFile.new()
 var _fps: Label
 var _fps_t := 0.0
+var _mobile_display := OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web_ios")
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if OS.has_feature("web") and not _mobile_display:
+		# Tablets can identify themselves as desktop browsers.
+		var browser := JavaScriptBridge.get_interface("window")
+		_mobile_display = browser.matchMedia("(pointer: coarse) and (hover: none)").matches
 	scripted = not OS.get_cmdline_user_args().is_empty()
 	var pads := Input.get_connected_joypads()
 	if not pads.is_empty():
@@ -187,6 +192,8 @@ func _for_platform(key: String, value: Variant) -> Variant:
 
 
 func default_value(section: String, key: String) -> Variant:
+	if key == "resolution_scale" and _mobile_display:
+		return 0.5
 	if OS.has_feature("web") and WEB_DEFAULTS.has(section) and WEB_DEFAULTS[section].has(key):
 		return WEB_DEFAULTS[section][key]
 	return DEFAULTS[section][key]
@@ -269,11 +276,13 @@ func rows(tab: String) -> Array:
 		"Controls":
 			return [
 				_range("controls", "camera_speed", "Camera turn speed", "How fast the camera turns with {camera}{kb: (or by dragging with the right mouse button)|pad:}.", 0.25, 2.5, 0.25, "%.2fx"),
+				_range("controls", "touch_sensitivity", "Swipe sensitivity", "How far the camera turns when you swipe on the right side of the screen.", 0.25, 2.5, 0.05, "%.2fx"),
 				_choice("controls", "invert_camera", "Invert camera turning", "Swap which way the camera turns.", [false, true], ["Off", "On"]),
 				_range("controls", "deadzone", "Stick dead zone", "{kb:Gamepad only: how far a stick moves before it counts.|pad:How far a stick moves before it counts. Raise it if the kid or the camera drifts.}", 0.05, 0.5, 0.05, "%.2f"),
 				_choice("controls", "prompts", "Button prompts", "Which keys or buttons the game shows. Auto follows whatever you used last.", [0, 1, 2, 3], ["Auto (last used)", "Keyboard", "Xbox", "PlayStation"]),
 			]
 		"Display":
+			var render_scale := _range("display", "resolution_scale", "Resolution scale", "Lower the 3D resolution for smoother play. Menus and controls stay sharp.", 0.25, 1.0, 0.05, "%d%%", 100.0)
 			var res_values := ["native"]
 			var res_labels := ["Desktop (%s)" % _res_text(_screen_size())]
 			for r: Vector2i in resolutions():
@@ -285,6 +294,7 @@ func rows(tab: String) -> Array:
 			if OS.has_feature("web"):
 				# The browser owns the window and the frame sync (see _apply_display).
 				return [
+					render_scale,
 					_range("display", "brightness", "Brightness", "Makes the night lighter or darker.", 0.6, 1.4, 0.05, "%d%%", 100.0),
 					_range("display", "gamma", "Gamma", "Lower is darker in the shadows and middle tones; the brightest lights stay put.", 0.5, 1.5, 0.05, "%.2f"),
 					_range("display", "contrast", "Contrast", "Higher makes darks darker and lights lighter.", 0.5, 1.5, 0.05, "%d%%", 100.0),
@@ -293,6 +303,7 @@ func rows(tab: String) -> Array:
 			return [
 				_choice("display", "window_mode", "Window mode", "Borderless fullscreen switches apps instantly. Exclusive fullscreen can have a little less latency.", [0, 1, 2], ["Borderless fullscreen", "Exclusive fullscreen", "Windowed"]),
 				_choice("display", "resolution", "Resolution", "The window's size in windowed mode. Fullscreen always uses the screen's own resolution.", res_values, res_labels),
+				render_scale,
 				_choice("display", "vsync", "VSync", "Syncs frames to the monitor: no tearing, a little more input latency.", [0, 1, 2], ["Off", "On", "Adaptive"]),
 				_choice("display", "max_fps", "Frame rate limit", "Caps the frame rate (saves power and heat).", FPS_LIMITS, fps_labels),
 				_range("display", "brightness", "Brightness", "Makes the night lighter or darker.", 0.6, 1.4, 0.05, "%d%%", 100.0),
@@ -390,6 +401,9 @@ func _place_window(size: Vector2i) -> void:
 
 
 func _apply_display() -> void:
+	var root := get_tree().root
+	root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	root.scaling_3d_scale = clampf(float(get_value("display", "resolution_scale")), 0.25, 1.0)
 	if OS.has_feature("web"):
 		# In a browser the page owns the window: the game fills its canvas, the page has the Fullscreen
 		# button (a fullscreen request from the game would fire on the player's next click), and the browser
@@ -402,7 +416,6 @@ func _apply_display() -> void:
 	var mode: int = modes[clampi(int(get_value("display", "window_mode")), 0, 2)]
 	var screen := _screen_size()
 	var res := _resolution()
-	var root := get_tree().root
 	if mode == DisplayServer.WINDOW_MODE_WINDOWED:
 		if res.x >= screen.x or res.y >= screen.y:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
@@ -412,9 +425,6 @@ func _apply_display() -> void:
 			_place_window(res)
 	elif DisplayServer.window_get_mode() != mode:
 		DisplayServer.window_set_mode(mode)
-	# No upscaling: the 3D view always renders at the window's full size.
-	root.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	root.scaling_3d_scale = 1.0
 	var vsyncs := [DisplayServer.VSYNC_DISABLED, DisplayServer.VSYNC_ENABLED, DisplayServer.VSYNC_ADAPTIVE]
 	DisplayServer.window_set_vsync_mode(vsyncs[clampi(int(get_value("display", "vsync")), 0, 2)])
 	var fps := int(get_value("display", "max_fps"))

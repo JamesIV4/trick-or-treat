@@ -38,6 +38,7 @@ Vector3 drawn_position(const Node3D *target) {
 
 void FestivalCamera::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("snap"), &FestivalCamera::snap);
+	ClassDB::bind_method(D_METHOD("touch_look", "radians", "held"), &FestivalCamera::touch_look);
 	ClassDB::bind_method(D_METHOD("shake", "amount"), &FestivalCamera::shake);
 	ClassDB::bind_method(D_METHOD("set_overview", "on"), &FestivalCamera::set_overview);
 	ClassDB::bind_method(D_METHOD("set_orbit_speed", "speed"), &FestivalCamera::set_orbit_speed);
@@ -65,12 +66,27 @@ void FestivalCamera::face_direction(const Vector3 &dir) {
 	heading_sign_ = 1.0f;
 }
 
+void FestivalCamera::touch_look(Vector2 radians, bool held) {
+	touching_ = held;
+	orbit_quiet_ = 0.0f;
+	if (!held || cinematic_ || attract_ || overview_) {
+		return;
+	}
+	// Apply displacement directly, including short swipes between rendered frames.
+	const float turn = radians.x * (invert_orbit_ ? 1.0f : -1.0f);
+	user_ = wrap(user_ + turn);
+	yaw_ += turn;
+	touch_pitch_ = Math::clamp(touch_pitch_ + radians.y, 0.18f, 1.15f);
+	pitch_ = touch_pitch_;
+}
+
 void FestivalCamera::snap() {
 	if (!target_) {
 		return;
 	}
 	focus_ = drawn_position(target_);
 	user_ = 0.0f;
+	touch_pitch_ = 0.52f;
 	yaw_ = (heading_sign_ > 0 ? guide_ : guide_ + Math_PI) + DIAGONAL;
 	_process(0.0);
 }
@@ -125,7 +141,7 @@ void FestivalCamera::_process(double delta) {
 	// While the kid keeps running one way, the camera swings round behind them (never while the
 	// player is orbiting): barely at all for a small difference, faster the further the run points
 	// away from the view, capped at a moderate turn rate so it never whips round.
-	if (auto_follow_ && !overview_ && orbit_quiet_ > 1.2f && dt > 0.0f) {
+	if (auto_follow_ && !touching_ && !overview_ && orbit_quiet_ > 1.2f && dt > 0.0f) {
 		if (CharacterBody3D *body = Object::cast_to<CharacterBody3D>(follow_body_ ? follow_body_ : target_)) {
 			const Vector3 v = body->get_velocity();
 			const float speed = Vector2(v.x, v.z).length();
@@ -150,7 +166,7 @@ void FestivalCamera::_process(double delta) {
 
 	// Pull back when the player is high up (roofs, tree house).
 	const float want_dist = overview_ ? overview_dist_ : 9.5f + Math::clamp((tp.y - 2.0f) * 0.45f, 0.0f, 3.5f);
-	const float want_pitch = overview_ ? overview_pitch_ : 0.52f;
+	const float want_pitch = overview_ ? overview_pitch_ : touch_pitch_;
 	dist_ = Math::lerp(dist_, want_dist, 1.0f - std::exp(-dt * 2.0f));
 	pitch_ = Math::lerp(pitch_, want_pitch, 1.0f - std::exp(-dt * 2.0f));
 	// Lazy follow: horizontal quick, vertical slower so jumps don't bounce the frame.

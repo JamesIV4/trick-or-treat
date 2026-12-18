@@ -107,7 +107,8 @@ try {
     }
     # The Compatibility renderer, and a windowed start: the desktop's fullscreen start would make the
     # page go fullscreen on the player's first click (the page has its own Fullscreen button).
-    $projectText = [regex]::Replace($projectText, '(?m)^\[rendering\]\r?$', "[rendering]`n`nrenderer/rendering_method.web=`"gl_compatibility`"")
+    # Include ETC2 alongside S3TC for phones without desktop texture compression.
+    $projectText = [regex]::Replace($projectText, '(?m)^\[rendering\]\r?$', "[rendering]`n`nrenderer/rendering_method.web=`"gl_compatibility`"`ntextures/vram_compression/import_etc2_astc=true")
     $projectText = [regex]::Replace($projectText, '(?m)^\[display\]\r?$', "[display]`n`nwindow/size/mode.web=0")
     if ($Threads) {
         # The threaded build mixes audio on its own thread, so the big buffer that carries the
@@ -147,7 +148,7 @@ custom_template/release=""
 variant/extensions_support=true
 variant/thread_support=false
 vram_texture_compression/for_desktop=true
-vram_texture_compression/for_mobile=false
+vram_texture_compression/for_mobile=true
 html/export_icon=true
 html/custom_html_shell=""
 html/head_include=""
@@ -205,6 +206,19 @@ progressive_web_app/enabled=false
     foreach ($name in @('index.html', 'index.js', 'index.wasm', 'index.side.wasm', 'index.pck', $wasmName)) {
         if (-not (Test-Path -LiteralPath (Join-Path $export $name) -PathType Leaf)) { throw "The web export is missing $name." }
     }
+
+    # Show the same logo as startup.gd while the engine and game data download.
+    # Keep this in the HTML so it paints even before the engine script loads.
+    $html = Join-Path $export 'index.html'
+    Copy-Item -LiteralPath (Join-Path $stage 'assets\ui\logo.png') -Destination (Join-Path $export 'index.png') -Force
+    Set-Patch $html 'class="show-image--false' 'class="show-image--true' 1
+    Set-Patch $html 'src="index.png" alt=""' 'src="index.png" alt="Halloween: Trick or Treat!" fetchpriority="high"' 1
+    Set-Patch $html '</style>' @'
+#status { visibility: visible; }
+#status-splash.fullsize--true { width: min(86vw, 70.37vh); height: auto; }
+#status-progress { width: min(62vw, 46vh); accent-color: #ffae52; }
+</style>
+'@ 1
 
     $output = [IO.Path]::GetFullPath($OutputDirectory)
     if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Recurse -Force }
