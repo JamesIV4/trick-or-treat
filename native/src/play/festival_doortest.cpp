@@ -42,6 +42,7 @@ struct FestivalGame::DoorTest {
 	int doors = 0, treats = 0, short_doors = 0, least = 1 << 30, most = 0;
 	int failures = 0, checks = 0;
 	int total_announced_before = 0;
+	int waiting = 0; // houses whose doorbell treats were all that was left as the player left their area
 };
 
 void FestivalGame::start_door_test() {
@@ -221,7 +222,7 @@ void FestivalGame::door_test_step() {
 			return;
 		case 3:
 			measure();
-			check(ann(t.home, t.s[0]) == 1, vformat("lot %d: then rung: cleared once, at the ring (announced %d)", t.s[0], ann(t.home, t.s[0])));
+			check(ann(t.home, t.s[0]) == 0, vformat("lot %d: then rung: its doorbell treats are all that is left, so not cleared yet (announced %d)", t.s[0], ann(t.home, t.s[0])));
 			ring(h, t.s[1]); // rule 2: ring first, then the candy
 			t.phase = 4;
 			return;
@@ -232,12 +233,15 @@ void FestivalGame::door_test_step() {
 			t.wait = 90; // the treats land
 			return;
 		case 5:
-			h->gen->candy_field()->collect_lot_now(t.s[1]);
+			check(ann(t.home, t.s[0]) == 0, vformat("lot %d: its treats landed, none picked up: still not cleared (announced %d)", t.s[0], ann(t.home, t.s[0])));
+			h->gen->candy_field()->collect_lot_now(t.s[0]); // its treats
+			h->gen->candy_field()->collect_lot_now(t.s[1]); // its candy, then its treats
 			t.phase = 6;
 			t.wait = 2;
 			return;
 		case 6:
-			check(ann(t.home, t.s[1]) == 1, vformat("lot %d: then all its candy: cleared once (announced %d)", t.s[1], ann(t.home, t.s[1])));
+			check(ann(t.home, t.s[0]) == 1, vformat("lot %d: its treats picked up: cleared once, then (announced %d)", t.s[0], ann(t.home, t.s[0])));
+			check(ann(t.home, t.s[1]) == 1, vformat("lot %d: then all its candy and its treats: cleared once (announced %d)", t.s[1], ann(t.home, t.s[1])));
 			h->gen->candy_field()->collect_lot_now(t.s[1]); // nothing left: no second announce
 			h->gen->candy_field()->collect_lot_now(t.s[0]); // its treats
 			ring(h, t.s[2]); // rule 3: rung only
@@ -255,6 +259,10 @@ void FestivalGame::door_test_step() {
 					t.queue.push_back(l);
 				}
 			}
+			if (!t.queue.empty()) {
+				// Rule 5: all candy, then the ring, then the player leaves with its treats still out (phase 10).
+				h->gen->candy_field()->collect_lot_now(t.queue[0]);
+			}
 			t.qi = 0;
 			t.phase = 8;
 			t.wait = 2;
@@ -271,11 +279,16 @@ void FestivalGame::door_test_step() {
 			t.phase = 9;
 			return;
 		case 9: { // across areas: the next settlement east, every door
+			// Home's doors with no candy of their own still have their treats out: leaving clears them.
+			t.waiting = 0;
+			for (int l = 0; h && l < h->gen->get_lot_count(); ++l) {
+				t.waiting += h->state->rung[l] && !h->state->lot_cleared[l] && placed_left(h, l) == 0 ? 1 : 0;
+			}
+			t.total_announced_before = total_ann();
 			for (int i = 1; i < 8; ++i) {
 				const RegionPlan &r = streamer_->plan().region(i, 0);
 				if (r.settlement()) {
 					t.east = WorldStreamer::area_key(i, 0);
-					t.total_announced_before = total_ann();
 					go(r.spawn);
 					break;
 				}
@@ -291,14 +304,20 @@ void FestivalGame::door_test_step() {
 				t.phase = 99;
 				return;
 			}
+			check(t.waiting > 0 && total_ann() == t.total_announced_before + t.waiting,
+					vformat("home: the %d houses waiting only on their doorbell treats cleared as the player left (announced %d)", t.waiting,
+							total_ann() - t.total_announced_before));
 			t.queue.clear();
 			int empty = 0;
 			for (int l = 0; l < e->gen->get_lot_count(); ++l) {
 				t.queue.push_back(l);
 				empty += lot_candy_left(e, l) == 0 ? 1 : 0;
 			}
-			UtilityFunctions::print(vformat("DOOR_TEST east %s (%s): lots %d, %d with no candy of their own (cleared at the ring)", String(e->plan.name.c_str()),
+			UtilityFunctions::print(vformat("DOOR_TEST east %s (%s): lots %d, %d with no candy of their own (cleared once their treats are picked up or left behind)", String(e->plan.name.c_str()),
 					e->plan.kind == RegionKind::Town ? "town" : "hood", e->gen->get_lot_count(), empty));
+			if (!t.queue.empty() && e->gen->candy_field()) {
+				e->gen->candy_field()->collect_lot_now(t.queue[0]); // rule 5 again: its treats will be left behind
+			}
 			t.qi = 0;
 			t.phase = 11;
 			return;
@@ -311,6 +330,10 @@ void FestivalGame::door_test_step() {
 				return;
 			}
 			summary(e ? e->plan.name.c_str() : "east");
+			t.waiting = 0;
+			for (int l = 0; e && l < e->gen->get_lot_count(); ++l) {
+				t.waiting += e->state->rung[l] && !e->state->lot_cleared[l] && lot_candy_left(e, l) == 0 ? 1 : 0;
+			}
 			t.total_announced_before = total_ann();
 			go(streamer_->plan().region(0, 0).spawn); // home again: a cached re-attach
 			t.phase = 12;
@@ -318,6 +341,11 @@ void FestivalGame::door_test_step() {
 			return;
 		}
 		case 12:
+			// Leaving east clears its doors that had only their treats out, and nothing else is announced.
+			check(t.waiting > 0 && total_ann() == t.total_announced_before + t.waiting,
+					vformat("east: the %d houses waiting only on their doorbell treats cleared as the player left, nothing else announced (%d)", t.waiting,
+							total_ann() - t.total_announced_before));
+			t.total_announced_before = total_ann();
 			state_check("cached re-attach");
 			go(streamer_->plan().region(0, 0).spawn + Vector3(0, 0, 1400.0f)); // far away: home is evicted
 			t.phase = 13;
@@ -344,8 +372,21 @@ void FestivalGame::door_test_step() {
 			t.phase = 16;
 			return;
 		case 16:
-			measure();
-			check(ann(t.home, t.s[3]) == 1, vformat("lot %d: candy before the save, ring after: cleared once (announced %d)", t.s[3], ann(t.home, t.s[3])));
+			if (t.sub == 0) {
+				measure();
+				check(ann(t.home, t.s[3]) == 0, vformat("lot %d: candy before the save, ring after: waits for its doorbell treats (announced %d)", t.s[3], ann(t.home, t.s[3])));
+				t.sub = 1;
+				t.wait = 90; // the treats land
+				return;
+			}
+			if (t.sub == 1) {
+				h->gen->candy_field()->collect_lot_now(t.s[3]); // its treats
+				t.sub = 2;
+				t.wait = 2;
+				return;
+			}
+			t.sub = 0;
+			check(ann(t.home, t.s[3]) == 1, vformat("lot %d: its treats picked up: cleared once (announced %d)", t.s[3], ann(t.home, t.s[3])));
 			h->gen->candy_field()->collect_lot_now(t.s[2]);
 			t.phase = 17;
 			t.wait = 2;

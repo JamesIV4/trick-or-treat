@@ -37,6 +37,9 @@ public:
 	// Doorbell treat burst: candies arc out from the door into the yard.
 	void burst(const godot::Vector3 &from, const godot::Vector3 &toward, int lot, int count, uint64_t seed);
 	int remaining_in_lot(int lot) const; // the lot's placed pieces still out (doorbell treats not counted)
+	// The lot's doorbell treats not yet in the bucket (flying out, lying in the yard or homing in). A field
+	// rebuilt from the saved state has none: treats are never saved.
+	int treats_left(int lot) const;
 	int total() const { return total_; }
 	int collected() const { return collected_; }
 	int total_value() const { return total_value_; }
@@ -95,6 +98,7 @@ private:
 	std::vector<std::vector<int>> slots_; // kind -> candy ids
 	std::unordered_map<int64_t, std::vector<int>> grid_;
 	std::vector<int> per_lot_;
+	std::vector<int> treats_per_lot_; // doorbell treats still out, per lot
 	std::vector<int> flying_;
 	std::vector<int> popping_;
 	std::vector<int> homing_;

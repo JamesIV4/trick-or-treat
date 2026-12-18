@@ -83,8 +83,10 @@ private:
 	void on_house_cleared(int lot, int64_t key); // the announcement only
 	void on_lot_emptied(int lot, int64_t key);
 	// Houses: cleared = trick-or-treated + all of its placed candy collected (either order, announced once).
+	// When the doorbell treats are the last of a house's candy, the announcement waits for them: until
+	// they are all picked up, or they leave with the area (`treats_gone`).
 	int lot_candy_left(const Area *a, int lot) const;
-	void try_clear_house(Area *a, int lot);
+	void try_clear_house(Area *a, int lot, bool treats_gone = false);
 	// Area goals (nests, thorn nests, houses trick-or-treated, houses cleared): all done = all clear.
 	bool goals_done(const Area *a) const;
 	void check_complete(Area *a);
@@ -290,6 +292,7 @@ private:
 	bool menu_open_ = false, gate_armed_ = true, shop_armed_ = true, told_shop_ = false;
 	uint64_t current_area_ = 0;
 	bool in_area_ = false;
+	bool world_resetting_ = false; // the streamer is dropping every area for a new world or a load
 	std::string current_region_;
 	float teleport_t_ = -1.0f;
 	godot::Vector3 teleport_to_;

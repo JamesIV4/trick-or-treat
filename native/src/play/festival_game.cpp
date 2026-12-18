@@ -607,7 +607,9 @@ void FestivalGame::start_world(int64_t seed) {
 		car_ = nullptr;
 	}
 	player_->set_mounted(false);
+	world_resetting_ = true; // the old world's areas go without a word (area_unloading)
 	streamer_->setup(gen_, uint64_t(seed));
+	world_resetting_ = false;
 	if (!pending_states_.is_empty()) {
 		streamer_->import_states(pending_states_); // a save loading: areas come back with its progress
 		pending_states_ = Dictionary();
@@ -1029,6 +1031,13 @@ void FestivalGame::area_loaded(Area &a) {
 }
 
 void FestivalGame::area_unloading(Area &a) {
+	// The player has left: doorbell treats still lying in a yard can no longer be picked up (and are never
+	// saved), so a house that was only waiting on them is cleared now.
+	if (!world_resetting_) {
+		for (int l = 0; l < int(a.state->rung.size()); ++l) {
+			try_clear_house(&a, l, true);
+		}
+	}
 	infest_.erase(a.key);
 	for (size_t i = 0; i < costume_pickups_.size();) {
 		if (costume_pickups_[i].key == a.key) {
@@ -1178,7 +1187,9 @@ void FestivalGame::on_candy(int kind, int value, int lot, Vector3 pos, int id, i
 	if (value >= 5) {
 		popup(pos + Vector3(0, 0.6f, 0), String("+") + String::num_int64(value), candy_color(kind), value >= 25 ? 1.5f : 1.15f);
 	}
-	(void)lot;
+	if (a && id < 0) {
+		try_clear_house(a, lot); // a doorbell treat: it may have been the last of its house's candy
+	}
 }
 
 // A whole rhythm group swept up in one flowing run: a chime and a sparkle burst (the combo meter
@@ -1226,13 +1237,20 @@ int FestivalGame::lot_candy_left(const Area *a, int lot) const {
 
 // A house is cleared once it has been trick-or-treated AND all of its candy has been collected, in either
 // order: this runs at the ring and when its last piece is picked up, and announces exactly once (the flag
-// is saved; WorldStreamer::reconcile_state keeps it on re-attach and load).
-void FestivalGame::try_clear_house(Area *a, int lot) {
+// is saved; WorldStreamer::reconcile_state keeps it on re-attach and load). If the treats its door handed
+// out are all that is left, it waits for them: it runs again as each one reaches the bucket (on_candy), and
+// once more when the player leaves the area (area_unloading, `treats_gone`: they can't be picked up then,
+// and a save or a rebuilt area never brings them back).
+void FestivalGame::try_clear_house(Area *a, int lot, bool treats_gone) {
 	AreaState &st = *a->state;
 	if (lot < 0 || lot >= int(st.rung.size()) || lot >= int(st.lot_cleared.size()) || !st.rung[lot] || st.lot_cleared[lot]) {
 		return;
 	}
 	if (lot_candy_left(a, lot) > 0) {
+		return;
+	}
+	const CandyField *cf = a->gen->candy_field();
+	if (!treats_gone && cf && cf->treats_left(lot) > 0) {
 		return;
 	}
 	st.lot_cleared[lot] = 1;
@@ -2938,7 +2956,7 @@ void FestivalGame::_process(double delta) {
 					v->candy_sparkles(b + Vector3(0, 1.3f, 0), Color(1.0f, 0.75f, 0.3f), 40, 3.5f, 1.1f, 1.5f);
 				}
 				camera_->shake(0.25f);
-				try_clear_house(a, i); // its candy may all be found already: the ring is then the second condition
+				try_clear_house(a, i); // its candy may all be found already: then it waits for these treats
 			}
 		}
 		if (CandyField *cf = a->gen->candy_field()) {

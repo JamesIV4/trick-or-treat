@@ -58,6 +58,7 @@ void CandyField::setup(const std::vector<Ref<Mesh>> &meshes, const Ref<Material>
 	candy_mat_ = candy_mat;
 	halo_mat_ = halo_mat;
 	per_lot_.assign(std::max(lot_count, 0), 0);
+	treats_per_lot_.assign(std::max(lot_count, 0), 0);
 	capacity_extra_ = reserve_per_lot_ >= 14 ? std::max(160, std::max(lot_count, 0) * reserve_per_lot_) : std::max(lot_count, 0) * reserve_per_lot_; // doorbell bursts (12 a door); grows if ever short
 	slots_.assign(meshes_.size(), {});
 	candy_.clear();
@@ -209,6 +210,9 @@ void CandyField::hide_near(const Vector3 &local, float r) {
 	for (Candy &c : candy_) {
 		if (c.alive && c.pos.distance_to(local) < r) {
 			c.alive = false;
+			if (c.id < 0 && c.lot >= 0 && c.lot < int(treats_per_lot_.size())) {
+				treats_per_lot_[c.lot]--;
+			}
 			write_instance(c, 0.0f);
 		}
 	}
@@ -328,6 +332,9 @@ int CandyField::pick(int id) {
 	const int v = candy_value(c.kind);
 	collected_++;
 	collected_value_ += v;
+	if (c.id < 0 && c.lot >= 0 && c.lot < int(treats_per_lot_.size())) {
+		treats_per_lot_[c.lot]--; // before the signal: the game asks treats_left as it handles the pickup
+	}
 	spark(c.pos, c.kind);
 	emit_signal("candy_collected", c.kind, v, c.lot, c.pos, c.id);
 	on_picked(c);
@@ -408,11 +415,18 @@ void CandyField::burst(const Vector3 &from, const Vector3 &toward, int lot, int 
 		flying_.push_back(int(candy_.size()) - 1);
 		total_++;
 		total_value_ += 1;
+		if (lot >= 0 && lot < int(treats_per_lot_.size())) {
+			treats_per_lot_[lot]++;
+		}
 	}
 }
 
 int CandyField::remaining_in_lot(int lot) const {
 	return lot >= 0 && lot < int(per_lot_.size()) ? per_lot_[lot] : 0;
+}
+
+int CandyField::treats_left(int lot) const {
+	return lot >= 0 && lot < int(treats_per_lot_.size()) ? treats_per_lot_[lot] : 0;
 }
 
 Vector3 CandyField::nearest_remaining(const Vector3 &from) const {
