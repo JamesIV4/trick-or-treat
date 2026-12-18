@@ -1317,7 +1317,7 @@ void plan_magic_paths(GenContext &ctx) {
 		}
 		ctx.magic.push_back(spine);
 	}
-	// Branches: from the street spine to each doorstep, ending in a little swirl at the door.
+	// Branches: from the street spine to each doorstep, ending at the bell.
 	for (const Lot &lot : ctx.lots) {
 		const HouseSpec &h = lot.house;
 		MagicPath b;
@@ -1331,18 +1331,13 @@ void plan_magic_paths(GenContext &ctx) {
 			street = B.bulb_c + d * (B.bulb_r - 3.5f);
 		}
 		const Vector3 on_street = street + (entrance - street).normalized() * 1.2f;
-		const float steps_front = lot.flight.empty() ? h.front_z + h.porch_d + float(lot.porch_steps) * 0.36f : lot.flight_foot; // Stage 3c
-		auto P = [&](const Vector3 &w, float y) { return Vector3(w.x, ctx.ground(w.x, w.z) + y, w.z); }; // Stage 3b: over the ground
-		b.points.push_back(P(on_street, 1.0f));
-		b.points.push_back(P(lot.to_world(h.door_x, 0, ctx.road_of(lot).walk + 0.4f), 0.95f));
-		b.points.push_back(P(entrance, 0.9f));
-		b.points.push_back(lot.to_world(h.door_x + 0.3f, 0.85f + ctx.yard_lift(lot, h.door_x + 0.3f, (steps_front - 0.6f) * 0.5f), (steps_front - 0.6f) * 0.5f));
-		b.points.push_back(lot.to_world(h.door_x, 0.9f + ctx.yard_lift(lot, h.door_x, steps_front + 0.8f), steps_front + 0.8f));
-		b.points.push_back(lot.to_world(h.door_x, h.deck_h + 0.9f, h.front_z + h.porch_d - 0.3f));
-		for (int k = 0; k <= 8; ++k) {
-			const float a = k * Math_TAU / 8.0f;
-			b.points.push_back(lot.to_world(h.door_x + std::sin(a) * 0.55f, h.deck_h + 0.9f + k * 0.08f, h.front_z + 0.8f + std::cos(a) * 0.35f));
+		b.points.push_back(Vector3(on_street.x, ctx.ground(on_street.x, on_street.z) + 0.85f, on_street.z));
+		for (const Vector3 &step : lot.front_walk) {
+			Vector3 p = lot.to_world(step.x, step.y, step.z);
+			p.y = std::max(p.y, ctx.ground(p.x, p.z)) + 0.85f;
+			b.points.push_back(p);
 		}
+		b.points.push_back(lot.doorbell + Vector3(0, 0.85f, 0));
 		ctx.magic.push_back(b);
 	}
 }

@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/label3d.hpp>
 #include <godot_cpp/classes/particle_process_material.hpp>
 #include <godot_cpp/classes/quad_mesh.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/multi_mesh.hpp>
 #include <godot_cpp/classes/multi_mesh_instance3d.hpp>
@@ -25,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <queue>
 
 #include "gen/candy_kinds.h"
 #include "play/candy_field.h"
@@ -139,10 +141,6 @@ Dictionary NeighborhoodGenerator::run(int64_t seed, SettlementKind kind, bool em
 	return stats;
 }
 
-namespace {
-std::vector<MagicPiece> magic_pieces(const GenContext &ctx);
-} // namespace
-
 // Every data stage, in order. Runs on worker threads (WorldStreamer): it touches only the GenContext it
 // makes and reads the asset library.
 SettlementPlan plan_settlement(AssetLibrary *assets, int64_t seed, SettlementKind kind, bool embedded, bool lane_open, int port_side, bool pack) {
@@ -220,7 +218,7 @@ SettlementPlan plan_settlement(AssetLibrary *assets, int64_t seed, SettlementKin
 	out.plan_ms = double(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()) / 1000.0;
 	out.stage_ms = stage_ms;
 	if (pack) {
-		// The surface arrays of every mesh build_nodes() makes from a MeshBuilder, and the magic trail's.
+		// The surface arrays of every mesh build_nodes() makes from a MeshBuilder.
 		out.packed = true;
 		out.meshes.push_back(ctx.street_mesh.arrays());
 		out.meshes.push_back(ctx.boundary_mesh.arrays());
@@ -230,7 +228,6 @@ SettlementPlan plan_settlement(AssetLibrary *assets, int64_t seed, SettlementKin
 		for (const SpringSpec &sp : ctx.springs) {
 			out.meshes.push_back(sp.mesh.arrays());
 		}
-		out.magic = magic_pieces(ctx);
 		out.strings = strings_data(ctx);
 		out.pack_ms = double(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t1).count()) / 1000.0;
 	}
@@ -275,7 +272,6 @@ void NeighborhoodGenerator::begin_build(SettlementPlan &&plan, bool hidden) {
 	reveal_i_ = 0;
 	packed_ = plan.packed;
 	packed_meshes_ = std::move(plan.meshes);
-	packed_magic_ = std::move(plan.magic);
 	packed_strings_ = std::move(plan.strings);
 	build_stage_ = 0;
 	build_i_ = 0;
@@ -482,44 +478,6 @@ void NeighborhoodGenerator::_process(double delta) {
 		// Damped wobble: squash down, spring up, settle.
 		s.node->set_transform(Transform3D(s.rest.basis.scaled(Vector3(1.0f + k * 0.6f, 1.0f - k, 1.0f + k * 0.6f)), s.rest.origin));
 	}
-	// The street spine: a piece fades once every house near it has been visited; pieces with no
-	// house near them go once every house in the area has.
-	if (!spine_.empty()) {
-		bool all = true;
-		for (const MagicNode &mn : magic_nodes_) {
-			all = all && mn.visited;
-		}
-		for (SpineChunk &c : spine_) {
-			if (c.gone || !c.node) {
-				continue;
-			}
-			bool done = !c.lots.empty() || all;
-			for (int l : c.lots) {
-				done = done && l < int(magic_nodes_.size()) && magic_nodes_[l].visited;
-			}
-			if (all) {
-				done = true;
-			}
-			if (done) {
-				c.fade = Math::max(0.0f, c.fade - dt * 0.35f);
-				c.node->set_instance_shader_parameter("fade", c.fade);
-				if (c.fade <= 0.0f) {
-					c.node->set_visible(false);
-					c.gone = true;
-				}
-			}
-		}
-	}
-	// Visited houses: their guide branch fades out so the trail always points somewhere new.
-	for (MagicNode &mn : magic_nodes_) {
-		if (mn.node && mn.visited && mn.fade > 0.0f) {
-			mn.fade = Math::max(0.0f, mn.fade - dt * 0.5f);
-			mn.node->set_instance_shader_parameter("fade", mn.fade);
-			if (mn.fade <= 0.0f) {
-				mn.node->set_visible(false);
-			}
-		}
-	}
 	// Houses done for the night: the porch winds down, and the thank-you sign drops in and swings.
 	for (LotGlow &g : glow_) {
 		if (!g.closed || g.t > CLOSE_TIME + 3.0f) {
@@ -556,14 +514,13 @@ void NeighborhoodGenerator::_process(double delta) {
 }
 
 // ---------------------------------------------------------------- scene construction
-// build_step() goes through these in order; the long ones (lot meshes, collision, props, doors, scatter,
-// magic) resume where the last call stopped (build_i_).
+// build_step() goes through these in order; the long ones (lot meshes, collision, props, doors, scatter)
+// resume where the last call stopped (build_i_).
 enum BuildStage { BS_ROOT, BS_LOTS, BS_SPRINGS, BS_COLLISION, BS_PROPS, BS_DOORS, BS_LIGHTS, BS_STRINGS, BS_SCATTER, BS_CANDY, BS_FIREFLIES, BS_MAGIC, BS_SIGNS, BS_COUNT };
 
 void NeighborhoodGenerator::build_nodes() {
 	packed_ = false;
 	packed_meshes_.clear();
-	packed_magic_.clear();
 	build_stage_ = 0;
 	build_i_ = 0;
 	build_step(0);
@@ -748,7 +705,7 @@ bool NeighborhoodGenerator::build_step(uint64_t deadline_us) {
 				build_fireflies(world_);
 				break;
 			case BS_MAGIC:
-				done = build_magic(world_);
+				build_magic();
 				break;
 			case BS_SIGNS:
 				build_signs(world_);
@@ -767,7 +724,6 @@ bool NeighborhoodGenerator::build_step(uint64_t deadline_us) {
 		if (++build_stage_ >= BS_COUNT) {
 			build_stage_ = -1;
 			packed_meshes_.clear();
-			packed_magic_.clear();
 			set_process(true);
 		}
 	}
@@ -810,145 +766,253 @@ void NeighborhoodGenerator::build_signs(Node3D *world) {
 	}
 }
 
-// Magic guide trail meshes: the shader spirals three strands around these centrelines. The geometry is
-// plain data (magic_pieces, also run ahead on the preload worker); the nodes go up one piece per unit.
-bool NeighborhoodGenerator::build_magic(Node3D *world) {
-	if (build_i_ == 0) {
-		magic_nodes_.assign(ctx_->lots.size(), MagicNode());
-		spine_.clear();
-		if (magic_mat_.is_null()) {
-			return true;
-		}
-		if (!packed_) {
-			packed_magic_ = magic_pieces(*ctx_);
-		}
+void NeighborhoodGenerator::build_magic() {
+	visited_.assign(ctx_->lots.size(), 0);
+	trail_target_ = -1;
+	trail_remaining_m_ = 0.0f;
+	trail_ = nullptr;
+	if (magic_mat_.is_null()) {
+		return;
 	}
-	for (; build_i_ < packed_magic_.size(); ++build_i_) {
-		if (budget_.over()) {
-			return false;
-		}
-		const MagicPiece &mp = packed_magic_[build_i_];
-		MeshInstance3D *mi = memnew(MeshInstance3D);
-		mi->set_name(mp.lot >= 0 ? String("MagicTrail") + String::num_int64(mp.lot) : String("MagicSpine"));
-		mi->set_mesh(MeshBuilder::mesh_from_arrays(mp.arrays));
-		packed_magic_[build_i_].arrays = Array();
-		mi->set_material_override(magic_mat_);
-		mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-		mi->set_extra_cull_margin(1.0f);
-		mi->set_instance_shader_parameter("fade", mp.lot >= 0 ? 1.0f : 0.7f);
-		put(world, mi);
-		if (mp.lot >= 0) {
-			if (mp.lot < int(magic_nodes_.size())) {
-				magic_nodes_[mp.lot].node = mi;
-			}
-		} else {
-			SpineChunk c;
-			c.node = mi;
-			c.lots = mp.lots;
-			spine_.push_back(c);
-		}
-		budget_.did = true;
-	}
-	return true;
+	trail_ = memnew(MeshInstance3D);
+	trail_->set_name("MagicTrail");
+	// The web export skips instance parameters. Give each settlement its own pulse clock.
+	trail_->set_material_override(magic_mat_->duplicate());
+	trail_->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	trail_->set_extra_cull_margin(1.0f);
+	trail_->hide();
+	put(world_, trail_);
 }
 
 namespace {
-std::vector<MagicPiece> magic_pieces(const GenContext &ctx) {
-	std::vector<MagicPiece> out;
-	for (const MagicPath &path : ctx.magic) {
-		if (path.points.size() < 2) {
-			continue;
-		}
-		// Resample a Catmull-Rom spline every 0.25 m.
-		std::vector<Vector3> pts;
-		const auto &p = path.points;
-		for (size_t i = 0; i + 1 < p.size(); ++i) {
-			const Vector3 &a = p[i == 0 ? 0 : i - 1], &b = p[i], &c = p[i + 1], &d = p[std::min(i + 2, p.size() - 1)];
-			const int steps = std::max(1, int(b.distance_to(c) / 0.25f));
-			for (int k = 0; k < steps; ++k) {
-				const float t = float(k) / steps, t2 = t * t, t3 = t2 * t;
-				pts.push_back(((b * 2.0f) + (-a + c) * t + (a * 2.0f - b * 5.0f + c * 4.0f - d) * t2 + (-a + b * 3.0f - c * 3.0f + d) * t3) * 0.5f);
-			}
-		}
-		pts.push_back(p.back());
-		std::vector<float> dist(pts.size(), 0.0f);
-		for (size_t i = 1; i < pts.size(); ++i) {
-			dist[i] = dist[i - 1] + pts[i].distance_to(pts[i - 1]);
-		}
-		const float total = Math::max(dist.back(), 0.01f);
-		// The trail mesh over pts[i0..i1] (distances stay global, so pieces join seamlessly).
-		auto piece = [&](size_t i0, size_t i1) {
-			std::vector<Vector3> v, n;
-			std::vector<float> tan;
-			std::vector<Vector2> uv, uv2;
-			for (int strand = 0; strand < 3; ++strand) {
-				for (size_t i = i0; i + 1 <= i1 && i + 1 < pts.size(); ++i) {
-					for (int corner = 0; corner < 6; ++corner) {
-						static const int idx[6] = { 0, 1, 0, 0, 1, 1 };
-						static const float sd[6] = { 0, 0, 1, 1, 0, 1 };
-						const size_t k = i + idx[corner];
-						const Vector3 t = (pts[std::min(k + 1, pts.size() - 1)] - pts[k > 0 ? k - 1 : 0]).normalized();
-						Vector3 nn = Vector3(0, 1, 0) - t * t.y;
-						nn = nn.length_squared() > 1e-4f ? nn.normalized() : Vector3(1, 0, 0);
-						v.push_back(pts[k]);
-						n.push_back(nn);
-						tan.insert(tan.end(), { t.x, t.y, t.z, 1.0f });
-						uv.push_back(Vector2(dist[k], sd[corner]));
-						uv2.push_back(Vector2(float(strand), dist[k] / total));
-					}
-				}
-			}
-			PackedVector3Array pv, pn;
-			PackedFloat32Array pt;
-			PackedVector2Array puv, puv2;
-			pv.resize(int64_t(v.size()));
-			pn.resize(int64_t(n.size()));
-			pt.resize(int64_t(tan.size()));
-			puv.resize(int64_t(uv.size()));
-			puv2.resize(int64_t(uv2.size()));
-			std::copy(v.begin(), v.end(), pv.ptrw());
-			std::copy(n.begin(), n.end(), pn.ptrw());
-			std::copy(tan.begin(), tan.end(), pt.ptrw());
-			std::copy(uv.begin(), uv.end(), puv.ptrw());
-			std::copy(uv2.begin(), uv2.end(), puv2.ptrw());
-			Array arrays;
-			arrays.resize(Mesh::ARRAY_MAX);
-			arrays[Mesh::ARRAY_VERTEX] = pv;
-			arrays[Mesh::ARRAY_NORMAL] = pn;
-			arrays[Mesh::ARRAY_TANGENT] = pt;
-			arrays[Mesh::ARRAY_TEX_UV] = puv;
-			arrays[Mesh::ARRAY_TEX_UV2] = puv2;
-			MagicPiece mp;
-			mp.lot = path.lot;
-			mp.arrays = arrays;
-			return mp;
-		};
-		if (path.lot >= 0) {
-			out.push_back(piece(0, pts.size() - 1));
-			continue;
-		}
-		// The spine: about 10 m per piece, each tagged with the houses near it.
-		for (size_t i0 = 0; i0 + 1 < pts.size();) {
-			size_t i1 = i0 + 1;
-			while (i1 + 1 < pts.size() && dist[i1] - dist[i0] < 10.0f) {
-				++i1;
-			}
-			MagicPiece mp = piece(i0, i1);
-			mp.lot = -1;
-			const Vector3 mid = pts[(i0 + i1) / 2];
-			for (size_t l = 0; l < ctx.lots.size(); ++l) {
-				const Vector3 d = ctx.lots[l].doorbell - mid;
-				if (Vector2(d.x, d.z).length() < 16.0f) {
-					mp.lots.push_back(int(l));
-				}
-			}
-			out.push_back(std::move(mp));
-			i0 = i1;
+Ref<ArrayMesh> trail_mesh(const std::vector<Vector3> &p) {
+	// Round the turns without overshooting a corner or moving either endpoint.
+	// Subdivide before bending so a long street segment cannot cut across a yard.
+	std::vector<Vector3> pts{ p.front() };
+	for (size_t i = 1; i < p.size(); ++i) {
+		const int steps = std::max(1, int(std::ceil(p[i - 1].distance_to(p[i]) / 1.5f)));
+		for (int j = 1; j <= steps; ++j) {
+			pts.push_back(p[i - 1].lerp(p[i], float(j) / steps));
 		}
 	}
-	return out;
+	for (int pass = 0; pass < 3; ++pass) {
+		std::vector<Vector3> rounded{ pts.front() };
+		rounded.reserve(2 * pts.size());
+		for (size_t i = 1; i < pts.size(); ++i) {
+			rounded.push_back(pts[i - 1].lerp(pts[i], 0.25f));
+			rounded.push_back(pts[i - 1].lerp(pts[i], 0.75f));
+		}
+		rounded.push_back(pts.back());
+		pts.swap(rounded);
+	}
+	std::vector<float> dist(pts.size(), 0.0f);
+	for (size_t i = 1; i < pts.size(); ++i) {
+		dist[i] = dist[i - 1] + pts[i].distance_to(pts[i - 1]);
+	}
+	const float total = Math::max(dist.back(), 0.01f);
+	std::vector<Vector3> v, n;
+	std::vector<float> tan;
+	std::vector<Vector2> uv, uv2;
+	for (int strand = 0; strand < 3; ++strand) {
+		for (size_t i = 0; i + 1 < pts.size(); ++i) {
+			for (int corner = 0; corner < 6; ++corner) {
+				static const int idx[6] = { 0, 1, 0, 0, 1, 1 };
+				static const float sd[6] = { 0, 0, 1, 1, 0, 1 };
+				const size_t k = i + idx[corner];
+				const Vector3 t = (pts[std::min(k + 1, pts.size() - 1)] - pts[k > 0 ? k - 1 : 0]).normalized();
+				Vector3 nn = Vector3(0, 1, 0) - t * t.y;
+				nn = nn.length_squared() > 1e-4f ? nn.normalized() : Vector3(1, 0, 0);
+				v.push_back(pts[k]);
+				n.push_back(nn);
+				tan.insert(tan.end(), { t.x, t.y, t.z, 1.0f });
+				uv.push_back(Vector2(dist[k], sd[corner]));
+				uv2.push_back(Vector2(float(strand), dist[k] / total));
+			}
+		}
+	}
+	PackedVector3Array pv, pn;
+	PackedFloat32Array pt;
+	PackedVector2Array puv, puv2;
+	pv.resize(int64_t(v.size()));
+	pn.resize(int64_t(n.size()));
+	pt.resize(int64_t(tan.size()));
+	puv.resize(int64_t(uv.size()));
+	puv2.resize(int64_t(uv2.size()));
+	std::copy(v.begin(), v.end(), pv.ptrw());
+	std::copy(n.begin(), n.end(), pn.ptrw());
+	std::copy(tan.begin(), tan.end(), pt.ptrw());
+	std::copy(uv.begin(), uv.end(), puv.ptrw());
+	std::copy(uv2.begin(), uv2.end(), puv2.ptrw());
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = pv;
+	arrays[Mesh::ARRAY_NORMAL] = pn;
+	arrays[Mesh::ARRAY_TANGENT] = pt;
+	arrays[Mesh::ARRAY_TEX_UV] = puv;
+	arrays[Mesh::ARRAY_TEX_UV2] = puv2;
+	return MeshBuilder::mesh_from_arrays(arrays);
+}
+
+// The first paths are road spines in road order, followed by the front walks.
+// Join only to the owning road, even where two streets run close together.
+int magic_route(const GenContext &ctx, const std::vector<char> &visited, const Vector3 &start, std::vector<Vector3> &route) {
+	if (std::find(visited.begin(), visited.end(), 0) == visited.end()) {
+		return -1;
+	}
+	struct Point {
+		Vector3 pos;
+		std::vector<int> links;
+		int door = -1;
+		float cost = 1e9f;
+		int prev = -1;
+	};
+	std::vector<Point> graph;
+	std::vector<int> offsets;
+	auto join = [&](int a, int b) {
+		if (a >= 0 && b >= 0) {
+			graph[a].links.push_back(b);
+			graph[b].links.push_back(a);
+		}
+	};
+	auto nearest = [&](const Vector3 &p, int begin, int end) {
+		int best = -1;
+		for (int i = begin; i < end; ++i) {
+			if (best < 0 || p.distance_squared_to(graph[i].pos) < p.distance_squared_to(graph[best].pos)) {
+				best = i;
+			}
+		}
+		return best;
+	};
+	for (const MagicPath &path : ctx.magic) {
+		offsets.push_back(int(graph.size()));
+		for (Vector3 pos : path.points) {
+			// Long front walks need intermediate samples so a player halfway up
+			// the walk can join it without first doubling back to the curb.
+			if (path.lot >= 0 && int(graph.size()) > offsets.back()) {
+				const Vector3 from = graph.back().pos;
+				const int steps = int(std::ceil(from.distance_to(pos) / 1.5f));
+				for (int j = 1; j < steps; ++j) {
+					graph.push_back({ from.lerp(pos, float(j) / steps), {} });
+				}
+			}
+			graph.push_back({ pos, {} });
+		}
+		for (int i = offsets.back() + 1; i < int(graph.size()); ++i) {
+			join(i - 1, i);
+		}
+		if (path.lot >= 0 && !visited[path.lot] && !path.points.empty()) {
+			graph.back().door = path.lot;
+		}
+	}
+	offsets.push_back(int(graph.size()));
+	for (int k = 0; k < int(ctx.magic.size()); ++k) {
+		const MagicPath &path = ctx.magic[k];
+		if (path.points.empty()) {
+			continue;
+		}
+		const int road = path.lot >= 0 ? ctx.lots[path.lot].road : ctx.roads.roads[k].parent;
+		if (road >= 0) {
+			join(offsets[k], nearest(path.points.front(), offsets[road], offsets[road + 1]));
+		}
+		// The final twenty samples circle a cul-de-sac island. Close the loop at its mouth.
+		if (path.lot < 0 && ctx.roads.roads[k].bulb() && path.points.size() > 20) {
+			join(offsets[k + 1] - 1, offsets[k + 1] - 21);
+		}
+	}
+
+	// Start on the closest walk (including a just-visited one) or street.
+	// Dijkstra stops at the first reachable unvisited bell.
+	int source = nearest(start, 0, int(graph.size()));
+	if (source < 0) {
+		return -1;
+	}
+	using Entry = std::pair<float, int>;
+	std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
+	graph[source].cost = 0;
+	queue.emplace(0, source);
+	while (!queue.empty()) {
+		auto [cost, i] = queue.top();
+		queue.pop();
+		const Point &p = graph[i];
+		if (cost > p.cost) {
+			continue;
+		}
+		if (p.door >= 0) {
+			std::vector<Vector3> reverse;
+			for (int j = i; j >= 0; j = graph[j].prev) {
+				reverse.push_back(graph[j].pos);
+			}
+			route.push_back(start);
+			float length = 0;
+			for (auto it = reverse.rbegin(); it != reverse.rend(); ++it) {
+				// Skip tiny switchbacks where a swaying spine meets a walk.
+				if (it + 1 != reverse.rend()) {
+					Vector3 in = *it - route.back(), out = *(it + 1) - *it;
+					if (in.dot(out) < 0 && std::min(in.length(), out.length()) < 2.5f) {
+						continue;
+					}
+				}
+				float step = route.back().distance_to(*it);
+				if (step < 0.35f) {
+					continue;
+				}
+				if (length + step >= 36.0f) {
+					route.push_back(route.back().lerp(*it, (36.0f - length) / step));
+					break;
+				}
+				route.push_back(*it);
+				length += step;
+			}
+			return p.door;
+		}
+		for (int j : p.links) {
+			float next = cost + p.pos.distance_to(graph[j].pos);
+			if (next < graph[j].cost) {
+				graph[j].cost = next;
+				graph[j].prev = i;
+				queue.emplace(next, j);
+			}
+		}
+	}
+	return -1;
 }
 } // namespace
+
+void NeighborhoodGenerator::update_magic(const Vector3 &player, float dt, bool active, float speed) {
+	if (!trail_) {
+		return;
+	}
+	// Advance in metres so changing speed mid-pulse never jumps the crest.
+	// Allow 36 m of route, 11 m of fading wake and a short quiet gap.
+	constexpr float cycle_m = 52.8f;
+	if (!active || (trail_target_ >= 0 && visited_[trail_target_])) {
+		trail_->hide();
+		trail_target_ = -1;
+		trail_remaining_m_ = 0.0f;
+		if (!active) {
+			return;
+		}
+	}
+	if (trail_remaining_m_ <= 0.0f) {
+		std::vector<Vector3> route;
+		trail_target_ = magic_route(*ctx_, visited_, player + Vector3(0, 0.85f, 0), route);
+		if (route.size() < 2) {
+			trail_->hide();
+			trail_remaining_m_ = speed; // retry after about one second
+			return;
+		}
+		trail_->set_mesh(trail_mesh(route));
+		trail_->show();
+		trail_remaining_m_ = cycle_m;
+	}
+	if (trail_->is_visible()) {
+		Ref<ShaderMaterial> material = trail_->get_material_override();
+		if (material.is_valid()) {
+			material->set_shader_parameter("pulse_m", cycle_m - trail_remaining_m_);
+		}
+	}
+	trail_remaining_m_ -= dt * speed;
+}
 
 void NeighborhoodGenerator::squash_near(const Vector3 &pos) {
 	Squishy *best = nullptr;
@@ -966,8 +1030,8 @@ void NeighborhoodGenerator::squash_near(const Vector3 &pos) {
 }
 
 void NeighborhoodGenerator::visit_house(int lot) {
-	if (lot >= 0 && lot < int(magic_nodes_.size())) {
-		magic_nodes_[lot].visited = true;
+	if (lot >= 0 && lot < int(visited_.size())) {
+		visited_[lot] = 1;
 	}
 }
 

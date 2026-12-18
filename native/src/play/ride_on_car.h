@@ -16,6 +16,7 @@ class RideOnCar : public godot::CharacterBody3D {
 	GDCLASS(RideOnCar, godot::CharacterBody3D)
 
 public:
+	static constexpr float MAX_SPEED = 15.0f;
 	void build(const godot::Ref<godot::Material> &toon);
 	// Paint schemes (the shop's Car Paint tab). 0 is the original orange-and-purple Pumpkin Cruiser.
 	static int scheme_count();

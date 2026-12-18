@@ -17,7 +17,6 @@ using namespace godot;
 namespace tot {
 
 namespace {
-constexpr float MAX_SPEED = 15.0f;
 constexpr float GRAVITY = 26.0f;
 
 float wrap_angle(float a) {

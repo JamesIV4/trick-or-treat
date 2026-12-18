@@ -209,8 +209,8 @@ Ten stages, all deterministic per seed (PCG32, seed tree seed -> stage -> lot):
    jump candy in rhythm groups laid along the real jump trajectory (simulated with
    the controller's own movement constants, `core/movement.h`): runs onto bales, rails, crates, car
    and porch roofs, chains between platforms, bonus pieces above them, rooftop climbs and hopscotch
-   hops. Guidance is a swirling magic trail down the street that branches to every doorstep and
-   fades once that bell is rung.
+   hops. A faint magic pulse travels from the player along streets and front walks toward the nearest
+   unrung bell by route distance. It fades between pulses and stops when every bell in the area is rung.
 9. Traversal validation: jump-arc reachability over every walkable surface; unreachable candy is lifted or dropped and the openness checks run.
 10. Dressing: grass, clover and leaf litter scatter.
 

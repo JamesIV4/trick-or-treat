@@ -275,6 +275,7 @@ void FestivalGame::door_test_step() {
 			}
 			// The four rule doors count toward the totals too (they were measured as they rang).
 			check(ann(t.home, t.s[3]) == 0, vformat("lot %d: all candy, not rung: not cleared (announced %d)", t.s[3], ann(t.home, t.s[3])));
+			check(h->gen->magic_target() == t.s[3], "magic trail leads to the only unrung home door");
 			summary("home");
 			t.phase = 9;
 			return;
@@ -368,11 +369,13 @@ void FestivalGame::door_test_step() {
 		}
 		case 15:
 			state_check("after save and load");
+			check(h->gen->magic_target() == t.s[3], "magic trail respects restored doorbells");
 			ring(h, t.s[3]); // rule 4 finished: the candy was taken before the save, the ring comes after
 			t.phase = 16;
 			return;
 		case 16:
 			if (t.sub == 0) {
+				check(h->gen->magic_target() == -1, "magic trail stops before the last treats are collected");
 				measure();
 				check(ann(t.home, t.s[3]) == 0, vformat("lot %d: candy before the save, ring after: waits for its doorbell treats (announced %d)", t.s[3], ann(t.home, t.s[3])));
 				t.sub = 1;

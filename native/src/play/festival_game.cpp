@@ -1,5 +1,6 @@
 #include "play/festival_game.h"
 #include "core/fonts.h"
+#include "core/movement.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/camera_attributes.hpp>
@@ -2931,6 +2932,9 @@ void FestivalGame::_process(double delta) {
 	// Doorbells, candy and gates in every loaded settlement.
 	const float magnet = up_.magnet ? 1.5f : 0.0f;
 	const float radius = player_->collect_radius() + magnet + (driving ? 0.6f : 0.0f);
+	const Vector3 guide_origin = player_->get_global_position();
+	Area *guide_area = streamer_->area_at(guide_origin, 6.0f);
+	const float guide_speed = 1.12f * (driving ? RideOnCar::MAX_SPEED : move::RUN_SPEED);
 	for (Area *a : streamer_->areas()) {
 		PackedVector3Array bells = a->gen->get_doorbells();
 		for (int i = 0; i < bells.size() && i < int(a->state->rung.size()); ++i) {
@@ -2959,6 +2963,7 @@ void FestivalGame::_process(double delta) {
 				try_clear_house(a, i); // its candy may all be found already: then it waits for these treats
 			}
 		}
+		a->gen->update_magic(a->to_local(guide_origin), dt, a == guide_area, guide_speed);
 		if (CandyField *cf = a->gen->candy_field()) {
 			const int got = cf->collect(a->to_local(pp) + Vector3(0, 0.55f, 0), radius, 1.15f, dt);
 			if (got > 0) {

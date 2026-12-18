@@ -21,14 +21,6 @@ namespace tot {
 
 class CandyField;
 
-// One magic-trail mesh piece (a house's branch, or ~10 m of the street spine), its surface arrays
-// made ahead of the node.
-struct MagicPiece {
-	int lot = -1; // -1: a spine piece
-	godot::Array arrays;
-	std::vector<int> lots; // spine pieces: the houses near it
-};
-
 // The strung lights: wire mesh arrays and the hanging items per kind (bulbs, jacks, 3 pennant colours).
 struct StringsData {
 	godot::Array wire;
@@ -44,7 +36,6 @@ struct SettlementPlan {
 	std::unique_ptr<GenContext> ctx;
 	bool packed = false;
 	std::vector<godot::Array> meshes; // packed: street, boundary, each lot, each spring (in that order)
-	std::vector<MagicPiece> magic;    // packed: the magic trail pieces in build order
 	StringsData strings;              // packed: the strung lights
 	godot::Dictionary stage_ms;
 	double plan_ms = 0.0, pack_ms = 0.0;
@@ -152,7 +143,6 @@ private:
 	BuildBudget budget_;
 	bool packed_ = false;
 	std::vector<godot::Array> packed_meshes_;
-	std::vector<MagicPiece> packed_magic_;
 	StringsData packed_strings_;
 	struct CollisionBodies {
 		godot::StaticBody3D *solids = nullptr, *structures = nullptr, *boundary = nullptr, *fences = nullptr;
@@ -214,23 +204,12 @@ private:
 	};
 	void build_thanks_sign(int lot);
 	std::vector<LotGlow> glow_;
-	struct MagicNode {
-		godot::MeshInstance3D *node = nullptr;
-		float fade = 1.0f;
-		bool visited = false;
-	};
-	std::vector<MagicNode> magic_nodes_;
-	// The street spine in ~10 m pieces, each fading once every house near it has been visited (and
-	// the pieces with no house near them once the whole area has).
-	struct SpineChunk {
-		godot::MeshInstance3D *node = nullptr;
-		std::vector<int> lots;
-		float fade = 0.7f;
-		bool gone = false;
-	};
-	std::vector<SpineChunk> spine_;
+	godot::MeshInstance3D *trail_ = nullptr;
+	std::vector<char> visited_;
+	int trail_target_ = -1;
+	float trail_remaining_m_ = 0.0f;
 	godot::Ref<godot::Material> magic_mat_;
-	bool build_magic(godot::Node3D *world);
+	void build_magic();
 
 	enum SquishMode { SQUISH_WOBBLE, SQUISH_HOOD, SQUISH_DIP };
 	struct Squishy {
@@ -245,6 +224,8 @@ private:
 
 public:
 	void visit_house(int lot);
+	int magic_target() const { return trail_target_; }
+	void update_magic(const godot::Vector3 &player, float dt, bool active, float speed);
 	// Bouncy pumpkins and inflatables squash and wobble when landed on.
 	void squash_near(const godot::Vector3 &pos);
 	void set_magic_material(const godot::Ref<godot::Material> &m) { magic_mat_ = m; }

@@ -56,7 +56,7 @@ struct SignSpec {
 };
 
 struct MagicPath {
-	int lot = -1; // -1: street spine (always on); otherwise the branch to that house's door
+	int lot = -1; // -1: street spine (in road order); otherwise the branch to that house's door
 	std::vector<Vector3> points; // world, at glow height
 };
 
